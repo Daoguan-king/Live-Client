@@ -1,9 +1,10 @@
 # Live —— 《未知伤亡 / Casualties Unknown》辅助模组
 
-单机游戏 [Casualties Unknown](https://store.steampowered.com/) 的 BepInEx 5 插件：66 个功能模块 + 自绘 ClickGUI。
+单机游戏 [Casualties Unknown](https://store.steampowered.com/app/4576490) 的 BepInEx 5 插件：66 个功能模块 + 自绘 ClickGUI。
 以「能读到游戏真实数据就绝不猜」为原则实现，绝大多数功能直接复用游戏自己的方法/字段，而不是另写一套逻辑。
+> 为什么要叫Live？ 因为我只是想让小狗简单地活下去🥲
 
-> 仅用于单机与本地存档。请勿用于联机或任何形式的对战环境。
+> 仅用于单机与本地存档。未测试联机或任何形式的对战环境。
 
 ![ClickGUI](docs/images/gui.jpg)
 
