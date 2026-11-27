@@ -1,0 +1,269 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using UnityEngine;
+
+namespace Live.Modules.Misc
+{
+    /// <summary>
+    /// 双语名称表：中文环境下要按英文名搜索物品，唯一可靠的数据源是游戏自带的 Lang/EN.json 与 Lang/zh-CN.json。
+    ///   · ItemInfo::fullName = Locale::GetItem(Item::GlobalItems 的 Key)
+    ///     （Item::SetupItems 的 IL_bd4d/IL_bd52：ldsfld GlobalItems → get_Key → call Locale::GetItem → stfld ItemInfo::fullName），
+    ///     而 Locale::GetString(type 0) 查的就是 Language::main（IL：switch → currentLang.main，
+    ///     TryGetValue 失败才原样返回），所以 main[id] 就是同一 id 的当前语言显示名，另一语言的 main[id] 正是它的别名。
+    ///   · 不能用 Locale::GetAllLanguages：它只保留 MiniLang{name,description,reference}，把 Language 字典丢掉了。
+    ///   · 不能用 Locale::ChangeLanguage：它会写 PlayerPrefs["locale"] 并重载当前场景。
+    ///   · Live.csproj 没有引用 Newtonsoft.Json（且不允许改 csproj），所以这里用一个只认 "k":"v" 的最小扫描器解析 main 段。
+    /// 读取失败只会让别名查询返回 false，不影响原有匹配路径。
+    /// </summary>
+    internal static class LocaleAliases
+    {
+        private static readonly Dictionary<string, string> EnglishNames = new Dictionary<string, string>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, string> ChineseNames = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        /// <summary>
+        /// 屏幕标签的双语对照：生物/陷阱没有游戏侧名字字段（types 'Character|Animal' TOTAL=0），
+        /// EntityCache 用 L.T 拼出「守卫 / 地雷 …」（EntityCache.cs:192-208），这里把另一半语言的写法也登记下来，
+        /// 中文环境下输入 "guard"/"mine" 才能命中。新增标签时两份表必须同步。
+        /// </summary>
+        private static readonly string[] LabelPairs =
+        {
+            "守卫", "Guard",
+            "商人", "Trader",
+            "蜘蛛", "Spider",
+            "地雷", "Mine",
+            "捕兽夹", "Bear trap",
+            "风扇陷阱", "Fan",
+            "尖刺", "Spikes",
+            "天花板炮塔", "Ceiling turret",
+            "枪雷", "Gun mine",
+            "锯片", "Sawblade",
+            "激光无人机", "Laser drone"
+        };
+
+        private static bool _loaded;
+
+        internal static bool Ready => EnglishNames.Count > 0 || ChineseNames.Count > 0;
+
+        /// <summary>只读一次：Lang/*.json 是安装目录里的静态文件，运行期不会出现新的语言表。</summary>
+        internal static void Ensure()
+        {
+            if (_loaded) return;
+            _loaded = true;
+            try
+            {
+                string root = Path.Combine(Application.dataPath, "Lang");
+                Load(Path.Combine(root, "EN.json"), EnglishNames);
+                Load(Path.Combine(root, "zh-CN.json"), ChineseNames);
+                MiscLog.Info("双语名称表：" + EnglishNames.Count + " 条英文 / " + ChineseNames.Count + " 条中文");
+            }
+            catch (Exception e)
+            {
+                MiscLog.Once("LocaleAliases.Ensure", e);
+            }
+        }
+
+        /// <summary>物品 id 的当前语言显示名之外的另一种写法是否包含关键词（中英文都能命中）。</summary>
+        internal static bool Contains(string id, string query, StringComparison cmp)
+        {
+            if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(query)) return false;
+            Ensure();
+            return ValueContains(EnglishNames, id, query, cmp) || ValueContains(ChineseNames, id, query, cmp);
+        }
+
+        /// <summary>名单等值匹配：名单项可能是另一语言的显示名（旧配置里手写过英文名）。</summary>
+        internal static bool NameEquals(string id, string key)
+        {
+            if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(key)) return false;
+            Ensure();
+            string name = Lookup(EnglishNames, id);
+            if (name != null && string.Equals(name, key, StringComparison.OrdinalIgnoreCase)) return true;
+            name = Lookup(ChineseNames, id);
+            return name != null && string.Equals(name, key, StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static string English(string id)
+        {
+            Ensure();
+            return Lookup(EnglishNames, id);
+        }
+
+        internal static string Chinese(string id)
+        {
+            Ensure();
+            return Lookup(ChineseNames, id);
+        }
+
+        /// <summary>合成标签的跨语言命中：label 与词表里某一项相同，就用同一对里的另一种写法去匹配关键词。</summary>
+        internal static bool LabelContains(string label, string query, StringComparison cmp)
+        {
+            if (string.IsNullOrEmpty(label) || string.IsNullOrEmpty(query)) return false;
+            for (int i = 0; i + 1 < LabelPairs.Length; i += 2)
+            {
+                string zh = LabelPairs[i];
+                string en = LabelPairs[i + 1];
+                if (!string.Equals(label, zh, StringComparison.Ordinal) && !string.Equals(label, en, StringComparison.Ordinal)) continue;
+                if (zh.IndexOf(query, cmp) >= 0 || en.IndexOf(query, cmp) >= 0) return true;
+            }
+            return false;
+        }
+
+        private static string Lookup(Dictionary<string, string> map, string id)
+        {
+            if (string.IsNullOrEmpty(id)) return null;
+            return map.TryGetValue(id, out string name) && !string.IsNullOrEmpty(name) ? name : null;
+        }
+
+        private static bool ValueContains(Dictionary<string, string> map, string id, string query, StringComparison cmp)
+        {
+            string name = Lookup(map, id);
+            return name != null && name.IndexOf(query, cmp) >= 0;
+        }
+
+        private static void Load(string path, Dictionary<string, string> into)
+        {
+            if (!File.Exists(path)) return;
+            ParseMain(File.ReadAllText(path, Encoding.UTF8), into);
+        }
+
+        /// <summary>定位顶层的 "main" 键，再扫描它后面的对象字面量。</summary>
+        private static void ParseMain(string text, Dictionary<string, string> into)
+        {
+            const string Key = "\"main\"";
+            int from = 0;
+            while (from < text.Length)
+            {
+                int at = text.IndexOf(Key, from, StringComparison.Ordinal);
+                if (at < 0) return;
+                int i = SkipWhite(text, at + Key.Length);
+                if (i < text.Length && text[i] == ':')
+                {
+                    i = SkipWhite(text, i + 1);
+                    if (i < text.Length && text[i] == '{')
+                    {
+                        ReadPairs(text, i, into);
+                        return;
+                    }
+                }
+                from = at + Key.Length;
+            }
+        }
+
+        /// <summary>从 '{' 开始只收深度 1 的字符串对，嵌套对象/数组只用来调整深度，遇到配对的 '}' 结束。</summary>
+        private static void ReadPairs(string text, int openBrace, Dictionary<string, string> into)
+        {
+            int depth = 0;
+            int i = openBrace;
+            while (i < text.Length)
+            {
+                char c = text[i];
+                if (c == '"')
+                {
+                    if (!ReadString(text, i, out string key, out int end)) return;
+                    int colon = SkipWhite(text, end);
+                    if (depth == 1 && colon < text.Length && text[colon] == ':')
+                    {
+                        int v = SkipWhite(text, colon + 1);
+                        if (v < text.Length && text[v] == '"')
+                        {
+                            if (!ReadString(text, v, out string value, out int vend)) return;
+                            if (!into.ContainsKey(key)) into[key] = value;
+                            i = vend;
+                            continue;
+                        }
+                        i = colon + 1;
+                        continue;
+                    }
+                    i = end;
+                    continue;
+                }
+
+                if (c == '{') depth++;
+                else if (c == '}')
+                {
+                    depth--;
+                    if (depth <= 0) return;
+                }
+                i++;
+            }
+        }
+
+        /// <summary>读取一个 JSON 字符串字面量（含转义），end 返回右引号之后的位置。</summary>
+        private static bool ReadString(string text, int start, out string value, out int end)
+        {
+            value = null;
+            end = start;
+            if (start >= text.Length || text[start] != '"') return false;
+
+            StringBuilder sb = new StringBuilder(32);
+            int i = start + 1;
+            while (i < text.Length)
+            {
+                char c = text[i];
+                if (c == '"')
+                {
+                    value = sb.ToString();
+                    end = i + 1;
+                    return true;
+                }
+
+                if (c != '\\')
+                {
+                    sb.Append(c);
+                    i++;
+                    continue;
+                }
+
+                if (i + 1 >= text.Length) return false;
+                char escape = text[i + 1];
+                switch (escape)
+                {
+                    case '"': sb.Append('"'); i += 2; break;
+                    case '\\': sb.Append('\\'); i += 2; break;
+                    case '/': sb.Append('/'); i += 2; break;
+                    case 'b': sb.Append('\b'); i += 2; break;
+                    case 'f': sb.Append('\f'); i += 2; break;
+                    case 'n': sb.Append('\n'); i += 2; break;
+                    case 'r': sb.Append('\r'); i += 2; break;
+                    case 't': sb.Append('\t'); i += 2; break;
+                    case 'u':
+                    {
+                        if (!TryHex4(text, i + 2, out int code)) return false;
+                        sb.Append((char)code);
+                        i += 6;
+                        break;
+                    }
+                    default:
+                        sb.Append(escape);
+                        i += 2;
+                        break;
+                }
+            }
+            return false;
+        }
+
+        private static bool TryHex4(string text, int at, out int value)
+        {
+            value = 0;
+            if (at + 4 > text.Length) return false;
+            for (int i = 0; i < 4; i++)
+            {
+                char c = text[at + i];
+                int digit;
+                if (c >= '0' && c <= '9') digit = c - '0';
+                else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+                else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+                else return false;
+                value = value * 16 + digit;
+            }
+            return true;
+        }
+
+        private static int SkipWhite(string text, int i)
+        {
+            while (i < text.Length && char.IsWhiteSpace(text[i])) i++;
+            return i;
+        }
+    }
+}

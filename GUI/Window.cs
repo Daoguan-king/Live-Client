@@ -1,0 +1,419 @@
+using System;
+using System.Collections.Generic;
+using Live.Core;
+using UnityEngine;
+using UGUI = UnityEngine.GUI;
+
+namespace Live.GUI
+{
+    internal enum CaptureKind
+    {
+        None,
+        ModuleKey,
+        OpenKey
+    }
+
+    /// <summary>窗口内的动作按钮（点一次执行一次，不持久化，标签按语言实时取）。</summary>
+    internal sealed class GuiAction
+    {
+        internal readonly Func<string> GetText;
+        internal readonly Action Invoke;
+
+        internal GuiAction(Func<string> getText, Action invoke)
+        {
+            GetText = getText;
+            Invoke = invoke;
+        }
+
+        internal string Text => GetText == null ? string.Empty : GetText();
+    }
+
+    /// <summary>
+    /// 一帧内的共享 GUI 状态：鼠标位置、事件消费标记、展开/下拉/编辑/捕获等临时状态。
+    /// 由 ClickGuiManager 每帧重置，窗口与设置面板都从这里读写。
+    /// </summary>
+    internal sealed class GuiContext
+    {
+        internal ModuleManager Modules;
+
+        internal Event E;
+        internal Vector2 Mouse;
+        internal bool MouseConsumed;
+
+        /// <summary>滚轮反转（界面设置的 BoolSetting，由 ClickGuiManager.RenderFrame 每帧写入）。</summary>
+        internal bool InvertScroll;
+
+        internal GuiWindow Current;
+        internal GuiWindow MouseTarget;
+        internal GuiWindow DragWindow;
+
+        internal readonly HashSet<string> Expanded = new HashSet<string>();
+
+        internal string OpenEnum;
+        internal string DragSlider;
+
+        internal TextSetting EditingText;
+        internal string EditBuffer = string.Empty;
+
+        /// <summary>编辑态光标索引（0..EditBuffer.Length）：方向键/Home/End/Delete 与插入都靠它。</summary>
+        internal int EditCaret;
+        internal int EditFrame;
+
+        internal CaptureKind Capture = CaptureKind.None;
+        internal KeybindSetting CaptureTarget;
+        internal int CaptureFrame;
+
+        internal bool IsExpanded(string moduleKey)
+        {
+            return moduleKey != null && Expanded.Contains(moduleKey);
+        }
+
+        internal void ToggleExpanded(string moduleKey)
+        {
+            if (moduleKey == null) return;
+
+            if (Expanded.Remove(moduleKey))
+            {
+                // 收起模块弹层时一并收起它的颜色选择器，再展开回到「只有标签+色块」的默认态。
+                string prefix = moduleKey + "/";
+                ExpandedColors.RemoveWhere(id => id.StartsWith(prefix, StringComparison.Ordinal));
+                return;
+            }
+
+            Expanded.Add(moduleKey);
+        }
+
+        /// <summary>展开中的颜色选择器（owner/key）。默认全部收起：只有点色块才展开 R/G/B 三行。
+        /// 每个 setting 各自一条记录，同一弹层里多个颜色项可同时展开、互不串扰；
+        /// 状态放在 Context 里，因此同一帧的多趟 OnGUI（Layout/Repaint）看到的是同一份。</summary>
+        internal readonly HashSet<string> ExpandedColors = new HashSet<string>();
+
+        internal bool IsColorOpen(string owner, string key)
+        {
+            return owner != null && key != null && ExpandedColors.Contains(owner + "/" + key);
+        }
+
+        internal void SetColorOpen(string owner, string key, bool open)
+        {
+            if (owner == null || key == null) return;
+            string id = owner + "/" + key;
+            if (open) ExpandedColors.Add(id);
+            else ExpandedColors.Remove(id);
+        }
+
+        internal bool IsEnumOpen(string owner, string key)
+        {
+            return OpenEnum != null && OpenEnum == owner + "/" + key;
+        }
+
+        internal string EnumKey(string owner, string key) => owner + "/" + key;
+
+        internal void ClearTransient()
+        {
+            OpenEnum = null;
+            ExpandedColors.Clear();
+            DragSlider = null;
+            DragWindow = null;
+            EditingText = null;
+            EditBuffer = string.Empty;
+            EditCaret = 0;
+            Capture = CaptureKind.None;
+            CaptureTarget = null;
+        }
+    }
+
+    /// <summary>
+    /// 一个可拖拽的窗口（Wurst 的 ClickGui Window）：标题栏拖动/折叠、内容滚动、
+    /// 位置钳制在屏幕内（并避开底部提示条）。几何在 Layout 阶段按 Theme 尺寸算好，
+    /// Draw 阶段只绘制与处理事件，因此命中判定与绘制用同一坐标系。
+    ///
+    /// 两种内容来源：
+    ///   * 分类窗口 —— Category 非空，内容是该分类的模块行（可展开设置面板）
+    ///   * 界面设置窗口 —— Category 为空，内容是固定的设置项列表 + 动作按钮
+    /// </summary>
+    internal sealed class GuiWindow
+    {
+        internal readonly ModuleCategory Category;
+        internal readonly string Id;
+
+        private readonly string _title;
+        private readonly IReadOnlyList<Live.Core.Setting> _settings;
+        private readonly IReadOnlyList<GuiAction> _actions;
+
+        internal float X;
+        internal float Y;
+        internal bool Collapsed;
+        internal float Scroll;
+
+        internal Rect Bounds;
+        internal float ContentHeight;
+        internal float ViewHeight;
+
+        private bool _dragging;
+        private Vector2 _grab;
+        private List<ModuleBase> _modules;
+        private int _stamp = -1;
+
+        internal GuiWindow(ModuleCategory category, float x, float y)
+        {
+            Category = category;
+            Id = category == null ? "Window" : category.Id;
+            X = x;
+            Y = y;
+        }
+
+        internal GuiWindow(string id, string title, IReadOnlyList<Live.Core.Setting> settings,
+            IReadOnlyList<GuiAction> actions, float x, float y)
+        {
+            Category = null;
+            Id = id;
+            _title = title;
+            _settings = settings;
+            _actions = actions;
+            X = x;
+            Y = y;
+        }
+
+        internal bool IsCategory => Category != null;
+
+        internal string Title => _title ?? (Category == null ? string.Empty : Category.DisplayName);
+
+        internal bool Contains(Vector2 p) => Bounds.Contains(p);
+
+        private List<ModuleBase> Modules(ModuleManager manager)
+        {
+            int stamp = manager == null ? 0 : manager.Modules.Count;
+            if (_modules == null || stamp != _stamp)
+            {
+                _modules = manager == null ? new List<ModuleBase>() : manager.GetCategory(Category);
+                _stamp = stamp;
+            }
+            return _modules;
+        }
+
+        internal void Layout(GuiContext ctx)
+        {
+            float rh = Theme.RowHeight;
+            float titleH = Theme.TitleBarHeight;
+
+            ContentHeight = Mathf.Max(rh, MeasureContent(ctx));
+
+            float maxView = Theme.MaxViewHeight;
+            ViewHeight = Collapsed ? 0f : Mathf.Min(ContentHeight, maxView);
+            Scroll = Mathf.Clamp(Scroll, 0f, Mathf.Max(0f, ContentHeight - ViewHeight));
+
+            ClampPosition();
+            Bounds = new Rect(X, Y, Theme.WindowWidth, titleH + ViewHeight);
+        }
+
+        /// <summary>内容自然高度：设置窗口=设置项+按钮，分类窗口=模块行（含展开的设置面板）。</summary>
+        private float MeasureContent(GuiContext ctx)
+        {
+            float rh = Theme.RowHeight;
+
+            if (_settings != null)
+            {
+                float height = SettingsPopup.Measure(ctx, Id, _settings);
+                if (_actions != null) height += _actions.Count * rh;
+                return height;
+            }
+
+            List<ModuleBase> modules = Modules(ctx.Modules);
+            if (modules == null || modules.Count == 0) return rh;
+
+            float content = 0f;
+            for (int i = 0; i < modules.Count; i++)
+            {
+                ModuleBase module = modules[i];
+                content += rh;
+                if (ctx.IsExpanded(module.Name))
+                    content += SettingsPopup.Measure(ctx, module.Name, module.Settings);
+            }
+            return content;
+        }
+
+        internal void Render(GuiContext ctx)
+        {
+            if (ctx.E == null) return;
+
+            float titleH = Theme.TitleBarHeight;
+            float width = Bounds.width;
+            bool interactive = ReferenceEquals(ctx.MouseTarget, this);
+
+            Rect titleRect = new Rect(Bounds.x, Bounds.y, width, titleH);
+            Rect bodyRect = new Rect(Bounds.x, Bounds.y + titleH, width, ViewHeight);
+
+            Draw.Fill(Bounds, Theme.WindowBody);
+            if (ViewHeight > 0f) Draw.Fill(bodyRect, Theme.WindowBody);
+            Draw.Fill(titleRect, Theme.TitleBackground);
+
+            float arrowSize = Mathf.Max(Theme.OutlineWidth * 3f, titleH * 0.5f);
+            Rect arrowRect = new Rect(Bounds.x + (titleH - arrowSize) * 0.5f,
+                Bounds.y + (titleH - arrowSize) * 0.5f, arrowSize, arrowSize);
+            Rect arrowHit = new Rect(Bounds.x, Bounds.y, titleH, titleH);
+
+            Draw.Arrow(arrowRect, !Collapsed, Theme.WithAlpha(Color.black, 0.75f));
+            Draw.Text(new Rect(Bounds.x + titleH, Bounds.y, Mathf.Max(0f, width - titleH * 2f), titleH),
+                Title, GuiStyles.Center, Theme.WithAlpha(Color.black, 0.85f));
+
+            if (ViewHeight > 0f) DrawContent(ctx, bodyRect, interactive);
+
+            Draw.Border(Bounds, Theme.WindowOutline, Theme.OutlineWidth);
+            HandleEvents(ctx, interactive, titleRect, arrowHit, bodyRect);
+        }
+
+        private void DrawContent(GuiContext ctx, Rect bodyRect, bool interactive)
+        {
+            float rh = Theme.RowHeight;
+            Vector2 local = ctx.Mouse - new Vector2(bodyRect.x, bodyRect.y);
+
+            UGUI.BeginGroup(bodyRect);
+            try
+            {
+                float y = -Scroll;
+
+                if (_settings != null)
+                {
+                    y = DrawSettingsContent(ctx, bodyRect, local, interactive, y);
+                }
+                else
+                {
+                    List<ModuleBase> modules = Modules(ctx.Modules);
+                    if (modules == null || modules.Count == 0)
+                    {
+                        Draw.Text(new Rect(Theme.Padding, y, Mathf.Max(0f, bodyRect.width - Theme.Padding * 2f), rh),
+                            L.T("（该分类暂无模块）", "(no modules in this category)"), GuiStyles.Left, Theme.TextDim);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < modules.Count; i++)
+                        {
+                            ModuleBase module = modules[i];
+                            ModuleRow.Render(ctx, module, new Rect(0f, y, bodyRect.width, rh), local, interactive);
+                            y += rh;
+
+                            if (!ctx.IsExpanded(module.Name)) continue;
+                            float settingsHeight = SettingsPopup.Measure(ctx, module.Name, module.Settings);
+                            if (settingsHeight <= 0f) continue;
+                            SettingsPopup.Render(ctx, new Rect(0f, y, bodyRect.width, settingsHeight),
+                                module.Name, module.Settings, local, interactive);
+                            y += settingsHeight;
+                        }
+                    }
+                }
+
+                if (ContentHeight > ViewHeight) DrawScrollBar(bodyRect);
+            }
+            finally
+            {
+                UGUI.EndGroup();
+            }
+        }
+
+        /// <summary>界面设置窗口内容：设置项（缩放/不透明度/强调色）+ 动作按钮。</summary>
+        private float DrawSettingsContent(GuiContext ctx, Rect bodyRect, Vector2 local, bool interactive, float y)
+        {
+            float rh = Theme.RowHeight;
+
+            float settingsHeight = SettingsPopup.Measure(ctx, Id, _settings);
+            if (settingsHeight > 0f)
+            {
+                SettingsPopup.Render(ctx, new Rect(0f, y, bodyRect.width, settingsHeight), Id, _settings, local, interactive);
+                y += settingsHeight;
+            }
+
+            if (_actions == null) return y;
+
+            for (int i = 0; i < _actions.Count; i++)
+            {
+                GuiAction action = _actions[i];
+                if (SettingsPopup.Button(ctx, new Rect(0f, y, bodyRect.width, rh), action, local, interactive))
+                    action.Invoke();
+                y += rh;
+            }
+            return y;
+        }
+
+        private void DrawScrollBar(Rect bodyRect)
+        {
+            float trackWidth = Theme.ScrollTrackWidth;
+            float x = bodyRect.width - trackWidth;
+            Draw.Fill(new Rect(x, 0f, trackWidth, bodyRect.height), Theme.WithAlpha(Color.black, 0.35f));
+
+            float ratio = Mathf.Clamp01(ViewHeight / Mathf.Max(1f, ContentHeight));
+            float thumbHeight = Mathf.Max(Theme.RowHeight * 0.8f, bodyRect.height * ratio);
+            float maxScroll = Mathf.Max(1e-3f, ContentHeight - ViewHeight);
+            float t = Mathf.Clamp01(Scroll / maxScroll);
+            Draw.Fill(new Rect(x, (bodyRect.height - thumbHeight) * t, trackWidth, thumbHeight),
+                Theme.WithAlpha(Theme.Accent, 0.85f));
+        }
+
+        /// <summary>
+        /// 释放拖拽锁：拖拽期间的 MouseUp 只有在 GUI 仍绘制时才收得到，
+        /// 关闭/停绘后必须主动解锁，否则重开 GUI 后窗口会「粘」在鼠标上。
+        /// </summary>
+        internal void ReleaseDrag()
+        {
+            _dragging = false;
+        }
+
+        private void HandleEvents(GuiContext ctx, bool interactive, Rect titleRect, Rect arrowHit, Rect bodyRect)
+        {
+            Event e = ctx.E;
+            EventType type = e.type;
+
+            if (_dragging)
+            {
+                if (type == EventType.MouseDrag && e.button == 0)
+                {
+                    X = ctx.Mouse.x - _grab.x;
+                    Y = ctx.Mouse.y - _grab.y;
+                    ClampPosition();
+                    ctx.MouseConsumed = true;
+                }
+                else if (type == EventType.MouseUp)
+                {
+                    _dragging = false;
+                }
+            }
+
+            if (!interactive || ctx.MouseConsumed) return;
+
+            if (type == EventType.MouseDown && e.button == 0 && titleRect.Contains(ctx.Mouse))
+            {
+                ctx.MouseConsumed = true;
+                e.Use();
+                if (arrowHit.Contains(ctx.Mouse))
+                {
+                    Collapsed = !Collapsed;
+                }
+                else
+                {
+                    _dragging = true;
+                    _grab = ctx.Mouse - new Vector2(X, Y);
+                }
+                return;
+            }
+
+            if (type == EventType.ScrollWheel && bodyRect.Contains(ctx.Mouse) && ContentHeight > ViewHeight)
+            {
+                ctx.MouseConsumed = true;
+                e.Use();
+                // 全仓库唯一的滚轮方向读取点：滚轮向上 = 内容上移（Scroll 减小），反转时取反。
+                float dir = e.delta.y > 0f ? -1f : 1f;
+                if (ctx.InvertScroll) dir = -dir;
+                Scroll = Mathf.Clamp(Scroll + dir * Theme.RowHeight * 2f, 0f,
+                    Mathf.Max(0f, ContentHeight - ViewHeight));
+            }
+        }
+
+        /// <summary>位置钳制：整体留在屏幕内，底部为开关键提示条预留一条带，避免与窗口重叠。</summary>
+        private void ClampPosition()
+        {
+            float width = Theme.WindowWidth;
+            float height = Theme.TitleBarHeight + ViewHeight;
+            X = Mathf.Clamp(X, 0f, Mathf.Max(0f, Screen.width - width));
+            Y = Mathf.Clamp(Y, 0f, Mathf.Max(0f, Screen.height - height - Theme.FooterReserve));
+        }
+    }
+}

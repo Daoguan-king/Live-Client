@@ -1,0 +1,163 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using HarmonyLib;
+using Live.Core;
+using UnityEngine;
+
+namespace Live.Modules.Render
+{
+    /// <summary>
+    /// 全知之眼：解除「未植入芯片 ⇒ 视野被压缩成一个扇形、墙后的东西看不见」这条限制。
+    ///
+    /// 取证（AsmScan 原始输出，不是猜测）：
+    ///   · WorldGeneration::get_lineOfSightEnabled 的 IL 是
+    ///       ldsfld world; ldfld lineOfSight; brtrue →return true;
+    ///       ldsfld world; ldfld unchippedMode; ret
+    ///     ⇒ 只要 unchippedMode（没植芯片）为真，视野遮罩就一直在工作。
+    ///   · PlayerCamera::HandleLineOfSight 开头 IL_0101 call get_lineOfSightEnabled; brtrue; ret，
+    ///     然后每帧按 lineOfSightRes 条射线做 WorldGeneration::Linecast，命中点交
+    ///     VisionMask::UpdateMask(origin, list)（IL_01e1-01ee）——这是程序集里 UpdateMask 的唯一调用点
+    ///     （AsmScan calls VisionMask::UpdateMask TOTAL=1）。
+    ///   · WorldGeneration::SetUnchipped 是 unchippedMode 的唯一写点；植入芯片时它调用
+    ///     LOSHole.GetComponent<VisionMask>().ClearMask()。
+    ///   · 所以「墙后看不见」= 扇形遮罩 + 扇形以外的黑，单一写入点就是 HandleLineOfSight。
+    ///
+    /// 改法：Harmony prefix 拦掉 HandleLineOfSight，自己用同样一条全周无遮挡的 64 点圆环喂 UpdateMask
+    ///   （半径 300 世界单位，远大于 FOV 模块放大后的半屏尺寸；UpdateMask 还会再沿法线外推 farDistance）。
+    ///   ⇒ 扇形变成整圆，遮罩覆盖整屏，不再有「墙后不可见」的区域。关闭模块后 prefix 直接放行，
+    ///   游戏下一帧自己重画回受限视野，不需要额外还原。
+    /// 不做的事：不改 unchippedMode / lineOfSight（那是存档与芯片逻辑用的状态），不碰 UI，
+    ///   也不每帧做射线（我们只写 64 个顶点）。
+    /// </summary>
+    public sealed class Eye : ModuleBase
+    {
+        internal static bool Active;
+        internal static bool ThroughWalls = true;
+
+        private const int RingSteps = 64;
+        private const float Radius = 300f;
+
+        private static readonly List<Vector2> _ring = new List<Vector2>(RingSteps);
+        private static Type _maskType;
+        private static MethodInfo _updateMask;
+        private static MethodInfo _clearMask;
+        private static Component _mask;
+
+        private readonly BoolSetting _walls;
+
+        public Eye()
+        {
+            _walls = Add(new BoolSetting("walls", L.T("解除视野遮罩（隔墙可见）", "Drop the vision mask (see through walls)"), true));
+        }
+
+        public override string Name => "Eye";
+
+        public override string DisplayName => L.T("全知之眼", "All-seeing eye");
+
+        public override string Description => L.T(
+            "没有植入芯片时游戏只让玩家看见一条受阻的视线扇形（墙后全黑）。本模块把这条扇形扩成以手部为心的整圆，于是墙后的方块、生物、物品都能看见。",
+            "Without a chip the game only shows a blocked line-of-sight fan. This module widens that fan into a full circle, so blocks, creatures and items behind walls become visible.");
+
+        public override ModuleCategory Category => ModuleCategory.Render;
+
+        public override void OnEnable()
+        {
+            ThroughWalls = _walls.Value;
+            Active = true;
+        }
+
+        public override void OnDisable()
+        {
+            Active = false;
+            ThroughWalls = false;
+        }
+
+        public override void OnUpdate() => ThroughWalls = _walls.Value;
+
+        /// <summary>返回 true 表示已经接管这一帧的遮罩（要跳过游戏的 HandleLineOfSight）。</summary>
+        internal static bool Replace()
+        {
+            // 玩家对象只认 PlayerCamera.main.body（硬约束）。
+            PlayerCamera camera = PlayerCamera.main;
+            if (camera == null || !Resolve(camera)) return false;
+
+            WorldGeneration world = WorldGeneration.world;
+            if (world == null) return false;
+
+            // 与 WorldGeneration::get_lineOfSightEnabled 的 IL 等价：lineOfSight || unchippedMode。
+            bool maskOn = world.lineOfSight || world.unchippedMode;
+            if (!maskOn)
+            {
+                // 芯片已植入：游戏自己会清空遮罩，这里再清一次，避免我们上一帧画的整圆留在屏上。
+                try { _clearMask?.Invoke(_mask, null); }
+                catch (Exception e) { RenderLog.Once("Eye.Clear", e); }
+                return true;
+            }
+
+            Body body = camera.body;
+            if (body == null) return false;
+
+            Vector2 origin = body.transform.position;
+            _ring.Clear();
+            for (int i = 0; i < RingSteps; i++)
+            {
+                float angle = i * Mathf.PI * 2f / RingSteps;
+                _ring.Add(origin + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * Radius);
+            }
+
+            try { _updateMask.Invoke(_mask, new object[] { origin, _ring }); }
+            catch (Exception e) { RenderLog.Once("Eye.Mask", e); return false; }
+            return true;
+        }
+
+        /// <summary>VisionMask 是游戏自己的组件，csproj 不保证可见性 ⇒ 反射取；解析只付一次代价。</summary>
+        private static bool Resolve(PlayerCamera camera)
+        {
+            try
+            {
+                if (_mask != null && _updateMask != null) return true;
+                if (camera == null || camera.LOSHole == null) return false;
+
+                if (_maskType == null) _maskType = typeof(PlayerCamera).Assembly.GetType("VisionMask");
+                if (_maskType == null) return false;
+
+                _mask = camera.LOSHole.GetComponent(_maskType);
+                if (_mask == null) return false;
+
+                if (_updateMask == null)
+                    _updateMask = _maskType.GetMethod("UpdateMask", new[] { typeof(Vector2), typeof(List<Vector2>) });
+                if (_clearMask == null)
+                    _clearMask = _maskType.GetMethod("ClearMask", Type.EmptyTypes);
+
+                return _updateMask != null;
+            }
+            catch (Exception e)
+            {
+                RenderLog.Once("Eye.Resolve", e);
+                return false;
+            }
+        }
+    }
+
+    /// <summary>拦掉游戏的视野遮罩构建（唯一写入点），换成整圆。</summary>
+    [HarmonyPatch(typeof(PlayerCamera), "HandleLineOfSight")]
+    internal static class EyeLineOfSightPatch
+    {
+        [HarmonyPrefix]
+        private static bool Prefix()
+        {
+            if (!Eye.Active) return true;
+            if (!Eye.ThroughWalls) return true;
+            try
+            {
+                return !Eye.Replace();
+            }
+            catch (Exception e)
+            {
+                RenderLog.Once("Eye.LineOfSight", e);
+                return true;
+            }
+        }
+    }
+}

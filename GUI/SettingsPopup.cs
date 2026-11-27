@@ -1,0 +1,452 @@
+using Live.Core;
+using UnityEngine;
+
+namespace Live.GUI
+{
+    /// <summary>
+    /// 模块设置弹层（Wurst 的 Popup）：在展开的模块行下方绘制该模块全部 Setting。
+    /// 六种设置各自的手绘控件：
+    ///   BoolSetting   绿/红开关方块，点整行切换
+    ///   SliderSetting 标签+当前值，滑条支持拖动与点击定位
+    ///   EnumSetting   下拉框，展开后逐项点选
+    ///   TextSetting   输入框，点击进入编辑（Esc 取消 / Enter 提交）
+    ///   KeybindSetting 按钮，点击后捕获任意键（Esc 解绑为该键位空）
+    ///   ColorSetting  色块（默认只有标签+色块+十六进制，点色块才展开/收起 R/G/B 三条滑条）
+    ///   ActionSetting 整行按钮（点一次执行一次，不持久化）
+    /// 所有修改都直接写 setting.Value，从而触发 Setting.Changed（自动保存）。
+    /// 所有尺寸都从 Theme.RowHeight / Theme.Padding（即随 Theme.Scale）派生，
+    /// 缩放后绘制与命中判定同步变化。
+    /// </summary>
+    internal static class SettingsPopup
+    {
+        private const float LabelFraction = 0.5f;
+
+        private static readonly Color ChannelR = new Color(0.9f, 0.3f, 0.3f, 0.85f);
+        private static readonly Color ChannelG = new Color(0.3f, 0.85f, 0.35f, 0.85f);
+        private static readonly Color ChannelB = new Color(0.35f, 0.5f, 0.95f, 0.85f);
+        private static readonly string[] ChannelNames = { "R", "G", "B" };
+
+        private static float Pad => Theme.SettingPad;
+
+        private static float Rh => Theme.RowHeight;
+
+        /// <summary>开关/色块左侧状态文字的宽度（随行高缩放）。</summary>
+        private static float TagWidth => Rh * 2.8f;
+
+        private static bool IsVisible(Live.Core.Setting s)
+        {
+            if (s == null) return false;
+            return s.Visible == null || s.Visible();
+        }
+
+        internal static float Measure(GuiContext ctx, string owner, System.Collections.Generic.IReadOnlyList<Live.Core.Setting> settings)
+        {
+            if (settings == null) return 0f;
+            float height = Theme.Padding * 2f;
+            for (int i = 0; i < settings.Count; i++)
+            {
+                Live.Core.Setting s = settings[i];
+                if (!IsVisible(s)) continue;
+                height += Height(ctx, owner, s);
+            }
+            return height;
+        }
+
+        /// <summary>每个设置项占用的高度（标签行 + 控件/展开的下拉选项），全部由 Theme 的字体派生高度相加。</summary>
+        private static float Height(GuiContext ctx, string owner, Live.Core.Setting s)
+        {
+            if (s is SliderSetting) return Rh * 1.95f;                        // 标签行 + 滑轨行（无文字）
+            ColorSetting colorSetting = s as ColorSetting;
+            if (colorSetting != null)                                        // 标签行（+ 展开的 R/G/B 三行）
+                return Rh + (ctx.IsColorOpen(owner, colorSetting.Key) ? Theme.ColorRowHeight * 3f : 0f);
+            EnumSetting enumSetting = s as EnumSetting;
+            if (enumSetting != null)
+            {
+                float extra = ctx.IsEnumOpen(owner, s.Key) ? enumSetting.Options.Length * Theme.OptionRowHeight : 0f;
+                return Rh + extra;
+            }
+            return Rh;
+        }
+
+        internal static void Render(GuiContext ctx, Rect block, string owner,
+            System.Collections.Generic.IReadOnlyList<Live.Core.Setting> settings, Vector2 localMouse, bool interactive)
+        {
+            if (settings == null || ctx.E == null) return;
+
+            Draw.Fill(block, Theme.WithAlpha(Color.black, 0.3f));
+            Draw.Fill(new Rect(block.x, block.y, Mathf.Max(1f, Theme.OutlineWidth), block.height),
+                Theme.WithAlpha(Theme.Accent, 0.55f));
+
+            float y = block.y + Theme.Padding;
+            for (int i = 0; i < settings.Count; i++)
+            {
+                Live.Core.Setting s = settings[i];
+                if (!IsVisible(s)) continue;
+                float height = Height(ctx, owner, s);
+                DrawOne(ctx, owner, s, new Rect(block.x, y, block.width, height), localMouse, interactive);
+                y += height;
+            }
+        }
+
+        /// <summary>整行按钮（界面设置窗口里的「重置窗口位置」「全部折叠」等动作）。</summary>
+        internal static bool Button(GuiContext ctx, Rect area, GuiAction action, Vector2 mouse, bool interactive)
+        {
+            if (action == null) return false;
+
+            float height = Mathf.Min(area.height, Theme.ButtonHeight);
+            Rect button = new Rect(area.x + Pad, area.y + (area.height - height) * 0.5f,
+                Mathf.Max(1f, area.width - Pad * 2f), height);
+            bool hovered = interactive && button.Contains(mouse);
+
+            Draw.Fill(button, hovered ? Theme.WithAlpha(Theme.Accent, 0.35f) : Theme.WithAlpha(Color.black, 0.5f));
+            Draw.Border(button, hovered ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f), Theme.OutlineWidth);
+            Draw.Text(new Rect(button.x + Theme.Padding, button.y,
+                    Mathf.Max(0f, button.width - Theme.Padding * 2f), button.height),
+                action.Text, GuiStyles.Center, Theme.Text);
+
+            return Hit(ctx, button, mouse, interactive);
+        }
+
+        private static void DrawOne(GuiContext ctx, string owner, Live.Core.Setting s, Rect area, Vector2 mouse, bool interactive)
+        {
+            Rect labelRect = new Rect(area.x + Pad, area.y,
+                Mathf.Max(0f, area.width * LabelFraction - Pad), Rh);
+            Rect valueRect = new Rect(area.x + area.width * LabelFraction, area.y,
+                Mathf.Max(0f, area.width * (1f - LabelFraction) - Pad), Rh);
+
+            // 动作按钮整行就是按钮，不再画左侧标签（否则会把内部 key 名漏成文字）。
+            if (s is ActionSetting) { DrawAction(ctx, (ActionSetting)s, area, mouse, interactive); return; }
+
+            string label = string.IsNullOrEmpty(s.Label) ? s.Key : s.Label;
+            Draw.TextScrolled(labelRect, label, GuiStyles.Left, Theme.TextDim,
+                owner + "/" + s.Key + "/label", interactive && labelRect.Contains(mouse));
+
+            if (s is BoolSetting) { DrawBool(ctx, (BoolSetting)s, area, valueRect, mouse, interactive); return; }
+            if (s is SliderSetting) { DrawSlider(ctx, (SliderSetting)s, owner, area, valueRect, mouse, interactive); return; }
+            if (s is EnumSetting) { DrawEnum(ctx, (EnumSetting)s, owner, area, labelRect, valueRect, mouse, interactive); return; }
+            if (s is TextSetting) { DrawText(ctx, owner, (TextSetting)s, area, valueRect, mouse, interactive); return; }
+            if (s is KeybindSetting) { DrawKeybind(ctx, owner, (KeybindSetting)s, area, valueRect, mouse, interactive); return; }
+            if (s is ColorSetting) { DrawColor(ctx, (ColorSetting)s, owner, area, valueRect, mouse, interactive); return; }
+
+            Draw.TextScrolled(valueRect, s.Serialize(), GuiStyles.Right, Theme.TextDim,
+                owner + "/" + s.Key + "/raw", interactive && area.Contains(mouse));
+        }
+
+        /// <summary>整行按钮：标签即按钮文字，点一次执行一次。</summary>
+        private static void DrawAction(GuiContext ctx, ActionSetting setting, Rect area, Vector2 mouse, bool interactive)
+        {
+            Rect box = new Rect(area.x + Pad, area.y + Rh * 0.08f,
+                Mathf.Max(1f, area.width - Pad * 2f), Mathf.Max(1f, Rh * 0.84f));
+            bool hovered = interactive && box.Contains(mouse);
+
+            Draw.Fill(box, hovered ? Theme.WithAlpha(Theme.Accent, 0.35f) : Theme.WithAlpha(Color.black, 0.5f));
+            Draw.Border(box, hovered ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f), Theme.OutlineWidth);
+            Draw.Text(box, setting.Text, GuiStyles.Center, Theme.Text);
+
+            if (Hit(ctx, box, mouse, interactive)) setting.Invoke?.Invoke();
+        }
+
+        private static void DrawBool(GuiContext ctx, BoolSetting setting, Rect area, Rect valueRect,
+            Vector2 mouse, bool interactive)
+        {
+            float size = Mathf.Min(Rh * 0.62f, valueRect.height);
+            Rect box = new Rect(valueRect.xMax - size, area.y + (Rh - size) * 0.5f, size, size);
+            Draw.Fill(box, setting.Value ? Theme.Enabled : Theme.Disabled);
+            Draw.Border(box, Theme.WithAlpha(Color.black, 0.55f), Theme.OutlineWidth);
+
+            float tagWidth = Mathf.Min(TagWidth, Mathf.Max(0f, box.x - area.x - Pad));
+            Draw.Text(new Rect(box.x - tagWidth - Theme.Padding, area.y, tagWidth, Rh),
+                setting.Value ? L.T("开", "ON") : L.T("关", "OFF"), GuiStyles.Right, Theme.TextDim);
+
+            if (Hit(ctx, area, mouse, interactive)) setting.Value = !setting.Value;
+        }
+
+        private static void DrawSlider(GuiContext ctx, SliderSetting setting, string owner, Rect area,
+            Rect valueRect, Vector2 mouse, bool interactive)
+        {
+            Draw.TextScrolled(valueRect, setting.DisplayValue, GuiStyles.Right, Theme.Text,
+                owner + "/" + setting.Key + "/value", interactive && area.Contains(mouse));
+
+            float trackHeight = Mathf.Max(Theme.OutlineWidth * 2f, Rh * 0.42f);
+            Rect track = new Rect(area.x + Pad, area.y + Rh + (Rh * 0.95f - trackHeight) * 0.5f,
+                Mathf.Max(1f, area.width - Pad * 2f), trackHeight);
+
+            float t = Slider(ctx, owner + "/" + setting.Key, track, currentT(setting), Theme.WithAlpha(Theme.Accent, 0.85f),
+                mouse, interactive);
+            if (!Mathf.Approximately(t, -1f))
+                setting.Value = Mathf.Lerp((float)setting.Min, (float)setting.Max, t);
+        }
+
+        private static float currentT(SliderSetting setting)
+        {
+            float span = (float)(setting.Max - setting.Min);
+            if (span <= 1e-6f) return 0f;
+            return Mathf.Clamp01((setting.ValueF - (float)setting.Min) / span);
+        }
+
+        private static void DrawEnum(GuiContext ctx, EnumSetting setting, string owner, Rect area,
+            Rect labelRect, Rect valueRect, Vector2 mouse, bool interactive)
+        {
+            bool open = ctx.IsEnumOpen(owner, setting.Key);
+            float boxHeight = Theme.TextBoxHeight;
+            Rect box = new Rect(valueRect.x, area.y + (Rh - boxHeight) * 0.5f, valueRect.width, boxHeight);
+            Draw.Fill(box, Theme.WithAlpha(Color.black, 0.55f));
+            Draw.Border(box, open ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f), Theme.OutlineWidth);
+
+            float arrowSize = Mathf.Max(Theme.OutlineWidth * 3f, Rh * 0.45f);
+            float arrowInset = arrowSize + Theme.Padding * 2f;
+            Draw.TextScrolled(new Rect(box.x + Theme.Padding, box.y, Mathf.Max(0f, box.width - arrowInset - Theme.Padding), box.height),
+                setting.Value, GuiStyles.Left, Theme.Text,
+                owner + "/" + setting.Key + "/value", interactive && box.Contains(mouse));
+            Draw.Arrow(new Rect(box.xMax - arrowInset + Theme.Padding, box.y + (box.height - arrowSize) * 0.5f, arrowSize, arrowSize),
+                true, open ? Theme.Accent : Theme.TextDim);
+
+            if (Hit(ctx, box, mouse, interactive) || Hit(ctx, labelRect, mouse, interactive))
+                ctx.OpenEnum = open ? null : ctx.EnumKey(owner, setting.Key);
+
+            if (!open) return;
+
+            float rowHeight = Theme.OptionRowHeight;
+            for (int i = 0; i < setting.Options.Length; i++)
+            {
+                Rect optionRect = new Rect(area.x + Pad, area.y + Rh + i * rowHeight,
+                    Mathf.Max(1f, area.width - Pad * 2f), rowHeight);
+                bool hovered = interactive && optionRect.Contains(mouse);
+
+                Color background = i == setting.Index
+                    ? Theme.WithAlpha(Theme.Accent, 0.3f)
+                    : (hovered ? Theme.WithAlpha(Color.white, 0.12f) : Theme.WithAlpha(Color.black, 0.3f));
+                Draw.Fill(optionRect, background);
+                Draw.TextScrolled(new Rect(optionRect.x + Theme.Padding, optionRect.y,
+                        Mathf.Max(0f, optionRect.width - Theme.Padding * 2f), optionRect.height),
+                    setting.Options[i], GuiStyles.Left, i == setting.Index ? Theme.Enabled : Theme.Text,
+                    owner + "/" + setting.Key + "/opt" + i, hovered);
+
+                if (!Hit(ctx, optionRect, mouse, interactive)) continue;
+                setting.Index = i;
+                ctx.OpenEnum = null;
+            }
+        }
+
+        private static void DrawText(GuiContext ctx, string owner, TextSetting setting, Rect area, Rect valueRect,
+            Vector2 mouse, bool interactive)
+        {
+            bool editing = ReferenceEquals(ctx.EditingText, setting);
+            float fieldHeight = Theme.TextBoxHeight;
+            Rect field = new Rect(valueRect.x, area.y + (Rh - fieldHeight) * 0.5f, valueRect.width, fieldHeight);
+
+            Draw.Fill(field, Theme.WithAlpha(Color.black, 0.6f));
+            Draw.Border(field, editing ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f), Theme.OutlineWidth);
+
+            string text = editing ? (ctx.EditBuffer ?? string.Empty) : setting.Value;
+            Rect textRect = new Rect(field.x + Theme.Padding, field.y,
+                Mathf.Max(0f, field.width - Theme.Padding * 3f), field.height);
+            // 编辑中：Ctrl+A 全选时整行铺强调色底，文字仍静态绘制（滚动会和光标打架）。
+            if (editing && ClickGuiManager.SelectAll)
+                Draw.Fill(textRect, Theme.WithAlpha(Theme.Accent, 0.35f));
+
+            float caretX = 0f;
+            float caretScroll = 0f;
+            if (editing)
+            {
+                // 编辑态自己维护光标：caret 落在 EditCaret 处，超出可见宽度时整行左移（滚动由 caret 驱动）。
+                int caret = Mathf.Clamp(ctx.EditCaret, 0, text.Length);
+                caretX = Draw.Measure(text.Substring(0, caret), GuiStyles.Left).x;
+                float viewWidth = Mathf.Max(1f, textRect.width - Theme.OutlineWidth * 2f);
+                caretScroll = Mathf.Max(0f, caretX + Theme.OutlineWidth * 2f - viewWidth);
+
+                Draw.TextOffset(textRect, text, GuiStyles.Left, Theme.Text, caretScroll);
+                Draw.Caret(new Rect(textRect.x + caretX - caretScroll + Theme.OutlineWidth, textRect.y + Rh * 0.12f,
+                    Mathf.Max(1f, Theme.OutlineWidth), Mathf.Max(1f, textRect.height - Rh * 0.24f)), Theme.Enabled);
+            }
+            else
+            {
+                Draw.TextScrolled(textRect, text, GuiStyles.Left, Theme.Text,
+                    owner + "/" + setting.Key + "/field", interactive && field.Contains(mouse));
+            }
+
+            if (Hit(ctx, field, mouse, interactive) || Hit(ctx, new Rect(area.x + Pad, area.y, area.width - Pad * 2f, Rh), mouse, interactive))
+            {
+                // 已经在编辑这一项：单击只挪光标，绝不把缓冲区重置回已存值（旧版点一下就吞掉已输入内容）。
+                if (!editing)
+                {
+                    ctx.EditingText = setting;
+                    ctx.EditBuffer = setting.Value ?? string.Empty;
+                    caretScroll = 0f;
+                }
+                ctx.EditCaret = CaretFromMouse(ctx.EditBuffer ?? string.Empty, GuiStyles.Left,
+                    mouse.x - textRect.x + caretScroll);
+                ctx.EditFrame = Time.frameCount;
+                ClickGuiManager.SelectAll = false;
+            }
+        }
+
+        /// <summary>把框内 x 坐标换成最近的字符边界索引（单击定位光标；空串/越界自然落在 0 或末尾）。</summary>
+        private static int CaretFromMouse(string text, GUIStyle style, float localX)
+        {
+            if (string.IsNullOrEmpty(text)) return 0;
+
+            int best = 0;
+            float bestDistance = Mathf.Abs(localX);
+            for (int i = 1; i <= text.Length; i++)
+            {
+                float distance = Mathf.Abs(localX - Draw.Measure(text.Substring(0, i), style).x);
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    best = i;
+                }
+            }
+            return best;
+        }
+
+        private static void DrawKeybind(GuiContext ctx, string owner, KeybindSetting setting, Rect area, Rect valueRect,
+            Vector2 mouse, bool interactive)
+        {
+            bool capturing = ctx.Capture == CaptureKind.ModuleKey && ReferenceEquals(ctx.CaptureTarget, setting);
+            float buttonHeight = Theme.TextBoxHeight;
+            Rect button = new Rect(valueRect.x, area.y + (Rh - buttonHeight) * 0.5f, valueRect.width, buttonHeight);
+
+            Draw.Fill(button, capturing ? Theme.WithAlpha(Theme.Accent, 0.75f) : Theme.WithAlpha(Color.black, 0.55f));
+            Draw.Border(button, capturing ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f), Theme.OutlineWidth);
+            // 左右各留 Padding：键名（LEFT SHIFT 等）再长也碰不到按钮描边。
+            Draw.TextScrolled(new Rect(button.x + Theme.Padding, button.y,
+                    Mathf.Max(0f, button.width - Theme.Padding * 2f), button.height),
+                capturing ? L.T("按任意键…（Esc 解绑）", "press a key... (Esc clears)") : setting.DisplayValue,
+                GuiStyles.Center, capturing ? Theme.WithAlpha(Color.black, 0.85f) : Theme.Text,
+                owner + "/" + setting.Key + "/key", interactive && button.Contains(mouse));
+
+            if (!Hit(ctx, button, mouse, interactive)) return;
+            ctx.Capture = CaptureKind.ModuleKey;
+            ctx.CaptureTarget = setting;
+            ctx.CaptureFrame = Time.frameCount;
+        }
+
+        private static void DrawColor(GuiContext ctx, ColorSetting setting, string owner, Rect area,
+            Rect valueRect, Vector2 mouse, bool interactive)
+        {
+            bool open = ctx.IsColorOpen(owner, setting.Key);
+
+            // 点色块以外的地方收起（不要求 interactive：点别的窗口/游戏画面也要收）。
+            // 判定用整块区域（展开时含 R/G/B 三行），所以点通道滑条、点同一行的十六进制文字
+            // 都不会误收起；同一帧后续趟 OnGUI 直接从 Context 读到新状态。
+            if (open && ctx.E != null && ctx.E.type == EventType.MouseDown &&
+                ctx.E.button == 0 && !area.Contains(mouse))
+            {
+                ctx.SetColorOpen(owner, setting.Key, false);
+                open = false;
+            }
+
+            float swatchHeight = Mathf.Min(Rh * 0.62f, valueRect.height);
+            float swatchWidth = Rh * 1.2f;
+            Rect swatch = new Rect(valueRect.xMax - swatchWidth, area.y + (Rh - swatchHeight) * 0.5f,
+                swatchWidth, swatchHeight);
+            Draw.Fill(swatch, setting.Value);
+            Draw.Border(swatch, open ? Theme.Accent : Theme.WithAlpha(Color.black, 0.6f), Theme.OutlineWidth);
+
+            float tagWidth = Mathf.Min(TagWidth * 1.4f, Mathf.Max(0f, swatch.x - area.x - Pad));
+            Draw.TextScrolled(new Rect(swatch.x - tagWidth - Theme.Padding, area.y, tagWidth, Rh),
+                ColorHex(setting.Value), GuiStyles.Right, Theme.TextDim,
+                owner + "/" + setting.Key + "/hex", interactive && swatch.Contains(mouse));
+
+            // 色块即开关：点击展开/收起本项的三条通道滑条（默认收起，界面不再一片滑条）。
+            if (Hit(ctx, swatch, mouse, interactive))
+            {
+                open = !open;
+                ctx.SetColorOpen(owner, setting.Key, open);
+            }
+
+            if (!open) return;
+
+            Color value = setting.Value;
+            Color[] channelColors = { ChannelR, ChannelG, ChannelB };
+            float rowHeight = Theme.ColorRowHeight;
+            float trackHeight = Mathf.Max(Theme.OutlineWidth * 2f, rowHeight * 0.4f);
+            float channelLabelWidth = Mathf.Max(Rh * 0.7f, Draw.Measure("R", GuiStyles.Get(TextAnchor.MiddleLeft, GuiStyles.BaseSize - 2)).x);
+
+            for (int i = 0; i < 3; i++)
+            {
+                Rect labelRect = new Rect(area.x + Pad, area.y + Rh + i * rowHeight, channelLabelWidth, rowHeight);
+                Draw.Text(labelRect, ChannelNames[i], GuiStyles.Get(TextAnchor.MiddleLeft, GuiStyles.BaseSize - 2),
+                    Theme.TextDim);
+
+                float trackX = labelRect.xMax + Theme.Padding;
+                Rect track = new Rect(trackX, area.y + Rh + i * rowHeight + (rowHeight - trackHeight) * 0.5f,
+                    Mathf.Max(1f, area.xMax - Pad - trackX), trackHeight);
+
+                float component = i == 0 ? value.r : (i == 1 ? value.g : value.b);
+                float t = Slider(ctx, owner + "/" + setting.Key + "/" + i, track, Mathf.Clamp01(component),
+                    channelColors[i], mouse, interactive);
+                if (Mathf.Approximately(t, -1f)) continue;
+
+                Color next = value;
+                if (i == 0) next.r = t;
+                else if (i == 1) next.g = t;
+                else next.b = t;
+                setting.Value = next;
+                value = next;
+            }
+        }
+
+        private static string ColorHex(Color color)
+        {
+            return "#" + ColorUtility.ToHtmlStringRGB(color);
+        }
+
+        /// <summary>点击命中：仅左键按下、未被消费、命中矩形时返回 true 并消费事件。</summary>
+        private static bool Hit(GuiContext ctx, Rect rect, Vector2 mouse, bool interactive)
+        {
+            if (!interactive || ctx.MouseConsumed || ctx.E == null) return false;
+            if (ctx.E.type != EventType.MouseDown || ctx.E.button != 0) return false;
+            if (!rect.Contains(mouse)) return false;
+            ctx.MouseConsumed = true;
+            ctx.E.Use();
+            return true;
+        }
+
+        /// <summary>
+        /// 手绘滑条：拖动中返回新的 0..1 比例，否则返回 -1。
+        /// 拖动状态记在 ctx.DragSlider（字符串 id）上，因此指针移出窗口也能继续拖。
+        /// </summary>
+        private static float Slider(GuiContext ctx, string id, Rect track, float t, Color fill,
+            Vector2 mouse, bool interactive)
+        {
+            Event e = ctx.E;
+            bool dragging = ctx.DragSlider != null && ctx.DragSlider == id;
+            Rect hitArea = new Rect(track.x, track.y - track.height, track.width, track.height * 3f);
+
+            t = Mathf.Clamp01(t);
+            Draw.Fill(track, Theme.WithAlpha(Color.black, 0.55f));
+            Draw.Fill(new Rect(track.x, track.y, track.width * t, track.height), fill);
+
+            float knobWidth = Theme.ScrollTrackWidth;
+            float knobX = track.x + track.width * t;
+            Draw.Fill(new Rect(knobX - knobWidth * 0.5f, track.y - track.height * 0.4f, knobWidth, track.height * 1.8f),
+                Color.white);
+
+            if (dragging)
+            {
+                if (e.type == EventType.MouseUp)
+                {
+                    ctx.DragSlider = null;
+                    return -1f;
+                }
+                if (e.type == EventType.MouseDrag || e.type == EventType.MouseDown)
+                {
+                    ctx.MouseConsumed = true;
+                    return Mathf.Clamp01((mouse.x - track.x) / Mathf.Max(1f, track.width));
+                }
+                return -1f;
+            }
+
+            if (!interactive || ctx.MouseConsumed || e == null) return -1f;
+            if (e.type != EventType.MouseDown || e.button != 0 || !hitArea.Contains(mouse)) return -1f;
+
+            ctx.DragSlider = id;
+            ctx.DragWindow = ctx.Current;
+            ctx.MouseConsumed = true;
+            e.Use();
+            return Mathf.Clamp01((mouse.x - track.x) / Mathf.Max(1f, track.width));
+        }
+    }
+}

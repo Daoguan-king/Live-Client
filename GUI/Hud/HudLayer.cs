@@ -1,0 +1,99 @@
+using System;
+using System.Collections.Generic;
+
+namespace Live.GUI.Hud
+{
+    /// <summary>
+    /// HUD 绘制层（Plugin.OnGUI 接线，由 Lead 调用 Render）。
+    ///
+    /// 设计约束：
+    ///   1. 按注册顺序绘制；元素自身负责读取 Theme.Scale，本层不写任何像素常量。
+    ///   2. 单个元素抛异常时只记一次日志并继续下一个 —— 一个坏元素不能连带整层消失。
+    ///   3. 快照数组只在注册/注销时失效重建，稳态下 Render 零分配。
+    ///   4. 注销即刻生效：即使注销发生在遍历过程中，后续元素也不会被画（用 _live 集合判定）。
+    /// </summary>
+    public static class HudLayer
+    {
+        private static readonly List<IHudElement> Elements = new List<IHudElement>();
+        private static readonly HashSet<IHudElement> Live = new HashSet<IHudElement>();
+        private static readonly HashSet<string> Logged = new HashSet<string>();
+
+        /// <summary>注册/注销时置空，下次 Render 重建。</summary>
+        private static IHudElement[] _snapshot;
+
+        /// <summary>
+        /// 由 Plugin 每帧写入 = ClickGUI 是否可见。为 false 时 HUD 元素不得接管鼠标
+        /// （否则点 HUD 会同时穿透到游戏，例如左键既拖雷达又开枪）。
+        /// </summary>
+        public static bool EditMode;
+
+        /// <summary>
+        /// 由 ClickGUI 的「界面设置」写入（默认隐藏）。为 true 时 HUD 元素在非游戏状态
+        /// （主菜单 / 暂停菜单 / 世界生成中）不绘制；为 false 时照常显示。
+        /// 元素自己决定是否遵守（雷达原本就只在游戏内画，它可选忽略本开关）。
+        /// </summary>
+        public static bool HideOutsideGame = true;
+
+        /// <summary>当前是否处于可游玩状态：世界存在且不在生成、有玩家身体、没有暂停菜单。</summary>
+        public static bool InGame
+        {
+            get
+            {
+                try
+                {
+                    WorldGeneration world = WorldGeneration.world;
+                    if (world == null || !world.worldExists || world.generatingWorld) return false;
+                    if (PauseHandler.paused) return false;
+                    PlayerCamera camera = PlayerCamera.main;
+                    return camera != null && camera.body != null;
+                }
+                catch (Exception)
+                {
+                    return false;
+                }
+            }
+        }
+
+        public static void Register(IHudElement e)
+        {
+            if (e == null) return;
+            if (!Live.Add(e)) return;
+            Elements.Add(e);
+            _snapshot = null;
+        }
+
+        public static void Unregister(IHudElement e)
+        {
+            if (e == null) return;
+            if (!Live.Remove(e)) return;
+            Elements.Remove(e);
+            _snapshot = null;
+        }
+
+        public static void Render()
+        {
+            IHudElement[] snapshot = _snapshot;
+            if (snapshot == null)
+            {
+                snapshot = Elements.ToArray();
+                _snapshot = snapshot;
+            }
+
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                IHudElement e = snapshot[i];
+                if (e == null || !Live.Contains(e)) continue;
+
+                try
+                {
+                    if (e.Visible) e.Draw();
+                }
+                catch (Exception ex)
+                {
+                    string key = e.GetType().FullName ?? e.GetType().Name;
+                    if (Logged.Add(key)) LivePlugin.Log?.LogError("[HUD] " + key + ": " + ex);
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,134 @@
+using System;
+using System.Linq;
+using System.Reflection;
+using BepInEx;
+using BepInEx.Logging;
+using HarmonyLib;
+using Live.Core;
+using Live.GUI;
+using Live.GUI.Hud;
+using Live.Modules;
+using Live.Patches;
+using Live.Utils;
+using UnityEngine;
+
+namespace Live
+{
+    [BepInPlugin(Guid, "Live", Version)]
+    public sealed class LivePlugin : BaseUnityPlugin
+    {
+        public const string Guid = "com.live.casualties";
+        public const string Version = "0.1.0";
+
+        internal static LivePlugin Instance { get; private set; }
+
+        internal static ManualLogSource Log => Instance == null ? null : Instance.Logger;
+
+        internal ModuleManager Modules { get; private set; }
+
+        internal ClickGuiManager ClickGui { get; private set; }
+
+        private ConfigStore _store;
+
+        private Harmony _harmony;
+
+        private void Awake()
+        {
+            Instance = this;
+
+            Modules = new ModuleManager();
+            ModuleRegistry.RegisterAll(Modules);
+
+            _store = new ConfigStore(Config, Modules);
+            _store.LoadAll();
+
+            ClickGui = new ClickGuiManager(Modules, Config);
+            ClickGui.LoadState();
+
+            // 统一在此处接线：任何来源（GUI 点击 / 快捷键）的开关都会弹 toast。
+            // 配置恢复走 ModuleBase.SetEnabled，不经过 StateChanged，因此启动时不会刷屏。
+            Modules.StateChanged += module => Notifications.Show(module.DisplayName, module.Enabled);
+
+            _harmony = new Harmony(Guid);
+            // 逐个补丁类挂载：单个补丁类签名不合法只失去它自己，不能拖垮整个模组。
+            int failed = 0;
+            foreach (Type type in typeof(LivePlugin).Assembly.GetTypes())
+            {
+                if (!IsPatchClass(type)) continue;
+                try { _harmony.PatchAll(type); }
+                catch (Exception e)
+                {
+                    failed++;
+                    Logger.LogError("[Live] 补丁类 " + type.FullName + " 挂载失败：" + e.GetType().Name + ": " + e.Message);
+                }
+            }
+            Logger.LogInfo("输入拦截补丁已挂载，覆盖 " + _harmony.GetPatchedMethods().Count() + " 个方法" + (failed > 0 ? "，失败 " + failed + " 个补丁类" : ""));
+
+            Logger.LogInfo("Live " + Version + " 已加载，模块 " + Modules.Modules.Count + " 个");
+        }
+
+        private static bool IsPatchClass(Type type)
+        {
+            if (type.GetCustomAttributes(typeof(HarmonyPatch), true).Length > 0) return true;
+            if (type.GetCustomAttributes(typeof(HarmonyPatchAll), true).Length > 0) return true;
+            foreach (MethodInfo method in type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                if (method.GetCustomAttributes(typeof(HarmonyPatch), true).Length > 0) return true;
+            return false;
+        }
+
+        private void Update()
+        {
+            // 行前与行后各收敛一次：任一模块抛异常也不能让 Blocked 停在旧值上。
+            SyncInputLock();
+
+            try
+            {
+                if (ClickGui != null) ClickGui.HandleInput();
+
+                // 键位捕获/文本编辑期间跳过模块快捷键派发，但 OnUpdate 必须照常跑，
+                // 否则正在生效的功能会在编辑输入框时被冻结整段时间。
+                if (ClickGui == null || !ClickGui.CapturingKey) Modules.HandleKeybinds();
+                Modules.UpdateAll();
+            }
+            catch (System.Exception e)
+            {
+                Logger.LogError("[Live] Update 异常: " + e);
+            }
+            finally
+            {
+                SyncInputLock();
+            }
+        }
+
+        /// <summary>GUI 可见 ⇒ 游戏侧输入整体失效（鼠标不穿透、键盘不操控角色/相机）；HUD 也只在此时接管鼠标。</summary>
+        private void SyncInputLock()
+        {
+            bool guiVisible = ClickGui != null && ClickGui.Visible;
+            GameInputBlocker.Blocked = guiVisible;
+            HudLayer.EditMode = guiVisible;
+        }
+
+        private void OnGUI()
+        {
+            Modules.GuiAll();
+            HudLayer.Render();   // 雷达等常驻 HUD：画在 ClickGUI 之下，GUI 窗口保持置顶
+            if (ClickGui != null) ClickGui.Render();
+            Notifications.Draw();
+        }
+
+        private void OnDestroy()
+        {
+            try
+            {
+                if (_harmony != null) _harmony.UnpatchSelf();
+                if (ClickGui != null) ClickGui.SaveState();
+                if (_store != null) _store.SaveAll();
+            }
+            catch (System.Exception e)
+            {
+                Logger.LogError("保存配置失败: " + e);
+            }
+            Instance = null;
+        }
+    }
+}

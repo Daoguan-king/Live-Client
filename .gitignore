@@ -1,0 +1,15 @@
+# 构建产物
+bin/
+obj/
+*.user
+*.suo
+.vs/
+
+# 部署产物
+deploy/
+
+# IDE / 系统
+.idea/
+*.log
+Thumbs.db
+.DS_Store

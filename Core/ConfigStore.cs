@@ -1,0 +1,349 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using BepInEx.Configuration;
+using UnityEngine;
+
+namespace Live.Core
+{
+    /// <summary>
+    /// 基于 BepInEx ConfigFile 的模块配置持久化。
+    ///
+    /// 磁盘布局：每个模块一个 section —— "Module." + Module.Name；
+    /// section 内 "enabled" 存开关（"1"/"0"），其余每个 key 存一条 setting.Serialize()，
+    /// 读回一律走 setting.Deserialize()。
+    ///
+    /// 载入阶段直接调用 ModuleBase.SetEnabled 恢复开关，**不**走 ModuleManager.SetEnabled，
+    /// 因此不会触发 StateChanged（否则载入会立刻写盘并弹出提示，形成循环）。
+    ///
+    /// key 转义方案：ConfigFile 的 section/key 会被写成 INI 的 "[section]" 与 "key = value"，
+    /// 含 '='、'['、']'、'#'、';'、换行或首尾空白的字符会破坏解析。
+    /// 这里把 [A-Za-z0-9_-.] 之外的每个字符转义为 "%XXXX"（UTF-16 码元的 4 位大写十六进制），
+    /// '%' 自身转义为 "%0025"，因此映射无歧义且可逆（见 UnescapeKey）。
+    /// 正常的标识符 key/Name 不含非法字符，写盘内容与原文完全一致。
+    ///
+    /// 值转义：INI 解析会修剪首尾空白、换行会截断行。因此凡含首尾空白、制表符、换行，
+    /// 或以 '~' 开头的值，写盘时整体编码为 "~" + 转义串（\\ \n \r \t \s(空格) \~），
+    /// 读回时再解码；不需要转义的值原样写入，对数字/枚举等类型零影响（见 EncodeValue/DecodeValue）。
+    /// </summary>
+    public sealed class ConfigStore
+    {
+        private const string ModuleSectionPrefix = "Module.";
+        private const string EnabledKey = "enabled";
+
+        /// <summary>自动保存去抖窗口（秒）：窗口内的连续改动合并为一次写盘。</summary>
+        private const float SaveDebounce = 1f;
+
+        private readonly ConfigFile _config;
+        private readonly ModuleManager _modules;
+        private readonly HashSet<ModuleBase> _hooked = new HashSet<ModuleBase>();
+
+        private bool _dirty;
+        private float _dirtyAt;
+
+        public ConfigStore(ConfigFile config, ModuleManager modules)
+        {
+            _config = config;
+            _modules = modules;
+
+            if (_modules != null)
+            {
+                _modules.Registered += OnModuleRegistered;
+                _modules.StateChanged += OnStateChanged;
+            }
+
+            // ConfigStore 不是 MonoBehaviour；用隐藏对象驱动去抖落盘。
+            ConfigStoreTicker.Attach(this);
+        }
+
+        /// <summary>恢复所有已注册模块；构造后新注册的模块由 Registered 事件单独恢复。</summary>
+        public void LoadAll()
+        {
+            if (_config == null || _modules == null) return;
+
+            IReadOnlyList<ModuleBase> all = _modules.Modules;
+            for (int i = 0; i < all.Count; i++) Restore(all[i]);
+
+            // 恢复过程本身不产生待写盘状态。
+            _dirty = false;
+        }
+
+        /// <summary>立即把全部模块状态写入配置文件。</summary>
+        public void SaveAll()
+        {
+            _dirty = false;
+            if (_config == null || _modules == null) return;
+
+            IReadOnlyList<ModuleBase> all = _modules.Modules;
+            for (int i = 0; i < all.Count; i++) Persist(all[i]);
+
+            try { _config.Save(); }
+            catch (Exception e) { LivePlugin.Log?.LogError("配置写盘失败: " + e); }
+        }
+
+        internal void Tick()
+        {
+            if (!_dirty) return;
+            if (Time.realtimeSinceStartup - _dirtyAt < SaveDebounce) return;
+            SaveAll();
+        }
+
+        internal void Flush()
+        {
+            if (_dirty) SaveAll();
+        }
+
+        private void MarkDirty()
+        {
+            _dirty = true;
+            _dirtyAt = Time.realtimeSinceStartup;
+        }
+
+        private void OnSettingChanged() => MarkDirty();
+
+        private void OnStateChanged(ModuleBase module) => MarkDirty();
+
+        private void OnModuleRegistered(ModuleBase module)
+        {
+            // 迟到的模块（LoadAll 之后才注册）也必须立刻恢复。
+            Restore(module);
+        }
+
+        private void Hook(ModuleBase module)
+        {
+            if (module == null) return;
+            if (!_hooked.Add(module)) return;
+
+            IReadOnlyList<Setting> settings = module.Settings;
+            for (int i = 0; i < settings.Count; i++) settings[i].Changed += OnSettingChanged;
+        }
+
+        private void Restore(ModuleBase module)
+        {
+            if (module == null) return;
+            Hook(module);
+
+            string section = SectionOf(module);
+            try
+            {
+                IReadOnlyList<Setting> settings = module.Settings;
+                for (int i = 0; i < settings.Count; i++)
+                {
+                    Setting setting = settings[i];
+                    if (!setting.Persistent) continue;
+                    ConfigEntry<string> entry = _config.Bind(section, KeyOf(setting.Key),
+                        EncodeValue(setting.Serialize()), Describe(setting));
+                    setting.Deserialize(DecodeValue(entry.Value));
+                }
+
+                ConfigEntry<string> enabledEntry = _config.Bind(section, EnabledKey,
+                    module.Enabled ? "1" : "0", EnabledDescription);
+                // 直接改模块，绕开 ModuleManager.SetEnabled 的 StateChanged。
+                module.SetEnabled(enabledEntry.Value == "1");
+            }
+            catch (Exception e)
+            {
+                LivePlugin.Log?.LogError("配置恢复失败 " + module.Name + ": " + e);
+            }
+        }
+
+        private void Persist(ModuleBase module)
+        {
+            if (module == null) return;
+
+            string section = SectionOf(module);
+            try
+            {
+                IReadOnlyList<Setting> settings = module.Settings;
+                for (int i = 0; i < settings.Count; i++)
+                {
+                    Setting setting = settings[i];
+                    if (!setting.Persistent) continue;
+                    string raw = EncodeValue(setting.Serialize());
+                    ConfigEntry<string> entry = _config.Bind(section, KeyOf(setting.Key), raw, Describe(setting));
+                    entry.Value = raw;
+                }
+
+                ConfigEntry<string> enabledEntry = _config.Bind(section, EnabledKey,
+                    module.Enabled ? "1" : "0", EnabledDescription);
+                enabledEntry.Value = module.Enabled ? "1" : "0";
+            }
+            catch (Exception e)
+            {
+                LivePlugin.Log?.LogError("配置保存失败 " + module.Name + ": " + e);
+            }
+        }
+
+        private const string EnabledDescription = "模块开关：\"1\" = 启用，\"0\" = 禁用。";
+
+        private static string Describe(Setting setting)
+            => setting.GetType().Name + " " + setting.Label + "（以 Serialize() 字符串保存）";
+
+        private static string SectionOf(ModuleBase module) => ModuleSectionPrefix + EscapeKey(module.Name);
+
+        private static string KeyOf(string key) => EscapeKey(key);
+
+        private const char ValueEscapeMarker = '~';
+
+        /// <summary>只有会被 INI 解析破坏的值才需要转义。</summary>
+        private static bool NeedsValueEscape(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return false;
+            if (raw[0] == ValueEscapeMarker) return true;
+            if (char.IsWhiteSpace(raw[0]) || char.IsWhiteSpace(raw[raw.Length - 1])) return true;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char c = raw[i];
+                if (c == '\r' || c == '\n' || c == '\t') return true;
+            }
+            return false;
+        }
+
+        internal static string EncodeValue(string raw)
+        {
+            if (!NeedsValueEscape(raw)) return raw;
+
+            StringBuilder sb = new StringBuilder(raw.Length + 8);
+            sb.Append(ValueEscapeMarker);
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char c = raw[i];
+                switch (c)
+                {
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    case ' ': sb.Append("\\s"); break;
+                    case '~': sb.Append("\\~"); break;
+                    default: sb.Append(c); break;
+                }
+            }
+            return sb.ToString();
+        }
+
+        internal static string DecodeValue(string stored)
+        {
+            if (string.IsNullOrEmpty(stored) || stored[0] != ValueEscapeMarker || stored.Length == 1)
+                return stored;
+
+            StringBuilder sb = new StringBuilder(stored.Length);
+            for (int i = 1; i < stored.Length; i++)
+            {
+                char c = stored[i];
+                if (c != '\\' || i + 1 >= stored.Length)
+                {
+                    sb.Append(c);
+                    continue;
+                }
+                char n = stored[++i];
+                switch (n)
+                {
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    case 's': sb.Append(' '); break;
+                    case '\\': sb.Append('\\'); break;
+                    case '~': sb.Append('~'); break;
+                    default: sb.Append('\\').Append(n); break;
+                }
+            }
+            return sb.ToString();
+        }
+
+        private static bool IsPlainKeyChar(char c)
+            => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+               || c == '_' || c == '-' || c == '.';
+
+        /// <summary>把非法字符转义为 %XXXX；全字符合法时原样返回。</summary>
+        internal static string EscapeKey(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "_";
+
+            StringBuilder sb = null;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char c = raw[i];
+                if (IsPlainKeyChar(c))
+                {
+                    sb?.Append(c);
+                    continue;
+                }
+                if (sb == null)
+                {
+                    sb = new StringBuilder(raw.Length + 8);
+                    sb.Append(raw, 0, i);
+                }
+                sb.Append('%').Append(((int)c).ToString("X4", CultureInfo.InvariantCulture));
+            }
+            return sb == null ? raw : sb.ToString();
+        }
+
+        /// <summary>EscapeKey 的逆运算（仅此函数与 EscapeKey 成对出现才能保证可逆）。</summary>
+        internal static string UnescapeKey(string escaped)
+        {
+            if (string.IsNullOrEmpty(escaped)) return escaped;
+
+            StringBuilder sb = new StringBuilder(escaped.Length);
+            for (int i = 0; i < escaped.Length; i++)
+            {
+                char c = escaped[i];
+                if (c == '%' && i + 4 < escaped.Length
+                    && int.TryParse(escaped.Substring(i + 1, 4), NumberStyles.HexNumber,
+                        CultureInfo.InvariantCulture, out int code))
+                {
+                    sb.Append((char)code);
+                    i += 4;
+                }
+                else
+                {
+                    sb.Append(c);
+                }
+            }
+            return sb.ToString();
+        }
+    }
+
+    /// <summary>
+    /// 每帧驱动 ConfigStore 的去抖落盘（ConfigStore 本身不是 MonoBehaviour），
+    /// 并在退出时补一次未落盘的保存。
+    /// </summary>
+    public sealed class ConfigStoreTicker : MonoBehaviour
+    {
+        private ConfigStore _owner;
+
+        internal static ConfigStoreTicker Attach(ConfigStore owner)
+        {
+            try
+            {
+                var go = new GameObject("Live.ConfigStore");
+                go.hideFlags = HideFlags.HideAndDontSave;
+                UnityEngine.Object.DontDestroyOnLoad(go);
+
+                ConfigStoreTicker ticker = go.AddComponent<ConfigStoreTicker>();
+                ticker._owner = owner;
+                return ticker;
+            }
+            catch (Exception e)
+            {
+                LivePlugin.Log?.LogError("配置自动保存定时器创建失败: " + e);
+                return null;
+            }
+        }
+
+        private void Update()
+        {
+            if (_owner == null) return;
+            try { _owner.Tick(); }
+            catch (Exception e) { LivePlugin.Log?.LogError("配置自动保存失败: " + e); }
+        }
+
+        private void OnApplicationQuit()
+        {
+            if (_owner == null) return;
+            try { _owner.Flush(); }
+            catch (Exception e) { LivePlugin.Log?.LogError("退出时保存配置失败: " + e); }
+        }
+    }
+}

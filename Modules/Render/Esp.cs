@@ -1,0 +1,529 @@
+using System;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
+using Live.Core;
+using Live.GUI;
+using UnityEngine;
+
+namespace Live.Modules.Render
+{
+    /// <summary>
+    /// 物品显示名与「是否被携带」判据（AsmScan 取证）：
+    ///   · 玩家在游戏里看到的物品名来自 ItemInfo::fullName —— Item::SetupItems 在 IL_bd4d 调
+    ///     Locale::GetItem(System.String)、IL_bd52 把结果存进 ItemInfo::fullName；
+    ///     PlayerCamera::ItemHoverDescription 在 IL_0019 直接用 Item::get_fullName 拼提示框。
+    ///   · Item::get_fullName 的取名顺序是 label（玩家改名，SaveSystem 写回）→ ItemInfo::fullName，
+    ///     旧代码 EntityCache.ItemLabel 却直接退回 gameObject.name（prefab 名，英文），这就是「全是英文」的来源。
+    ///   · 携带判据（任一成立即算"身上带着"）：① Body::GetAllItemsThorough() 的清单（游戏口径：
+    ///     槽位物品 + 槽位物品内 Container 的子物体 + 穿着物）；② slots[slot].transform 的直接子物体；
+    ///     ③ 祖先里有 Body 或 InventorySlot（槽位本身未必挂在 Body 层级下，保留这条兜底）。
+    ///     三条都在 ItemNames.Carried / AddCarried 里，ESP 的「显示身上/背包物品」开关统一控制它们。
+    /// </summary>
+    internal static class ItemNames
+    {
+        private static readonly Regex RichText = new Regex("<[^>]*>", RegexOptions.Compiled);
+
+        /// <summary>剥掉 &lt;color=…&gt; / &lt;sprite=…&gt; 标签：GuiStyles 的 richText=false，带标签会原样显示出来。</summary>
+        internal static string Strip(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+            return text.IndexOf('<') < 0 ? text.Trim() : RichText.Replace(text, string.Empty).Trim();
+        }
+
+        /// <summary>把多行合成标签（水晶的「名字 + 效果」）压成一行：只有单行绘制的地方（屏幕边缘箭头）用它。</summary>
+        internal static string OneLine(string text)
+        {
+            if (string.IsNullOrEmpty(text) || text.IndexOf('\n') < 0) return text;
+            return text.Replace("\n", " · ");
+        }
+
+        /// <summary>
+        /// 游戏内显示名：label（玩家改名）→ ItemInfo::fullName（本地化）→ 用 Item::id 直接查 Lang → prefab 名。
+        ///
+        /// 第三档为什么必须有：Item::get_Stats() IL_0000-000b 是 GlobalItems[id]，Item::GetItem IL_0000-000b
+        /// 同样是 Dictionary 的**索引器**（不是 TryGetValue），id 不在表里就抛 KeyNotFoundException。
+        /// 实测（UnityPy 读 resources.assets 里 Item 组件的 id，对照 Item::SetupItems IL 里的 297 个
+        /// GlobalItems 键）：301 个物品预制体中有 4 个 id 不在表里 —— smallbattery / mediumbattery /
+        /// largebattery / reinforcedrope。这 4 个永远拿不到 fullName（ItemInfo::fullName 全程序集只有
+        /// SetupItems 末尾那一个 WRITE 点，AsmScan fld 可查），旧代码直接退回 prefab 名，于是地上一直是
+        /// 英文（zh-CN.json:494-498 明明有「小型电池 / 中型电池 / 大型电池」）。加上这一档就补上了。
+        ///
+        /// 最后一档才是 prefab 名：Locale::GetString IL_003c-0041 查不到时返回键本身，所以「结果等于 id」
+        /// 视为没有本地化名，继续往下退（reinforcedrope 就是这种：Lang 里没有它的条目）。
+        /// </summary>
+        internal static string Of(Item item)
+        {
+            if (item == null) return string.Empty;
+
+            string label = Strip(item.label);
+            if (label.Length > 0) return label;
+
+            try
+            {
+                ItemInfo stats = item.Stats;
+                string full = stats == null ? string.Empty : Strip(stats.fullName);
+                if (full.Length > 0) return full;
+            }
+            catch (Exception e) { RenderLog.Once("ItemNames.Of", e); }
+
+            string localized = LangItemName(item.id);
+            if (localized.Length > 0) return localized;
+
+            return item.gameObject == null ? string.Empty : item.gameObject.name;
+        }
+
+        /// <summary>Item::id → Lang（Locale::GetItem = 游戏的物品名表）。查不到时游戏返回 id 本身，按「没名字」处理。</summary>
+        private static string LangItemName(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return string.Empty;
+
+            try
+            {
+                string name = Strip(Locale.GetItem(id));
+                if (name.Length > 0 && !string.Equals(name, id, StringComparison.Ordinal)) return name;
+            }
+            catch (Exception e) { RenderLog.Once("ItemNames.LangItemName", e); }
+
+            return string.Empty;
+        }
+
+        private static readonly HashSet<int> CarriedIds = new HashSet<int>();
+        private static float _nextCarried = float.NegativeInfinity;
+
+        /// <summary>
+        /// 重建「被携带物品」集合（与 EntityCache 同节拍，0.5s 一次；只在 GameObject 实例 id 上做哈希查找）。
+        /// 两条来源，缺一不可：
+        ///   ① 所有 Body 的 slots[i].transform 下的 Item —— Body::PickUpItem IL_00c4-00d7 正是
+        ///      SetParent(slots[slot].transform)，摘下走同一条父子链；
+        ///   ② Body::GetAllItemsThorough() —— 游戏自己的清单，额外覆盖「装进背包容器的内容」与
+        ///      GetAllWearables()（穿着物）；只靠 ① 会漏掉被重新挂走/装进背包的实例。
+        /// </summary>
+        internal static void RefreshCarried()
+        {
+            float now = Time.unscaledTime;
+            if (now < _nextCarried) return;
+            _nextCarried = now + EntityCache.RefreshInterval;
+
+            CarriedIds.Clear();
+
+            // 玩家本体先收（不依赖 EntityCache.Bodies 有没有扫到它），再收其余 Body 的。
+            Body player = EntityCache.PlayerBody;
+            AddCarried(player);
+
+            List<Entity> bodies = EntityCache.Bodies;
+            for (int i = 0; i < bodies.Count; i++)
+            {
+                Body body = bodies[i].Body;
+                if (body == null || body == player) continue;
+                AddCarried(body);
+            }
+        }
+
+        /// <summary>把一个 Body 身上/背包里的物品实例 id 收进集合。</summary>
+        private static void AddCarried(Body body)
+        {
+            if (body == null) return;
+
+            InventorySlot[] slots = body.slots;
+            if (slots != null)
+            {
+                for (int s = 0; s < slots.Length; s++)
+                {
+                    InventorySlot slot = slots[s];
+                    if (slot == null) continue;
+
+                    Transform st = slot.transform;
+                    if (st == null) continue;
+
+                    for (int c = 0; c < st.childCount; c++)
+                    {
+                        Item item = st.GetChild(c).GetComponent<Item>();
+                        if (item != null) CarriedIds.Add(item.gameObject.GetInstanceID());
+                    }
+                }
+            }
+
+            // 游戏自己的「身上所有物品」清单：Body::GetAllItemsThorough（public），它 = GetAllItems（槽位）
+            // + 槽位物品里 Container 的子物体（背包内容）+ GetAllWearables()（穿着物）。
+            // 只认槽位直接子物体会漏掉「装进背包容器」「被重新挂到别处」的实例，这里以游戏的清单为准。
+            try
+            {
+                List<Item> owned = body.GetAllItemsThorough();
+                if (owned == null) return;
+
+                for (int k = 0; k < owned.Count; k++)
+                {
+                    Item item = owned[k];
+                    if (item != null) CarriedIds.Add(item.gameObject.GetInstanceID());
+                }
+            }
+            catch (Exception e) { RenderLog.Once("ItemNames.GetAllItemsThorough", e); }
+        }
+
+        /// <summary>被某个 Body 拿着/穿着：实例 id 命中，或祖先里有 Body / InventorySlot（任一成立）。</summary>
+        internal static bool Carried(Transform t)
+        {
+            if (t == null) return false;
+            if (CarriedIds.Count > 0 && CarriedIds.Contains(t.gameObject.GetInstanceID())) return true;
+            // 挂在手上/身上的：祖先里是 Body；槽位本身未必挂在 Body 层级下，所以再看一层 InventorySlot。
+            return t.GetComponentInParent<Body>() != null || t.GetComponentInParent<InventorySlot>() != null;
+        }
+
+        /// <summary>世界重载/模块关闭后作废缓存（下一次 RefreshCarried 立刻重建）。</summary>
+        internal static void ResetCarried()
+        {
+            CarriedIds.Clear();
+            _nextCarried = float.NegativeInfinity;
+        }
+    }
+
+    /// <summary>
+    /// 透视 ESP：物品 / 生物 / 陷阱 / 玩家（本体标记）/ 容器 / 水晶 六类各自开关与颜色，共用一条米制范围。
+    /// 生物方框附带自绘血条。数据全部来自 EntityCache（0.5s 缓存），本类每帧只做投影与绘制；
+    /// 物品名与携带状态另建一份 0.5s 的行缓存（ItemNames），避免每帧 GetComponent / 取本地化名。
+    /// 关闭后 ModuleManager 不再调用 OnUpdate/OnGui，EntityCache 也被 Release 清空 → 零绘制、零扫描。
+    /// </summary>
+    public sealed class Esp : ModuleBase
+    {
+        private const float BoxSizeBase = 10f;
+        private const float LabelWidthBase = 170f;
+        private const int LabelFontBase = 10;
+
+        private readonly BoolSetting _items;
+        private readonly ColorSetting _itemColor;
+        private readonly BoolSetting _carried;
+        private readonly BoolSetting _bodies;
+        private readonly ColorSetting _bodyColor;
+        private readonly BoolSetting _traps;
+        private readonly ColorSetting _trapColor;
+        private readonly BoolSetting _players;
+        private readonly ColorSetting _playerColor;
+        private readonly BoolSetting _containers;
+        private readonly ColorSetting _containerColor;
+        private readonly BoolSetting _crystals;
+        private readonly ColorSetting _crystalColor;
+        private readonly BoolSetting _crystalThroughWall;
+        private readonly SliderSetting _range;
+        private readonly BoolSetting _health;
+        private readonly ColorSetting _healthColor;
+        private readonly SliderSetting _healthWidth;
+        private readonly SliderSetting _healthHeight;
+
+        private struct ItemRow
+        {
+            public Transform Transform;
+            public string Name;
+            public bool Carried;
+        }
+
+        private readonly List<ItemRow> _itemRows = new List<ItemRow>();
+        private float _nextItemRows = float.NegativeInfinity;
+
+        private Camera _cam;
+        private Vector2 _origin;
+        private float _rangeSqr;
+        private GUIStyle _labelStyle;
+        private float _labelWidth;
+        private float _labelHeight;
+        private float _boxSize;
+        private float _boxHalf;
+        private float _lineWidth;
+
+        public Esp()
+        {
+            _items = Add(new BoolSetting("items", L.T("物品", "Items"), true));
+            _itemColor = Add(new ColorSetting("itemColor", L.T("物品颜色", "Item color"), Theme.Hex("#FFD24A")));
+            _carried = Add(new BoolSetting("carried", L.T("显示身上/背包物品", "Show carried/backpack items"), false));
+
+            _bodies = Add(new BoolSetting("bodies", L.T("生物", "Creatures"), true));
+            _bodyColor = Add(new ColorSetting("bodyColor", L.T("生物颜色", "Creature color"), Theme.Hex("#FF5A5A")));
+
+            _traps = Add(new BoolSetting("traps", L.T("陷阱", "Traps"), true));
+            _trapColor = Add(new ColorSetting("trapColor", L.T("陷阱颜色", "Trap color"), Theme.Hex("#FF9F43")));
+
+            _players = Add(new BoolSetting("players", L.T("玩家（本体标记）", "Players (self marker)"), false));
+            _playerColor = Add(new ColorSetting("playerColor", L.T("玩家颜色", "Player color"), Theme.Hex("#00D9FF")));
+
+            _containers = Add(new BoolSetting("containers", L.T("容器", "Containers"), true));
+            _containerColor = Add(new ColorSetting("containerColor", L.T("容器颜色", "Container color"), Theme.Hex("#C08BFF")));
+
+            // 特殊水晶（第七层起生成的那种）：效果名由 EntityCache.Crystals 预先拼好，这里只负责画。
+            // 做成 Esp 的子开关而不是独立模块：它复用 EntityCache 的 0.5s 快照、Esp 的范围/投影/标签尺寸，
+            // 独立模块要自带 Acquire/Release、HudLayer 注册、范围滑块和第二份 DrawAt，没有收益。
+            _crystals = Add(new BoolSetting("crystals", L.T("水晶", "Crystals"), true));
+            _crystalColor = Add(new ColorSetting("crystalColor", L.T("水晶颜色", "Crystal color"), Theme.Hex("#4DE1FF")));
+            _crystalThroughWall = Add(new BoolSetting("crystalThroughWall",
+                L.T("水晶穿透墙体", "Crystals through walls"), true));
+
+            _range = Add(new SliderSetting("range", L.T("范围", "Range"), 60.0, 5.0, 150.0, 0, " m"));
+
+            _health = Add(new BoolSetting("health", L.T("生物血条", "Creature health bars"), true));
+            _healthColor = Add(new ColorSetting("healthColor", L.T("血条颜色", "Health color"), Theme.Hex("#00D900")));
+            _healthWidth = Add(new SliderSetting("healthWidth", L.T("血条宽度", "Bar width"), 26.0, 6.0, 80.0, 0, " px"));
+            _healthHeight = Add(new SliderSetting("healthHeight", L.T("血条高度", "Bar height"), 3.0, 1.0, 8.0, 0, " px"));
+        }
+
+        public override string Name => "Esp";
+
+        public override string DisplayName => L.T("透视 ESP", "ESP");
+
+        public override string Description => L.T("方框标注物品、生物、陷阱、容器与带效果的水晶",
+            "Boxes for items, creatures, traps, containers and effect crystals");
+
+        public override ModuleCategory Category => ModuleCategory.Render;
+
+        public override void OnEnable() => EntityCache.Acquire();
+
+        public override void OnDisable()
+        {
+            EntityCache.Release();
+            ItemNames.ResetCarried();
+            _itemRows.Clear();
+            _nextItemRows = float.NegativeInfinity;
+        }
+
+        public override void OnUpdate()
+        {
+            try
+            {
+                EntityCache.Ensure();
+                ItemNames.RefreshCarried();
+                RefreshItemRows();
+            }
+            catch (Exception e) { RenderLog.Once("Esp.OnUpdate", e); }
+        }
+
+        /// <summary>物品名 + 携带状态的行缓存：与 EntityCache 同一节拍重建，绝不每帧 GetComponent。</summary>
+        private void RefreshItemRows()
+        {
+            if (!_items.Value) { _itemRows.Clear(); return; }
+
+            float now = Time.unscaledTime;
+            if (now < _nextItemRows) return;
+            _nextItemRows = now + EntityCache.RefreshInterval;
+
+            _itemRows.Clear();
+            List<Entity> items = EntityCache.Items;
+            for (int i = 0; i < items.Count; i++)
+            {
+                Transform t = items[i].Transform;
+                if (t == null) continue;
+
+                Item item = t.GetComponent<Item>();
+                if (item == null) continue;
+
+                _itemRows.Add(new ItemRow
+                {
+                    Transform = t,
+                    Name = ItemNames.Of(item),
+                    Carried = ItemNames.Carried(t)
+                });
+            }
+        }
+
+        public override void OnGui()
+        {
+            try { RenderEsp(); }
+            catch (Exception e) { RenderLog.Once("Esp.OnGui", e); }
+        }
+
+        private void RenderEsp()
+        {
+            Camera cam = Camera.main;
+            if (cam == null) return;
+
+            Body player = EntityCache.PlayerBody;
+
+            _cam = cam;
+            _origin = player == null ? Vector2.zero : (Vector2)player.transform.position;
+            _rangeSqr = _range.ValueF * _range.ValueF;
+            _boxSize = BoxSizeBase * Theme.Scale;
+            _boxHalf = _boxSize * 0.5f;
+            _lineWidth = Mathf.Max(1f, Theme.Scale);
+            _labelWidth = LabelWidthBase * Theme.Scale;
+            _labelStyle = GuiStyles.Get(TextAnchor.MiddleCenter, Mathf.Max(6, Mathf.RoundToInt(LabelFontBase * Theme.Scale)));
+            _labelHeight = GuiStyles.LineHeightFor(Mathf.Max(6, Mathf.RoundToInt(LabelFontBase * Theme.Scale)));
+
+            if (_items.Value) DrawItems();
+            if (_bodies.Value)
+            {
+                DrawList(EntityCache.Bodies, _bodyColor.Value, true, player);
+                // 守卫与「暗影爬行者」这类生物都不是 Body，统一由 EntityCache.Hostiles 提供（同一 0.5s 缓存）。
+                DrawList(EntityCache.Hostiles, _bodyColor.Value, true, player);
+            }
+            if (_traps.Value) DrawList(EntityCache.Traps, _trapColor.Value, false, null);
+            if (_containers.Value) DrawList(EntityCache.Containers, _containerColor.Value, false, null);
+            if (_crystals.Value) DrawList(EntityCache.Crystals, _crystalColor.Value, false, null, _crystalThroughWall.Value);
+
+            if (_players.Value && player != null)
+            {
+                Entity self = new Entity
+                {
+                    Transform = player.transform,
+                    Label = L.T("你", "You"),
+                    Body = player
+                };
+                DrawOne(self, _playerColor.Value, false, null);
+            }
+        }
+
+        /// <summary>
+        /// 物品层。默认不画「身上/背包里的物品」：ItemRow.Carried 由 ItemNames 计算，
+        /// 覆盖 ① 槽位直接子物体 ② Body::GetAllItemsThorough（背包容器内容 + 穿着物）
+        /// ③ 祖先里有 Body 或 InventorySlot 三条路径，开关一键全控。
+        /// </summary>
+        private void DrawItems()
+        {
+            bool showCarried = _carried.Value;
+            for (int i = 0; i < _itemRows.Count; i++)
+            {
+                ItemRow row = _itemRows[i];
+                if (row.Transform == null) continue;
+                if (row.Carried && !showCarried) continue;
+                DrawAt(row.Transform.position, row.Name, _itemColor.Value, false, new Entity());
+            }
+        }
+
+        private void DrawList(List<Entity> list, Color color, bool health, Body exclude, bool throughWall = true)
+        {
+            for (int i = 0; i < list.Count; i++) DrawOne(list[i], color, health, exclude, throughWall);
+        }
+
+        private void DrawOne(Entity e, Color color, bool health, Body exclude, bool throughWall = true)
+        {
+            Transform t = e.Transform;
+            if (t == null) return;
+            if (exclude != null && e.Body == exclude) return;
+            // 关掉「穿透墙体」时只画视线内的：贴墙/贴天花板的水晶由 WallBlocked 的豁免放行。
+            // 前面的距离粗筛与 DrawAt 同一条判据，作用只是不给范围外的水晶白跑一次 Linecast。
+            float dx = t.position.x - _origin.x;
+            float dy = t.position.y - _origin.y;
+            if (!throughWall && dx * dx + dy * dy <= _rangeSqr && WallBlocked(t)) return;
+
+            DrawAt(t.position, e.Label, color, health, e);
+        }
+
+        private static readonly RaycastHit2D[] LosHits = new RaycastHit2D[8];
+        private static int _groundMask = -1;
+
+        /// <summary>视线遮挡用的层：与 Body::Attack IL_0582–0595（Aim.LineBlocked 照抄的那段）同一个 Ground 掩码。</summary>
+        private static int GroundMask
+        {
+            get
+            {
+                if (_groundMask < 0) _groundMask = LayerMask.GetMask(new[] { "Ground" });
+                return _groundMask;
+            }
+        }
+
+        /// <summary>
+        /// 「水晶穿透墙体」关闭时的视线检查：摄像机 → 水晶 在 Ground 层 Linecast，命中即视为被墙挡。
+        /// 两处豁免照抄 Aim.LineBlocked，否则贴墙/贴天花板的水晶会被自己的安装面挡住：
+        ///   · 命中点落在目标点 0.35m 以内；· 命中物属于水晶自己的层级（本体/子物体/父链）。
+        /// 默认「穿透墙体」开着，所以这条线只在用户关掉开关后才每帧跑（每颗水晶一次 LinecastNonAlloc）。
+        /// </summary>
+        private bool WallBlocked(Transform target)
+        {
+            int mask = GroundMask;
+            if (mask == 0 || _cam == null || target == null) return false;
+
+            Vector2 to = target.position;
+            int count = Physics2D.LinecastNonAlloc(_cam.transform.position, to, LosHits, mask);
+            const float tolerance = 0.35f * 0.35f;
+            for (int i = 0; i < count; i++)
+            {
+                RaycastHit2D hit = LosHits[i];
+                if (hit.collider == null) continue;
+                if ((hit.point - to).sqrMagnitude <= tolerance) continue;
+
+                Transform ht = hit.collider.transform;
+                if (ht == target || ht.IsChildOf(target) || target.IsChildOf(ht)) continue;
+                return true;
+            }
+            return false;
+        }
+
+        private void DrawAt(Vector3 world, string label, Color color, bool health, Entity e)
+        {
+            float dx = world.x - _origin.x;
+            float dy = world.y - _origin.y;
+            float distSqr = dx * dx + dy * dy;
+            if (distSqr > _rangeSqr) return;
+
+            Vector3 screen = _cam.WorldToScreenPoint(world);
+            if (screen.z <= 0f) return;
+
+            float sx = screen.x;
+            float sy = Screen.height - screen.y;
+            if (sx < 0f || sx > Screen.width || sy < 0f || sy > Screen.height) return;
+
+            Rect box = new Rect(sx - _boxHalf, sy - _boxHalf, _boxSize, _boxSize);
+            Draw.Border(box, color, _lineWidth);
+            DrawLabel(
+                new Rect(sx - _labelWidth * 0.5f, box.yMax + 1f, _labelWidth, _labelHeight),
+                label,
+                distSqr,
+                color);
+
+            if (!health || !_health.Value) return;
+            if (e.Body == null && e.Building == null) return;
+
+            float width = _healthWidth.ValueF * Theme.Scale;
+            float height = Mathf.Max(1f, _healthHeight.ValueF * Theme.Scale);
+            Rect bar = new Rect(sx - width * 0.5f, box.y - height - 2f, width, height);
+
+            if (e.Body != null) HealthBar.Draw(bar, e.Body, _healthColor.Value);
+            else DrawHealthBar(bar, e.Health01, _healthColor.Value);
+        }
+
+        /// <summary>
+        /// 非 Body 生物的血条：它们的血量宿主是 BuildingEntity（不是 Body），HealthBar.Draw(type Body) 用不了。
+        /// 与 HealthBar.Draw 同一套画法；比例来自 EntityCache.Hostiles 的高水位分母（见 EntityCache.RefreshHostiles）。
+        /// </summary>
+        private static void DrawHealthBar(Rect bar, float fraction, Color fill)
+        {
+            if (bar.width <= 0f || bar.height <= 0f) return;
+
+            Draw.Fill(bar, Theme.WithAlpha(Theme.Background, 0.85f));
+
+            float innerWidth = bar.width - 2f;
+            float innerHeight = bar.height - 2f;
+            Rect inner = innerWidth > 0f && innerHeight > 0f
+                ? new Rect(bar.x + 1f, bar.y + 1f, innerWidth, innerHeight)
+                : bar;
+
+            float f = Mathf.Clamp01(fraction);
+            if (f > 0f) Draw.Fill(new Rect(inner.x, inner.y, inner.width * f, inner.height), fill);
+
+            Draw.Border(bar, Theme.WithAlpha(Theme.Text, 0.35f), 1f);
+        }
+
+        /// <summary>
+        /// 标签绘制：Entity.Label 里可能有 "\n"（水晶 = 水晶名一行 + 每种效果一行，见 EntityCache.RefreshCrystals）。
+        /// 逐行各画一次 Draw.Text —— Fit 因此只作用于**一行**，长中文名（「不稳定」「温度异常」）不会被
+        /// 逐字截断；行数按续行数累加，不再把整串压进一行 170px 的矩形里让 Fit 二分截成省略号。
+        /// 距离只挂在第一行（名字行）后面，效果行保持纯名字。
+        /// </summary>
+        private void DrawLabel(Rect first, string label, float distSqr, Color color)
+        {
+            string meters = Mathf.RoundToInt(Mathf.Sqrt(distSqr)) + "m";
+            if (string.IsNullOrEmpty(label))
+            {
+                Draw.Text(first, meters, _labelStyle, color);
+                return;
+            }
+
+            string[] lines = label.Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string text = i == 0
+                    ? (lines[i].Length == 0 ? meters : lines[i] + "  " + meters)
+                    : lines[i];
+                if (text.Length == 0) continue;
+
+                Rect row = new Rect(first.x, first.y + i * _labelHeight, first.width, _labelHeight);
+                Draw.Text(row, text, _labelStyle, color);
+            }
+        }
+    }
+}
