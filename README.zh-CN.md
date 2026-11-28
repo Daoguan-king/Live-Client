@@ -1,5 +1,7 @@
 [English](README.md) · [简体中文](README.zh-CN.md)
 
+[N网地址](https://www.nexusmods.com/scavprototype/mods/1153)
+
 # Live —— 《未知伤亡 / Casualties Unknown》模组菜单
 
 单机生存恐怖游戏[《未知伤亡》](https://store.steampowered.com/app/4576490)（Casualties Unknown，Unity 2022.3.62 / Mono / x64）的 **mod menu** 与 **trainer**：66 个功能开关装在同一个游戏内 ClickGUI 里。
