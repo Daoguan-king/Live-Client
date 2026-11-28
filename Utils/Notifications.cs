@@ -38,10 +38,25 @@ namespace Live.Utils
         {
             public string Text;
             public bool Enabled;
+            public bool Neutral;
             public float Born;
         }
 
         private static float Now => Time.realtimeSinceStartup;
+
+        /// <summary>弹出一条提示（不带开/关前缀，强调色条）：用于「语言已切换」这类状态说明。</summary>
+        public static void ShowInfo(string text)
+        {
+            if (Entries.Count >= MaxEntries) Entries.RemoveRange(0, Entries.Count - MaxEntries + 1);
+
+            Entries.Add(new Entry
+            {
+                Text = text ?? string.Empty,
+                Enabled = true,
+                Neutral = true,
+                Born = Now
+            });
+        }
 
         /// <summary>弹出一条通知：enabled = true 绿色（启用），false 红色（禁用）。</summary>
         public static void Show(string text, bool enabled)
@@ -92,7 +107,9 @@ namespace Live.Utils
 
                     _label.normal.textColor = new Color(1f, 1f, 1f, alpha);
                     UnityEngine.GUI.Label(new Rect(rect.x + AccentWidth, rect.y, rect.width - AccentWidth, rect.height),
-                        (entry.Enabled ? Live.Core.L.T("[ 开启 ] ", "[ ON ] ") : Live.Core.L.T("[ 关闭 ] ", "[ OFF ] ")) + entry.Text, _label);
+                        (entry.Neutral
+                            ? string.Empty
+                            : entry.Enabled ? Live.Core.L.T("[ 开启 ] ", "[ ON ] ") : Live.Core.L.T("[ 关闭 ] ", "[ OFF ]")) + entry.Text, _label);
                 }
 
                 _errorLogged = false;

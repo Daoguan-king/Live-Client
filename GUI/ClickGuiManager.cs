@@ -389,6 +389,7 @@ namespace Live.GUI
         private void OnLanguageChanged()
         {
             bool english = _languageSetting.Index == 1;
+            bool changed = (L.Language == L.Lang.English) != english;
             L.SetLanguage(english ? L.Lang.English : L.Lang.Chinese);
             if (_languageEntry != null)
             {
@@ -396,7 +397,7 @@ namespace Live.GUI
                 if (_config != null) _config.Save();
             }
             // 模块的设置项标签是在构造函数里写死的，切换后要重启才能全部更新。
-            Live.Utils.Notifications.Show(L.T("界面语言已切换（模块设置项需重启游戏）", "Language switched (restart for setting labels)"), true);
+            if (changed) Live.Utils.Notifications.ShowInfo(L.T("界面语言已切换（模块设置项需重启游戏）", "Language switched (restart for setting labels)"));
         }
 
         private void OnHideHudChanged()
