@@ -8,7 +8,7 @@
 
 > 为什么要叫 Live？因为我只是想让小狗简单地活下去🥲
 
-![Live ClickGUI 在《未知伤亡》中的截图](docs/images/gui.jpg)
+![Live ClickGUI 在《未知伤亡》中的截图](docs/GUI.ZH_CN.png)
 
 更新记录见 [CHANGELOG.md](CHANGELOG.md)；各模块的实现依据与已知限制见 [docs/MODULES.md](docs/MODULES.md)，整体结构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
