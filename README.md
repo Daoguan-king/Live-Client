@@ -1,5 +1,7 @@
 [English](README.md) · [简体中文](README.zh-CN.md)
 
+[Nexus Mods Site](https://www.nexusmods.com/scavprototype/mods/1153)
+
 # Live — Casualties Unknown mod menu
 
 **Live** is a **Casualties Unknown mod menu** and offline **trainer** for the single-player survival-horror game *Casualties Unknown* (Unity 2022.3 / Mono / x64).
