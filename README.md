@@ -8,7 +8,7 @@ Press **R-SHIFT** mid-run, flip the switches you want, press it again (or **Esc*
 
 > Why “Live”? Because I just want the little dog to live. 🥲
 
-![Live ClickGUI running in Casualties Unknown](docs/images/gui.jpg)
+![Live ClickGUI running in Casualties Unknown](docs/GUI.EN.png)
 
 Changelog: [CHANGELOG.md](CHANGELOG.md). Per-module evidence and known limits: [docs/MODULES.md](docs/MODULES.md). Structure overview: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
