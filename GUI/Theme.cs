@@ -22,29 +22,36 @@ namespace Live.GUI
         private static float _scale = 1f;
         private static float _opacity = 0.85f;
 
-        /// <summary>全局 GUI 缩放（0.5–2.0），赋值即钳制。</summary>
-        public static float Scale
-        {
-            get { return _scale; }
-            set { _scale = Mathf.Clamp(value, MinScale, MaxScale); }
-        }
+        /// <summary>
+        /// 全局 GUI 缩放的只读视图。外观是 GUI 的所有物：任何模块只能读，不能改
+        /// （过去是 public 可写字段，一次手滑的赋值就会把整屏缩放/配色带偏）。
+        /// 唯一写入入口是 ApplyScale / ApplyOpacity / ApplyAccent，只由 ClickGuiManager 调用。
+        /// </summary>
+        public static float Scale => _scale;
 
-        /// <summary>窗口不透明度（0.3–1.0），赋值即钳制。</summary>
-        public static float Opacity
-        {
-            get { return _opacity; }
-            set { _opacity = Mathf.Clamp(value, MinOpacity, MaxOpacity); }
-        }
+        /// <summary>窗口不透明度的只读视图（写入走 ApplyOpacity，赋值即钳制）。</summary>
+        public static float Opacity => _opacity;
 
-        public static Color Accent     = Hex("#00D900");
-        public static Color Background = Hex("#1F1F1F");
-        public static Color Text       = Hex("#E6E6E6");
-        public static Color TextDim    = Hex("#A0A0A0");
-        public static Color Enabled    = Hex("#00D900");
-        public static Color Disabled   = Hex("#D90000");
+        /// <summary>强调色（GUI 边框/标题栏）：只读视图，写入走 ApplyAccent。</summary>
+        public static Color Accent { get; private set; } = Hex("#00D900");
 
-        public static Color HoverOn    = Hex("#00FF00");
-        public static Color HoverOff   = Hex("#FF0000");
+        public static Color Background { get; private set; } = Hex("#1F1F1F");
+        public static Color Text       { get; private set; } = Hex("#E6E6E6");
+        public static Color TextDim    { get; private set; } = Hex("#A0A0A0");
+        public static Color Enabled    { get; private set; } = Hex("#00D900");
+        public static Color Disabled   { get; private set; } = Hex("#D90000");
+
+        public static Color HoverOn    { get; private set; } = Hex("#00FF00");
+        public static Color HoverOff   { get; private set; } = Hex("#FF0000");
+
+        /// <summary>界面缩放的唯一写入点（GUI 外观设置 / 配置恢复）。</summary>
+        internal static void ApplyScale(float value) => _scale = Mathf.Clamp(value, MinScale, MaxScale);
+
+        /// <summary>不透明度的唯一写入点。</summary>
+        internal static void ApplyOpacity(float value) => _opacity = Mathf.Clamp(value, MinOpacity, MaxOpacity);
+
+        /// <summary>强调色的唯一写入点。</summary>
+        internal static void ApplyAccent(Color value) => Accent = value;
 
         // ───────────────────────── 基础尺寸（全部随 Scale 缩放）─────────────────────────
 

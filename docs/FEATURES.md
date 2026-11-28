@@ -23,7 +23,9 @@
 | 可行 | 36 |
 | 需验证 | 10 |
 | 不建议 | 1 |
-| **合计** | **47**（视觉 12 / 移动 6 / 玩家 11 / 战斗 7 / 世界 5 / 杂项 6） |
+| **合计** | **47**（视觉 12 / 移动 6 / 玩家 11 / 战斗 7 / 世界 5 / 杂项 6）——这是**本清单的候选条目数**，不是模组已实现的模块数（后者见下） |
+
+代码里已实现的模块数（`Live/Modules/**/*.cs` 中 `: ModuleBase` 与 `: Live.Core.ModuleBase` 两种继承写法各计一次，共 66 个）：战斗 10 / 玩家 18 / 移动 12 / 视觉 12 / 世界 8 / 杂项 6 = **66**。分类取自各模块的 `Category` 属性，不是文件所在目录（`Modules/Player/InjectionHud.cs` 声明的是 `ModuleCategory.Render`，`InjectionHud.cs:146`）。复现：`grep -rn ': *ModuleBase' Live/Modules/ --include=*.cs | wc -l`（50）+ `grep -rn ': *Live\.Core\.ModuleBase' Live/Modules/ --include=*.cs | wc -l`（16）= 66。
 
 ---
 

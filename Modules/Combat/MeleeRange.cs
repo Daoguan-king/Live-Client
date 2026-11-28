@@ -53,12 +53,17 @@ namespace Live.Modules.Combat
     internal static class MeleeRangePatch
     {
         [HarmonyPrefix]
-        private static void Prefix(AttackInfo atk)
+        private static void Prefix(Body __instance, AttackInfo atk)
         {
             if (!MeleeRange.Active || atk == null) return;
             float mult = MeleeRange.Multiplier;
             if (mult <= 1f) return;
             if (atk.distance <= 0f) return;
+
+            // Body::Attack 玩家与全部 NPC 共用：不加归属判定就等于给敌人的挥击也加长。
+            PlayerCamera camera = PlayerCamera.main;
+            if (camera == null || !ReferenceEquals(camera.body, __instance)) return;
+
             atk.distance *= mult;
         }
     }

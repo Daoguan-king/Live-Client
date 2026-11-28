@@ -26,10 +26,12 @@ namespace Live.Core
     /// 值转义：INI 解析会修剪首尾空白、换行会截断行。因此凡含首尾空白、制表符、换行，
     /// 或以 '~' 开头的值，写盘时整体编码为 "~" + 转义串（\\ \n \r \t \s(空格) \~），
     /// 读回时再解码；不需要转义的值原样写入，对数字/枚举等类型零影响（见 EncodeValue/DecodeValue）。
+    ///
+    /// 跨版本的 schema 与模块改名迁移拆在 ConfigMigrations：LoadAll 先收集旧段值再 Restore、最后补历史键，
+    /// SaveAll 写 [LiveMeta] Schema。本类只负责「一个模块怎么读写自己的段」。
     /// </summary>
     public sealed class ConfigStore
     {
-        private const string ModuleSectionPrefix = "Module.";
         private const string EnabledKey = "enabled";
 
         /// <summary>自动保存去抖窗口（秒）：窗口内的连续改动合并为一次写盘。</summary>
@@ -62,11 +64,30 @@ namespace Live.Core
         {
             if (_config == null || _modules == null) return;
 
+            ConfigMigrations.LogSchemaUpgrade(_config);
+            // 必须在 Restore 之前：Restore 只读新段，先把旧段的值取出来交给它当 Bind 的默认值，
+            // 新段因此由 Restore 自己创建——两次启动写出的条目顺序 / 注释完全一致。
+            Dictionary<string, Dictionary<string, string>> carried =
+                ConfigMigrations.CollectRenamedValues(_config, ModuleAliases.Renames, IsLiveModuleName);
+
             IReadOnlyList<ModuleBase> all = _modules.Modules;
-            for (int i = 0; i < all.Count; i++) Restore(all[i]);
+            for (int i = 0; i < all.Count; i++) Restore(all[i], carried);
+
+            // 旧段里还有模块已不声明的键（历史设置）：照样搬进新段，旧段保留。
+            ConfigMigrations.BindUnclaimed(_config, carried);
 
             // 恢复过程本身不产生待写盘状态。
             _dirty = false;
+        }
+
+        /// <summary>
+        /// 模块实例被整体重建后重新挂钩并恢复：旧实例的订阅必须丢弃，
+        /// 否则 Changed 事件会继续写一个永远不会再被读的孤儿设置对象。
+        /// </summary>
+        internal void Reload()
+        {
+            _hooked.Clear();
+            LoadAll();
         }
 
         /// <summary>立即把全部模块状态写入配置文件。</summary>
@@ -74,6 +95,8 @@ namespace Live.Core
         {
             _dirty = false;
             if (_config == null || _modules == null) return;
+
+            ConfigMigrations.WriteSchema(_config);
 
             IReadOnlyList<ModuleBase> all = _modules.Modules;
             for (int i = 0; i < all.Count; i++) Persist(all[i]);
@@ -119,12 +142,34 @@ namespace Live.Core
             for (int i = 0; i < settings.Count; i++) settings[i].Changed += OnSettingChanged;
         }
 
-        private void Restore(ModuleBase module)
+        /// <summary>该名字当前是否还是活模块——对得上模块表就不是孤儿段。</summary>
+        private bool IsLiveModuleName(string name)
+        {
+            IReadOnlyList<ModuleBase> all = _modules.Modules;
+            for (int i = 0; i < all.Count; i++)
+            {
+                ModuleBase module = all[i];
+                if (module != null && string.Equals(module.Name, name, StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+
+        private void Restore(ModuleBase module) => Restore(module, null);
+
+        /// <summary>
+        /// 恢复一个模块。<paramref name="carried"/>（可空）是改名迁移从旧段取来的值：
+        /// 只当 Bind 的默认值用——新段已有键时 BepInEx 保留文件原值，因此不会覆盖，也不会重复写。
+        /// 被用掉的键从 carried 里移除，剩下的交给 BindUnclaimed。
+        /// </summary>
+        private void Restore(ModuleBase module, Dictionary<string, Dictionary<string, string>> carried)
         {
             if (module == null) return;
             Hook(module);
 
-            string section = SectionOf(module);
+            string section = ConfigMigrations.SectionNameOf(module);
+            Dictionary<string, string> pending = null;
+            if (carried != null) carried.TryGetValue(section, out pending);
+
             try
             {
                 IReadOnlyList<Setting> settings = module.Settings;
@@ -132,13 +177,24 @@ namespace Live.Core
                 {
                     Setting setting = settings[i];
                     if (!setting.Persistent) continue;
-                    ConfigEntry<string> entry = _config.Bind(section, KeyOf(setting.Key),
-                        EncodeValue(setting.Serialize()), Describe(setting));
+                    string key = KeyOf(setting.Key);
+                    string raw = EncodeValue(setting.Serialize());
+                    if (pending != null && pending.TryGetValue(key, out string carriedRaw))
+                    {
+                        raw = carriedRaw;
+                        pending.Remove(key);
+                    }
+                    ConfigEntry<string> entry = _config.Bind(section, key, raw, Describe(setting));
                     setting.Deserialize(DecodeValue(entry.Value));
                 }
 
-                ConfigEntry<string> enabledEntry = _config.Bind(section, EnabledKey,
-                    module.Enabled ? "1" : "0", EnabledDescription);
+                string enabledRaw = module.Enabled ? "1" : "0";
+                if (pending != null && pending.TryGetValue(EnabledKey, out string carriedEnabled))
+                {
+                    enabledRaw = carriedEnabled;
+                    pending.Remove(EnabledKey);
+                }
+                ConfigEntry<string> enabledEntry = _config.Bind(section, EnabledKey, enabledRaw, EnabledDescription);
                 // 直接改模块，绕开 ModuleManager.SetEnabled 的 StateChanged。
                 module.SetEnabled(enabledEntry.Value == "1");
             }
@@ -152,7 +208,7 @@ namespace Live.Core
         {
             if (module == null) return;
 
-            string section = SectionOf(module);
+            string section = ConfigMigrations.SectionNameOf(module);
             try
             {
                 IReadOnlyList<Setting> settings = module.Settings;
@@ -179,8 +235,6 @@ namespace Live.Core
 
         private static string Describe(Setting setting)
             => setting.GetType().Name + " " + setting.Label + "（以 Serialize() 字符串保存）";
-
-        private static string SectionOf(ModuleBase module) => ModuleSectionPrefix + EscapeKey(module.Name);
 
         private static string KeyOf(string key) => EscapeKey(key);
 
@@ -278,30 +332,6 @@ namespace Live.Core
                 sb.Append('%').Append(((int)c).ToString("X4", CultureInfo.InvariantCulture));
             }
             return sb == null ? raw : sb.ToString();
-        }
-
-        /// <summary>EscapeKey 的逆运算（仅此函数与 EscapeKey 成对出现才能保证可逆）。</summary>
-        internal static string UnescapeKey(string escaped)
-        {
-            if (string.IsNullOrEmpty(escaped)) return escaped;
-
-            StringBuilder sb = new StringBuilder(escaped.Length);
-            for (int i = 0; i < escaped.Length; i++)
-            {
-                char c = escaped[i];
-                if (c == '%' && i + 4 < escaped.Length
-                    && int.TryParse(escaped.Substring(i + 1, 4), NumberStyles.HexNumber,
-                        CultureInfo.InvariantCulture, out int code))
-                {
-                    sb.Append((char)code);
-                    i += 4;
-                }
-                else
-                {
-                    sb.Append(c);
-                }
-            }
-            return sb.ToString();
         }
     }
 

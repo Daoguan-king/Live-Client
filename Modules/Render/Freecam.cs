@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Live.Core;
 using Live.GUI;
+using Live.GUI.Hud;
 using UnityEngine;
 using GD = Live.GUI.Draw;
 using UGUI = UnityEngine.GUI;
@@ -321,18 +322,15 @@ namespace Live.Modules.Render
                     float alpha = Mathf.Clamp01(1f - age / life);
                     if (alpha <= 0.01f) continue;
 
-                    Vector3 a3 = camera.WorldToScreenPoint(_points[i].Pos);
-                    Vector3 b3 = camera.WorldToScreenPoint(_points[i + 1].Pos);
-                    if (a3.z <= 0f || b3.z <= 0f) continue;
-
-                    Vector2 a = new Vector2(a3.x, Screen.height - a3.y);
-                    Vector2 b = new Vector2(b3.x, Screen.height - b3.y);
+                    // 改前：两个 WorldToScreenPoint + 「任一点 z<=0 跳过」+ 各自 y 翻转 —— 即 WorldProject.TryProjectPair。
+                    if (!WorldProject.TryProjectPair(camera, _points[i].Pos, _points[i + 1].Pos,
+                                                     out Vector2 a, out Vector2 b)) continue;
                     Vector2 delta = b - a;
                     float len = delta.magnitude;
                     if (len < 0.5f) continue;
 
                     UGUI.matrix = saved;
-                    GUIUtility.RotateAroundPivot(Mathf.Atan2(delta.y, delta.x) * Mathf.Rad2Deg, a);
+                    GUIUtility.RotateAroundPivot(WorldProject.ScreenAngle(a, b), a);
                     UGUI.color = Theme.WithAlpha(baseColor, alpha);
                     UGUI.DrawTexture(new Rect(a.x, a.y - width * 0.5f, len, width), GD.White, ScaleMode.StretchToFill, true);
                 }
@@ -346,7 +344,7 @@ namespace Live.Modules.Render
 
         /// <summary>
         /// 灵魂出窍时从画面中心（相机位置）到角色身体中心画一条实线：离体后仍能一眼看出身体在哪个方向，
-        /// 视角里身体被地形挡住时尤其有用。坐标全走 Camera.WorldToScreenPoint，不做任何世界扫描。
+        /// 视角里身体被地形挡住时尤其有用。坐标全走 WorldProject（内部就是 Camera.WorldToScreenPoint），不做任何世界扫描。
         /// </summary>
         private void RenderLink()
         {
@@ -358,11 +356,10 @@ namespace Live.Modules.Render
             Body body = EntityCache.PlayerBody;
             if (body == null) return;
 
-            Vector3 head = camera.WorldToScreenPoint(body.transform.position);
-            if (head.z <= 0f) return;
+            // 改前：身体中心投影 + z<=0 丢弃 + y 翻转；起点仍是屏幕正中（相机位置），不走投影。
+            if (!WorldProject.TryProject(camera, body.transform.position, out Vector2 to)) return;
 
             Vector2 from = new Vector2(Screen.width * 0.5f, Screen.height * 0.5f);
-            Vector2 to = new Vector2(head.x, Screen.height - head.y);
             Vector2 delta = to - from;
             float len = delta.magnitude;
             if (len < 1f) return;
@@ -371,7 +368,7 @@ namespace Live.Modules.Render
             Matrix4x4 saved = UGUI.matrix;
             try
             {
-                GUIUtility.RotateAroundPivot(Mathf.Atan2(delta.y, delta.x) * Mathf.Rad2Deg, from);
+                GUIUtility.RotateAroundPivot(WorldProject.ScreenAngle(from, to), from);
                 UGUI.color = _linkColor.Value;
                 UGUI.DrawTexture(new Rect(from.x, from.y - width * 0.5f, len, width), GD.White, ScaleMode.StretchToFill, true);
             }

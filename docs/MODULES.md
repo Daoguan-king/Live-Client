@@ -40,7 +40,7 @@
 | 脆皮生物 | `FragileCreatures` | 把指定生物的血量钳到 1（摸一下就死）。血量载体是 `BuildingEntity.health`（`_health < 0.5` 才判死，所以写 1 不会自杀，之后任何伤害必死）；每 0.5s 只往下钳、绝不抬高，`indestructible` 跳过。选择器按「动物 / 其他实体」分组，候选取自当前场景真实存在的实体，名单为空时默认处理所有 `animal` 标记为真的生物。关闭不还原（写回等于把它们救活）。 |
 | 永不耳鸣 | `NoTinnitus` | 三处一起压：每帧把 `Body.hearingLoss` 清零（它经 `HandleAmbientSound` 换算成 `SoundCutoff` 低通，是「闷响」的来源）、把 `PlayerCamera.globalMuteTime`（爆炸致聋计时，按 -15 dB/s 压全局音量）清零、吞掉 `Sound.Play("tinnitus")` 这一个音效字符串（全程序集只有 3 个播放点）。 |
 
-| 抗辐射 | `Radiation` | 把玩家辐射钳到滑条值，单位就是界面上的 **gy**（0–30，默认 0）。内部 `Body.radiationSickness` 是 0–100，`WoundView::UpdateView` 里乘 0.3 再格式化成 `{0:0.0}gy`，所以写入是 `gy / 0.3`；≥25gy 游戏自己闪红、>30 才是满格。关闭时还原进入前的值。 |
+| 抗辐射 | `Radiation` | 把玩家辐射钳到滑条值，单位就是界面上的 **gy**（0–30，默认 0）。内部 `Body.radiationSickness` 是 0–100，`WoundView::UpdateView` 里乘 0.3 再格式化成 `{0:0.0}gy`，所以写入是 `gy / 0.3`；游戏拿**原字段**判闪红——`radiationSickness` > 25（界面约 7.5gy）就闪红（`WoundView::UpdateView` IL_0c78-0c84：ldfld radiationSickness / ldc.r4 25 / cgt），30gy（= 100）才是满格。关闭时还原进入前的值。 |
 | 小狗抖水 | `Wet` | 每帧把玩家 `Body.wetness` 归零：湿透会让体温按 `wetness * 0.001` 每帧掉、材质 `_Wetness` 变湿、滴水粒子变多，归零后一并消失。关闭时还原进入前的值。 |
 
 ## 移动（12）
@@ -73,7 +73,7 @@
 | 开锁高亮 | `LockHighlight` | 高亮场景里的 Openable（撬锁点 / 密码锁 / 可直接开启），可选显示开锁小游戏进度与密码；「有效角度扇形」开关在撬锁小游戏里把 `correctAngle ± anglePrecision` 叠画成环带，即界面文案「有效开锁范围」的两倍角。 |
 | 夜视全亮 | `NightVision` | 改写游戏自己的 _Brightness / _NightVisAmount 屏幕材质参数，并抬高 Light2D 环境光强度。不使用全屏叠加色。 |
 | 雷达 | `Radar` | 小地图式实体雷达，可拖动，框体尺寸 96–520 可调（点数缩放按 `sqrt(尺寸/96)` 跟随）；携带中的物品已从物品层过滤掉，敌对实体走 `EntityCache.Hostiles`（含暗影爬行者这类非 `Body` 生物）。默认在非游戏界面不画（`worldExists && !generatingWorld` + `!PauseHandler.paused` + 玩家身体存在）；「界面设置 → 非游戏界面隐藏 HUD」统一控制状态栏与注射 HUD 的同类行为。 |
-| 状态栏 HUD | `StatusHud` | 常驻小面板，实时显示体力、体温、饥饿/口渴、意识、疼痛、出血速度（升/分，闪红阈值 0.06）、辐射（gy，>25 闪红）、智力、当前层数、本层剩余时间以及血量；0.5s 节流，缩放 0.6–2.5，位置可拖动（仅在 GUI 可见时），剩余时间在 `maxTimePerLayer == 0` 的层不显示。鼠标靠近时（与拖动命中同一坐标判据）0.12s 内淡到 0.25，GUI 打开期间保持不透明。 |
+| 状态栏 HUD | `StatusHud` | 常驻小面板，实时显示体力、体温、饥饿/口渴、意识、疼痛、出血速度（升/分，`totalBleedSpeed` > 0.06 闪红）、辐射（gy，`radiationSickness` > 25 即约 7.5gy 时闪红）、智力、当前层数、本层剩余时间以及血量；0.5s 节流，缩放 0.6–2.5，位置可拖动（仅在 GUI 可见时），剩余时间在 `maxTimePerLayer == 0` 的层不显示。鼠标靠近时（与拖动命中同一坐标判据）0.12s 内淡到 0.25，GUI 打开期间保持不透明。 |
 | 注射剂量 HUD | `InjectionHud` | 第一行「{剩余}/{总量}mL」（总量 = 这支注射器注射前的液体总量，剩余 = 总量 − 本次已注入），第二行「已注射：」，之后每种药剂一行「药剂名：XXmL」。注射小游戏一打开就显示（`MinigameBase.main.currentMinigame is SyringeMinigame`），没注射时是 `0.0/总量mL`；鼠标靠近时整体淡出到 0.25。观察点是 `WaterContainerItem::Inject` 的 Prefix（Postfix 太晚——`Drain` 已清空栈），用游戏自己的 `CalculateDrain(amount)` 读分摊结果：满速小游戏是 `mult * 80`（80 ml/s），`Liquids.Registry[liquidId].injectable` 为真才计入。药剂名走 `Locale` 本地化，取不到才退回 liquidId。 |
 | 轨迹预测 | `Trajectories` | 拿枪时与真实弹道同源：起点 = `GunScript.barrel.transform.position`（游戏 `Fire` 里的 `pos`），方向 = `(transform.right + transform.up * Random.Range(-1,1) * verticalSpread) * sign`，终点 = 沿该方向第一处 Ground 命中；霰弹枪按 `atan(verticalSpread)` 画半圆散射扇形（两条边线就是 rand=∓1 的那两颗弹丸），颜色可配。手持可投掷物时用游戏自己的 `Body.ThrowVelocity` + `Physics2D.gravity` 做欧拉积分（步长取 `Time.fixedDeltaTime`，限制 0.0001–0.05s）——弧线随按住时间变远、落点画圈，可继续 1–4 段反弹（每段衰减）。起点用手持物品自身的 `transform.position`（槽锚点在身体中心偏下，用它会让整条弧线看起来偏上），碰撞层含 Ground/Wall/BlockGround/BuildingHit；枪械与空手仍是直线射线。 |
 
@@ -117,10 +117,10 @@
 | 自动吃喝 | 吃靠分类字符串 `category == "food"`（游戏改版即失效）；喝不走分类（水壶 category 是 "custom"），改按 `AmountOf("water") > 0` 找。`Body::Eat` 内部会 `DropItem(2)`（游戏原有行为）。 |
 | 包扎大师 | 每次缠绕让 `Painkillers.opiateAmount += 0.1037`（游戏原值），所以每帧次数过高会阿片过量；现默认 1 次/帧并加会话阿片上限（≈1.556，约一次完整手动包扎），仍可能把 `limb.pain` 压成负数。 |
 | 血条 | 血量 = `min(brainHealth, 各 Limb 的 skinHealth/muscleHealth)/100`，不是 `bloodVolumePercentage`（后者 IL 是 `0.5 + bloodVolume/200`）。 |
-| 雷达 | 数据源是 `Item.allItems` + `FindObjectsOfType<Body/Container>` + 8 种陷阱类型，0.5s 刷新；没有全局实体注册表。携带中的物品仍留在 `Item.allItems` 里（拾取只是 SetParent），已单独过滤。 |
+| 雷达 | 数据源是 `Live/Modules/Render/EntityCache.cs` 的分层快照（Items / Bodies / Hostiles / Traps / Containers / Crystals），统一 0.5s 节拍（`EntityCache.RefreshInterval`，`EntityCache.cs:41`）：物品层读游戏自带的 `Item.allItems`，其余层由 `FindObjectsOfType` 只在 `Ensure()` / `EnsureHostiles()` / `EnsureTraps()` 里按该节拍扫一次，绝不每帧扫场景；陷阱层是 `FindObjectsOfType<BuildingEntity>` + 两道行为判据（`EntityCache.cs:230-234`），不再是 8 类类型白名单。携带中的物品仍留在 `Item.allItems` 里（拾取只是 SetParent），已单独过滤。 |
 | 超级矿工 | 只放大**玩家自己** `Body::Attack` 的 `structuralDamage`；不补 `WorldGeneration::DamageBlock`，否则炮塔与 AI 的破坏也一起变大。 |
 | 跳级 | 直接改 `WorldGeneration.biomeDepth = n-1` 再重生成世界，会清空 `Item.allItems`；带两次确认。 |
-| 自瞄 | 只对玩家开的枪生效（`FireInfo.ignoreBody` + 枪口距玩家持枪手 ≤3m 双重门禁）。候选 = `Hostiles` + `Traps`；「瞄准陷阱」默认开。瞄点取 `Collider2D.bounds.center`（员工的视觉在子物体、可命中盒在根上，旧代码朝头顶 +1.2m 会从头上掠过），视线判定忽略距目标 0.35m 内的 Ground 命中（天花板炮塔贴着的天花板本身就在 Ground 层）。 |
+| 自瞄 | 只对玩家开的枪生效，判据两条：`FireInfo.ignoreBody` 为真，且这一枪确实在玩家自己的 `GunScript::Fire` 调用栈里（`AimFireGunPatch` 登记、finalizer 清除，`Aim.cs:645-649`）。旧版「枪口距持枪手 ≤3m」已从判据里删除，只留常量 `LegacyMuzzleRange`（`Aim.cs:156`）在每弹种首次开火时打一条对照取证（`NoteMuzzle`）。候选 = `Hostiles` + `Traps`；「瞄准陷阱」默认开。瞄点取 `Collider2D.bounds.center`（员工的视觉在子物体、可命中盒在根上，旧代码朝头顶 +1.2m 会从头上掠过），视线判定只被 Ground 挡且有两处豁免：命中点距瞄准点 0.35m 内（`LineTolerance`，`Aim.cs:293`，天花板炮塔贴着的安装面），命中物属于目标自己的层级（`Owned`：本体/子物体/父链，`Aim.cs:333-337`，暗影爬行者整只在 Ground 层）。 |
 | 雷达/ESP 拖动 | 只在 GUI 可见时可以拖动，避免把左键漏给游戏。 |
 | 切换语言 | `Locale.ChangeLanguage` 会 `SceneManager.LoadScene(当前场景)` 整场景重载；重载期间屏幕会黑一下，属游戏自身行为。 |
 | 音响 | 音效列表来自 `Resources.LoadAll`（`Sounds` 与 `Sounds/music` 两目录），子目录是否递归未定论；按 `AudioClip` 重载播放以免 `clip.name` 丢目录前缀。 |

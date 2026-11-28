@@ -1,5 +1,10 @@
 # AIM — 玩家命中链路取证 + 自瞄 / 无限子弹 / 近战攻速 / 近战范围 补丁方案
 
+> **文档状态：实现前的取证记录（历史快照）。** 本文的判定与"枚举入口"说法反映的是开工前的代码状态，不是 as-built 说明；
+> 后续实现已改动多处（例如实体不再逐个 `FindObjectsOfType`，而是走 `Live/Modules/Render/EntityCache.cs` 的分层快照）。
+> 需要"当前代码到底怎么做"时，以 `Live/docs/MODULES.md` 与源码为准；本文只用于追溯"为什么当初这么写"。
+
+
 目标程序集：`D:\SteamLibrary\steamapps\common\Casualties Unknown\CasualtiesUnknown_Data\Managed\Assembly-CSharp.dll`（Unity 2022.3.62 Mono / net48）。
 取证工具：`Tools/AsmScan`（已构建：`dotnet bin/Release/net8.0/AsmScan.dll`），所有命令的工作目录为 `Tools/AsmScan`。
 本文每条结论都带 `[cmd]` 复现命令 + IL 原文；**`il` 模式的第 3 个参数是"最大指令条数"（默认 60）**，EVIDENCE-EXTRA §20 以前误判"Fire 不生成弹道"就是被默认 60 条截断所致（本文件全部用 2000/1200 取全文）。

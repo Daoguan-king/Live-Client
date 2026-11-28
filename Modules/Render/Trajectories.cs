@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Live.Core;
 using Live.GUI;
+using Live.GUI.Hud;
 using UnityEngine;
 using GD = Live.GUI.Draw;
 using UGUI = UnityEngine.GUI;
@@ -54,7 +55,9 @@ namespace Live.Modules.Render
     ///   5) 碰撞层：游戏预览不做碰撞（它只画 throwRenderer.positionCount 段），反弹是本模块的近似预测，
     ///      所以这一档用 _throwMask（Ground/Wall/BlockGround/BuildingHit）而不是枪械档的 Ground。
     ///
-    /// 每帧成本：投掷档最多 MaxSteps 次 Physics2D.Raycast 与一条折线；枪械档 1 次 Raycast + 一条线
+    /// 每帧成本：全模块每帧的 Physics2D.Raycast 总数受 RayBudgetPerFrame（默认 240）约束 —— 投掷档在这个预算内
+    ///   打射线并画折线（改前是「最多 MaxSteps=800 步就最多 800 条」），预算见底就少画几段而不是拖慢帧；
+    ///   枪械档 1 次 Raycast + 一条线
     ///   （霰弹多 2 条边线 + steps 段弧，填充是同一组顶点分 ≤360 个横条、上下各一条，屏幕上外的条直接跳过）。
     /// </summary>
     public sealed class Trajectories : ModuleBase
@@ -67,6 +70,15 @@ namespace Live.Modules.Render
         private const float MinStep = 1e-4f;
         private const float MaxStep = 0.05f;
         private const int MaxSteps = 800;
+
+        /// <summary>
+        /// 每帧射线预算（默认 240）：本模块每帧 Physics2D.Raycast 的总条数上限。
+        /// 改前投掷档的循环条件是 MaxSteps=800 步，即最坏一帧 800 条射线；现在弧线积分最多吃满 240 条，
+        /// 枪械档 1 条、空手档 ≤ MaxBounces 条，所以单帧最坏射线数从 800 降到 240。
+        /// 拿不到预算的调用点就地少画几段（弧线停在当前点），绝不为了画满而把这一帧拖长；
+        /// 层掩码、步长、反弹逻辑都不动。每帧在 OnUpdate 开头重置（见 OnUpdate 注释）。
+        /// </summary>
+        private const int RayBudgetPerFrame = 240;
         private const float BounceDamping = 0.55f;
         private const float PointSpacing = 0.12f;
 
@@ -100,6 +112,9 @@ namespace Live.Modules.Render
         private int _mask;
         private int _throwMask;
         private int _stopMask;
+
+        /// <summary>本帧还剩多少条射线（每帧 OnUpdate 开头重置为 RayBudgetPerFrame）。</summary>
+        private int _raysLeft = RayBudgetPerFrame;
 
         /// <summary>每个弹种只打一条弹道取证日志（枪口来源 / 弹丸数 / 散布半角）。</summary>
         private static readonly HashSet<string> LoggedOnce = new HashSet<string>();
@@ -139,6 +154,9 @@ namespace Live.Modules.Render
 
         public override void OnUpdate()
         {
+            // 每帧起点重置预算：Rebuild（射线全部由它发出）只在 OnUpdate 里跑，OnGui 只绘制、不打射线，故不在那里重置。
+            _raysLeft = RayBudgetPerFrame;
+
             try { Rebuild(); }
             catch (Exception e) { RenderLog.Once("Trajectories.Update", e); }
         }
@@ -286,11 +304,22 @@ namespace Live.Modules.Render
             float max = _length.ValueF;
             if (_stopMask == 0) return max;
 
+            // 预算见底就按「没打中」画满射程（枪械档每帧只 1 条，预算在 OnUpdate 刚重置，实际走不到这里）。
+            if (!TakeRay()) return max;
+
             RaycastHit2D hit = Physics2D.Raycast(origin, dir, max, _stopMask);
             if (hit.collider == null) return max;
 
             hitGround = true;
             return Mathf.Max(hit.distance, Epsilon);
+        }
+
+        /// <summary>取一条射线预算；返回 false 表示这一帧的射线已经用完，调用点应少画一段而不是继续打射线。</summary>
+        private bool TakeRay()
+        {
+            if (_raysLeft <= 0) return false;
+            _raysLeft--;
+            return true;
         }
 
         private static Vector2 Rotate(Vector2 v, float radians)
@@ -345,6 +374,9 @@ namespace Live.Modules.Render
                 Vector2 delta = next - position;
                 float distance = delta.magnitude;
                 if (distance < 1e-5f) break;
+
+                // 预算见底：这条弧画到当前点为止（少画几段），物理层与步长不变。
+                if (!TakeRay()) break;
 
                 RaycastHit2D hit = Physics2D.Raycast(position, delta / distance, distance, _throwMask != 0 ? _throwMask : _mask);
                 if (hit.collider == null)
@@ -403,6 +435,8 @@ namespace Live.Modules.Render
             for (int i = 0; i < segments && remaining > Epsilon; i++)
             {
                 _points.Add(start);
+
+                if (!TakeRay()) break;
 
                 RaycastHit2D hit = Physics2D.Raycast(start, dir, remaining, _mask);
                 if (hit.collider == null)
@@ -515,14 +549,11 @@ namespace Live.Modules.Render
             int n = rim.Count;
             if (n < 3) return;
 
-            Vector3 o3 = cam.WorldToScreenPoint(origin);
-            if (o3.z <= 0f) return;
-            Vector2 o = new Vector2(o3.x, Screen.height - o3.y);
+            // 改前：扇形原点 + 两个端点各自 WorldToScreenPoint，任一点 z<=0 整块填充放弃 —— 即 TryProject + TryProjectPair。
+            if (!WorldProject.TryProject(cam, origin, out Vector2 o)) return;
+            if (!WorldProject.TryProjectPair(cam, rim[0], rim[n - 1], out Vector2 a, out Vector2 b)) return;
 
-            Vector3 a3 = cam.WorldToScreenPoint(rim[0]);
-            Vector3 b3 = cam.WorldToScreenPoint(rim[n - 1]);
-            if (a3.z <= 0f || b3.z <= 0f) return;
-            Vector2 axis = (new Vector2(a3.x, Screen.height - a3.y) + new Vector2(b3.x, Screen.height - b3.y)) * 0.5f - o;
+            Vector2 axis = (a + b) * 0.5f - o;
             if (axis.sqrMagnitude < 1f) return;
 
             Vector2 u = axis.normalized;
@@ -535,9 +566,8 @@ namespace Live.Modules.Render
             float prevT = 0f;
             for (int j = 0; j <= m; j++)
             {
-                Vector3 s3 = cam.WorldToScreenPoint(rim[m - j]);
-                if (s3.z <= 0f) return;
-                Vector2 d = new Vector2(s3.x, Screen.height - s3.y) - o;
+                if (!WorldProject.TryProject(cam, rim[m - j], out Vector2 s)) return;
+                Vector2 d = s - o;
                 float t = Mathf.Abs(Vector2.Dot(d, v));
                 if (t < prevT) t = prevT;   // 浮点噪声不许破坏单调性（插值需要它）
                 prevT = t;
@@ -589,11 +619,9 @@ namespace Live.Modules.Render
 
         private static void DrawSegment(Camera cam, Vector2 from, Vector2 to, float width, Color color, Matrix4x4 saved)
         {
-            Vector3 a3 = cam.WorldToScreenPoint(from);
-            Vector3 b3 = cam.WorldToScreenPoint(to);
-            if (a3.z <= 0f || b3.z <= 0f) return;
-            DrawScreenSegment(new Vector2(a3.x, Screen.height - a3.y), new Vector2(b3.x, Screen.height - b3.y),
-                              width, color, saved);
+            // 改前：两个投影 + 「任一点 z<=0 整段不画」+ 各自 y 翻转 —— 即 WorldProject.TryProjectPair。
+            if (!WorldProject.TryProjectPair(cam, from, to, out Vector2 a, out Vector2 b)) return;
+            DrawScreenSegment(a, b, width, color, saved);
         }
 
         /// <summary>屏幕像素坐标（IMGUI，y 向下）下的一条线：旋转矩形。</summary>
@@ -604,7 +632,7 @@ namespace Live.Modules.Render
             if (len < 0.5f) return;
 
             UGUI.matrix = saved;
-            GUIUtility.RotateAroundPivot(Mathf.Atan2(delta.y, delta.x) * Mathf.Rad2Deg, a);
+            GUIUtility.RotateAroundPivot(WorldProject.ScreenAngle(a, b), a);
             UGUI.color = color;
             UGUI.DrawTexture(new Rect(a.x, a.y - width * 0.5f, len, width), GD.White, ScaleMode.StretchToFill, true);
         }
@@ -612,10 +640,7 @@ namespace Live.Modules.Render
         /// <summary>落点圆圈：用 16 段旋转四边形拼出来，不引入新纹理。</summary>
         private static void DrawRing(Camera cam, Vector2 world, float radius, Color color, Matrix4x4 saved)
         {
-            Vector3 s = cam.WorldToScreenPoint(world);
-            if (s.z <= 0f) return;
-
-            Vector2 center = new Vector2(s.x, Screen.height - s.y);
+            if (!WorldProject.TryProject(cam, world, out Vector2 center)) return;
             float thickness = Mathf.Max(1f, radius * 0.3f);
             const int sides = 16;
 
@@ -631,7 +656,7 @@ namespace Live.Modules.Render
                 if (len < 0.5f) continue;
 
                 UGUI.matrix = saved;
-                GUIUtility.RotateAroundPivot(Mathf.Atan2(delta.y, delta.x) * Mathf.Rad2Deg, p0);
+                GUIUtility.RotateAroundPivot(WorldProject.ScreenAngle(p0, p1), p0);
                 UGUI.color = color;
                 UGUI.DrawTexture(new Rect(p0.x, p0.y - thickness * 0.5f, len, thickness), GD.White, ScaleMode.StretchToFill, true);
             }

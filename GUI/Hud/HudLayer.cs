@@ -8,7 +8,8 @@ namespace Live.GUI.Hud
     ///
     /// 设计约束：
     ///   1. 按注册顺序绘制；元素自身负责读取 Theme.Scale，本层不写任何像素常量。
-    ///   2. 单个元素抛异常时只记一次日志并继续下一个 —— 一个坏元素不能连带整层消失。
+    ///   2. 单个元素抛异常时只记一次日志并继续下一个 —— 一个坏元素不能连带整层消失；
+    ///      整层失败（含 InGame 判定抛异常）同样按类型名只记一条，绝不静默。
     ///   3. 快照数组只在注册/注销时失效重建，稳态下 Render 零分配。
     ///   4. 注销即刻生效：即使注销发生在遍历过程中，后续元素也不会被画（用 _live 集合判定）。
     /// </summary>
@@ -47,8 +48,12 @@ namespace Live.GUI.Hud
                     PlayerCamera camera = PlayerCamera.main;
                     return camera != null && camera.body != null;
                 }
-                catch (Exception)
+                catch (Exception ex)
                 {
+                    // 这里过去是「catch 掉一切、直接 return false」：一旦世界查询抛异常，
+                    // 所有遵守 HideOutsideGame 的元素会集体消失，而日志里一个字都没有。
+                    // 语义仍然是「判定不了就不算在游戏内」，但失败必须留痕（同类型只记一次）。
+                    LogOnce("InGame." + ex.GetType().FullName, ex);
                     return false;
                 }
             }
@@ -72,28 +77,44 @@ namespace Live.GUI.Hud
 
         public static void Render()
         {
-            IHudElement[] snapshot = _snapshot;
-            if (snapshot == null)
+            try
             {
-                snapshot = Elements.ToArray();
-                _snapshot = snapshot;
-            }
+                IHudElement[] snapshot = _snapshot;
+                if (snapshot == null)
+                {
+                    snapshot = Elements.ToArray();
+                    _snapshot = snapshot;
+                }
 
-            for (int i = 0; i < snapshot.Length; i++)
+                for (int i = 0; i < snapshot.Length; i++)
+                {
+                    IHudElement e = snapshot[i];
+                    if (e == null || !Live.Contains(e)) continue;
+
+                    // 单个元素抛异常只影响它自己：按异常类型名去重记一次日志，然后继续画下一个元素。
+                    try
+                    {
+                        if (e.Visible) e.Draw();
+                    }
+                    catch (Exception ex)
+                    {
+                        LogOnce(e.GetType().FullName ?? e.GetType().Name, ex);
+                    }
+                }
+            }
+            catch (Exception ex)
             {
-                IHudElement e = snapshot[i];
-                if (e == null || !Live.Contains(e)) continue;
-
-                try
-                {
-                    if (e.Visible) e.Draw();
-                }
-                catch (Exception ex)
-                {
-                    string key = e.GetType().FullName ?? e.GetType().Name;
-                    if (Logged.Add(key)) LivePlugin.Log?.LogError("[HUD] " + key + ": " + ex);
-                }
+                // 走到这里说明是整层级别的失败（快照重建等），只记一条，绝不让异常冒到 OnGUI。
+                LogOnce("Render", ex);
             }
+        }
+
+        /// <summary>同 key 只写一次日志：HUD 每帧都跑，重复堆栈只会把日志刷爆。</summary>
+        private static void LogOnce(string key, Exception ex)
+        {
+            if (key == null) key = "Unknown";
+            if (!Logged.Add(key)) return;
+            LivePlugin.Log?.LogError("[HUD] " + key + ": " + ex);
         }
     }
 }

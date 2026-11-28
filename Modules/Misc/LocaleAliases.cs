@@ -24,7 +24,8 @@ namespace Live.Modules.Misc
 
         /// <summary>
         /// 屏幕标签的双语对照：生物/陷阱没有游戏侧名字字段（types 'Character|Animal' TOTAL=0），
-        /// EntityCache 用 L.T 拼出「守卫 / 地雷 …」（EntityCache.cs:192-208），这里把另一半语言的写法也登记下来，
+        /// EntityCache 用 L.T 拼出「守卫 / 地雷 …」（取名逻辑见 Modules/Render/Snapshots/EntityNames.cs 的
+        /// TrapLabel / BuildingLabel），这里把另一半语言的写法也登记下来，
         /// 中文环境下输入 "guard"/"mine" 才能命中。新增标签时两份表必须同步。
         /// </summary>
         private static readonly string[] LabelPairs =

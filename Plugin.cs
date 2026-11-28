@@ -90,6 +90,9 @@ namespace Live
 
         private void Update()
         {
+            // 语言切换要重建模块与 GUI：放在帧首做，绝不在 OnGUI 的渲染过程中改建表结构。
+            ApplyPendingLanguage();
+
             // 行前与行后各收敛一次：任一模块抛异常也不能让 Blocked 停在旧值上。
             SyncInputLock();
 
@@ -110,6 +113,41 @@ namespace Live
             {
                 SyncInputLock();
             }
+        }
+
+        private void ApplyPendingLanguage()
+        {
+            if (ClickGui == null) return;
+            if (!ClickGui.TakeLanguageReload(out bool english)) return;
+            ReloadForLanguage(english);
+        }
+
+        /// <summary>
+        /// 语言切换的落地点。模块设置项标签与窗口标题都是构造时由 L.T() 生成的字符串，
+        /// 就地刷新不可能，只能重建实例；顺序必须是「落盘 → 卸载 → 换语言 → 重建 → 恢复配置」，
+        /// 否则新实例会带着默认值起来，把用户没保存的改动冲掉。
+        /// </summary>
+        internal void ReloadForLanguage(bool english)
+        {
+            bool wasVisible = ClickGui != null && ClickGui.Visible;
+
+            try { _store?.SaveAll(); }
+            catch (Exception e) { Logger.LogError("[Live] 语言切换前保存配置失败: " + e); }
+            if (ClickGui != null) ClickGui.ShutdownForReload();
+
+            Modules.ClearAll();
+            L.SetLanguage(english ? L.Lang.English : L.Lang.Chinese);
+            int value = english ? 1 : 0;
+            if (LanguageEntry != null && LanguageEntry.Value != value) LanguageEntry.Value = value;
+
+            ModuleRegistry.RegisterAll(Modules);
+            if (_store != null) _store.Reload();
+
+            ClickGui = new ClickGuiManager(Modules, Config);
+            ClickGui.LoadState();
+            if (wasVisible) ClickGui.Toggle();
+
+            Logger.LogInfo("[Live] 界面语言切换到 " + (english ? "English" : "中文") + "，已重建 " + Modules.Modules.Count + " 个模块");
         }
 
         /// <summary>GUI 可见 ⇒ 游戏侧输入整体失效（鼠标不穿透、键盘不操控角色/相机）；HUD 也只在此时接管鼠标。</summary>

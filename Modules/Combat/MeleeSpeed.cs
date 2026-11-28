@@ -62,10 +62,18 @@ namespace Live.Modules.Combat
             float mult = MeleeSpeed.Multiplier;
             if (mult <= 1f) return;
 
+            // Body::Attack 是玩家与所有 NPC 共用的方法（敌人挥击同样走这里），因此必须按引用相等
+            // 判定「这次攻击的 Body 就是玩家本体」；否则敌人自己的冷却也被除，玩家还白白吃到一次
+            // 别人的攻速加成。PlayerCamera::main 在开局前为 null，此时无法判定归属，一律不动。
+            PlayerCamera camera = PlayerCamera.main;
+            if (camera == null || !ReferenceEquals(camera.body, __instance)) return;
+
             if (__instance.attackCooldown > 0f) __instance.attackCooldown /= mult;
 
-            PlayerCamera camera = PlayerCamera.main;
-            if (camera != null) camera.lastAttackCool = __instance.attackCooldown;
+            // lastAttackCool 只供玩家的冷却圈读（PlayerCamera::HandleWorldUI 读它），
+            // 所以只在玩家本体攻击后写；Body::Attack IL_072c/0a85 是不加判定直接写的（连敌人也写），
+            // 这里补上玩家门禁后玩家自己的值仍然是最新的。
+            camera.lastAttackCool = __instance.attackCooldown;
         }
     }
 }

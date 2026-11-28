@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using Live.Core;
 using Live.GUI;
+using Live.GUI.Hud;
 using UnityEngine;
 
 namespace Live.Modules.Render
@@ -450,12 +451,12 @@ namespace Live.Modules.Render
             float distSqr = dx * dx + dy * dy;
             if (distSqr > _rangeSqr) return;
 
-            Vector3 screen = _cam.WorldToScreenPoint(world);
-            if (screen.z <= 0f) return;
+            // 改前：WorldToScreenPoint → z<=0 丢弃 → y 翻转 → 越界丢弃；三步现在都在 WorldProject 里（同一套比较）。
+            if (!WorldProject.TryProject(_cam, world, out Vector2 screen)) return;
+            if (!WorldProject.IsOnScreen(screen)) return;
 
             float sx = screen.x;
-            float sy = Screen.height - screen.y;
-            if (sx < 0f || sx > Screen.width || sy < 0f || sy > Screen.height) return;
+            float sy = screen.y;
 
             Rect box = new Rect(sx - _boxHalf, sy - _boxHalf, _boxSize, _boxSize);
             Draw.Border(box, color, _lineWidth);

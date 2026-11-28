@@ -49,8 +49,34 @@ namespace Live.Core
         public void SetEnabled(ModuleBase module, bool enabled)
         {
             if (module == null || module.Enabled == enabled) return;
+            // 重新开启即视为「用户要求再试一次」：清掉上一次的自停用记录，
+            // 否则一次换图瞬时的 NRE 会让该模块整个会话再也开不起来。
+            if (enabled) ClearFailures(module);
             module.SetEnabled(enabled);
             StateChanged?.Invoke(module);
+        }
+
+        /// <summary>
+        /// 卸载全部模块实例（语言切换后重建用）：先逐个关掉让 OnDisable 归还应释放的状态，
+        /// 再清空注册表。调用方负责重新 RegisterAll 并恢复配置。
+        /// </summary>
+        public void ClearAll()
+        {
+            for (int i = 0; i < _modules.Count; i++)
+            {
+                ModuleBase m = _modules[i];
+                if (!m.Enabled) continue;
+                try { m.SetEnabled(false); }
+                catch (Exception e) { LivePlugin.Log?.LogError("[Module] 卸载 " + m.Name + " 异常: " + e); }
+            }
+            _modules.Clear();
+            Failed.Clear();
+        }
+
+        private static void ClearFailures(ModuleBase module)
+        {
+            string prefix = module.GetType().Name + ".";
+            Failed.RemoveWhere(k => k.StartsWith(prefix, StringComparison.Ordinal));
         }
 
         public void Toggle(ModuleBase module) => SetEnabled(module, !module.Enabled);

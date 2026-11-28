@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Live.Core;
 using Live.GUI;
+using Live.GUI.Hud;
 using UnityEngine;
 using GD = Live.GUI.Draw;
 
@@ -120,11 +121,11 @@ namespace Live.Modules.Render
                 Vector3 world = target.transform.position;
                 if (player != null && (world - origin).sqrMagnitude > maxSqr) continue;
 
-                Vector3 screen = camera.WorldToScreenPoint(world);
-                if (screen.z <= 0f) continue;
+                // 改前：逐字同 WorldProject.TryProject（z<=0 跳过、GUI y 翻转），这处本来就不做屏幕边界判定。
+                if (!WorldProject.TryProject(camera, world, out Vector2 screen)) continue;
 
                 float x = screen.x;
-                float y = Screen.height - screen.y;
+                float y = screen.y;
 
                 GD.Fill(new Rect(x - box, y - box, box * 2f, box * 2f), Theme.WithAlpha(color, 0.18f));
                 GD.Border(new Rect(x - box, y - box, box * 2f, box * 2f), color, Mathf.Max(1f, 1.5f * scale));
@@ -204,6 +205,7 @@ namespace Live.Modules.Render
             if (uiScale <= 0f || float.IsNaN(uiScale) || float.IsInfinity(uiScale)) uiScale = 1f;
 
             // minigameScreen.position 是画布单位且 y 向上，IMGUI 的 y 向下，这里一次翻转。
+            // 注意：这不是 Camera.WorldToScreenPoint 投影（画布坐标不在世界空间），所以不能换成 WorldProject。
             Vector3 origin = host.minigameScreen.transform.position;
             Vector2 pivot = new Vector2(origin.x, Screen.height - origin.y);
 

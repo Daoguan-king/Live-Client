@@ -1,6 +1,6 @@
 # Live 模组 GUI 契约（已冻结）
 
-架构分工来自 `CheaterMod/`：ModuleBase + ModuleManager + 一个手绘 IMGUI 的 ClickGUI 管理器。
+架构分工：ModuleBase + ModuleManager + 一个手绘 IMGUI 的 ClickGUI 管理器（据 `CheaterMod/` 的分工整理，但该参考目录已不在仓库里；现行实现即 `Core/ModuleBase.cs`、`Core/ModuleManager.cs`、`GUI/ClickGuiManager.cs`）。
 视觉与交互来自 `Wurst7/src/main/java/net/wurstclient/clickgui/`：
 每个分类一个可拖拽窗口，标题栏=强调色，模块列表=行，悬停展开设置，右上角钥匙/箭头等图标。
 
@@ -10,7 +10,7 @@
 | --- | --- |
 | `Plugin.cs` | BepInPlugin 入口；Update 调 `ClickGui.HandleInput()` + 模块键位/更新；OnGUI 最后调 `ClickGui.Render()` |
 | `Core/ModuleBase.cs` | 模块基类：Name / DisplayName / Description / Category / Bind / Settings / OnEnable / OnDisable / OnUpdate / OnGui |
-| `Core/Settings.cs` | BoolSetting / SliderSetting / EnumSetting / TextSetting / KeybindSetting / ColorSetting，都自带 Serialize/Deserialize 与 Changed 事件 |
+| `Core/Settings.cs` | 抽象基类 `Setting` + **7 种**具体类型：BoolSetting / SliderSetting / EnumSetting / TextSetting / ActionSetting / KeybindSetting / ColorSetting（`Settings.cs:36/56/99/144/169/196/251`）。都继承 `Setting` 的 `Changed` 事件与 Serialize/Deserialize；`ActionSetting` 是一次性按钮（`Persistent => false`，Serialize 返回空串，`Settings.cs:169-193`） |
 | `Core/ModuleCategory.cs` | Combat / Player / Movement / Render / World / Misc，`All` 有序 |
 | `Core/ModuleManager.cs` | 注册、StateChanged 事件、SetEnabled/Toggle、HandleKeybinds、UpdateAll、GuiAll、GetCategory |
 | `Core/L.cs` | `L.T("中文", "English")` 本地化 |
@@ -50,10 +50,10 @@ namespace Live.Core {
 ## 交互规格（Wurst 行为）
 
 - **开关键**：`RightShift`，可在 GUI 内改绑（`CapturingKey` 期间吞掉输入）。
-- **光标**：GUI 打开期间 `Cursor.lockState = CursorLockMode.None; Cursor.visible = true;`（参考 `CheaterMod/Plugin.cs:165`）。
+- **光标**：GUI 打开期间 `Cursor.lockState = CursorLockMode.None; Cursor.visible = true;`，关闭时还原进入前的值（`ClickGuiManager.cs:894-903`；旧注释引的 `CheaterMod/Plugin.cs:165` 已 0 命中）。
 - **窗口**：每个 `ModuleCategory` 一个窗口，`width = Theme.WindowWidth`；标题栏高 `Theme.TitleBarHeight`，可拖动、可折叠（点击标题栏箭头）、位置限制在屏幕内。
 - **模块行**：行高 `Theme.RowHeight`；未启用文字=Theme.Text，启用=Theme.Enabled 且行底=Theme.Enabled@0.25；鼠标悬停浅色高亮；右键/左键点击行切换开关。
-- **设置面板**：悬停行右侧出现 ⚙/箭头，点击展开该模块的设置（Wurst 的 `Popup`）：BoolSetting=开关、SliderSetting=滑条、EnumSetting=下拉、TextSetting=输入框、KeybindSetting=点击后捕获按键、ColorSetting=色块（默认只显示色块与十六进制，点色块才展开 R/G/B 三条滑条，点别处自动收起，同一时刻只允许一个展开）。改值即通过 `Setting.Changed` 触发保存。
+- **设置面板**：悬停行右侧出现 ⚙/箭头，点击展开该模块的设置（Wurst 的 `Popup`）：BoolSetting=开关、SliderSetting=滑条、EnumSetting=下拉、TextSetting=输入框、ActionSetting=整行按钮（点一次执行一次，不持久化）、KeybindSetting=点击后捕获按键、ColorSetting=色块（默认只显示色块与十六进制，点色块才展开 R/G/B 三条滑条，点别处自动收起，同一时刻只允许一个展开）。渲染分支见 `Live/GUI/SettingsPopup.cs:118-129`。改值即通过 `Setting.Changed` 触发保存。
 
 - **界面语言**：`LiveGUI/Language`（0=中文，1=English，首次运行跟随系统语言）。启动时由 `Plugin.Awake` 在模块构造之前读入 `L.Language`；运行期在「界面设置」里切换对绘制时解析的文案立即生效，模块设置项标签要重启游戏。
 
@@ -83,7 +83,7 @@ using CreateSetting = Live.Core.Setting;
 using BoolSetting  = Live.Core.BoolSetting;   // BoolSetting 等具体类型不冲突，可省略
 ```
 
-`BoolSetting` / `SliderSetting` / `EnumSetting` / `TextSetting` / `KeybindSetting` / `ColorSetting` 均不冲突，
+`BoolSetting` / `SliderSetting` / `EnumSetting` / `TextSetting` / `ActionSetting` / `KeybindSetting` / `ColorSetting` 均不冲突，
 只有基类 `Setting` 需要处理。
 
 ## 验证

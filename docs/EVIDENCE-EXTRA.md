@@ -1,5 +1,10 @@
 # EVIDENCE-EXTRA — 程序集级证据补齐（玩家/移动/视觉/世界/战斗/杂项 24 项 + 雷达专项）
 
+> **文档状态：实现前的取证记录（历史快照）。** 本文的判定与"枚举入口"说法反映的是开工前的代码状态，不是 as-built 说明；
+> 后续实现已改动多处（例如实体不再逐个 `FindObjectsOfType`，而是走 `Live/Modules/Render/EntityCache.cs` 的分层快照）。
+> 需要"当前代码到底怎么做"时，以 `Live/docs/MODULES.md` 与源码为准；本文只用于追溯"为什么当初这么写"。
+
+
 目标程序集：`D:\SteamLibrary\steamapps\common\Casualties Unknown\CasualtiesUnknown_Data\Managed\Assembly-CSharp.dll`（Unity 2022.3.62 Mono / net48）。
 取证工具：`Tools/AsmScan`（`dotnet build -c Release`，CLI `dotnet bin/Release/net8.0/AsmScan.dll`）。
 每条证据前缀 `[cmd]` 即复现命令（`il` 取 IL 全文、`fld` 区分 read/WRITE、`calls` 取调用方、`members` 取成员表、`find` 取全局命中、`str` 取字符串字面量）。

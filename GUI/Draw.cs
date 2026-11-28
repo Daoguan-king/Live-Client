@@ -289,21 +289,56 @@ namespace Live.GUI
 
         private const string Ellipsis = "…";
         private const int FitCacheLimit = 512;
-        private static readonly Dictionary<string, string> FitCache = new Dictionary<string, string>();
 
-        /// <summary>把 text 装进 maxWidth：放得下原样返回，放不下截断并补省略号。</summary>
+        /// <summary>缓存项：LastUsed 是单调递增的命中序号（越大越新），用于淘汰最久未使用的一批。</summary>
+        private struct FitEntry
+        {
+            internal string Value;
+            internal long LastUsed;
+        }
+
+        private static readonly Dictionary<string, FitEntry> FitCache = new Dictionary<string, FitEntry>();
+        private static long _fitClock;
+
+        /// <summary>
+        /// 把 text 装进 maxWidth：放得下原样返回，放不下截断并补省略号。
+        ///
+        /// 缓存满了不再整体 Clear()：那会把仍然每帧在用的热键也一起丢掉，下一帧全部重算（二分 + 多次
+        /// CalcSize），此后每 512 次插入就再来一次。改成按最近命中时间淘汰最旧的 1/4：热键留下，
+        /// 条目数仍然硬上界 512（淘汰到 384 后才会再增长），内存不会无界。
+        /// </summary>
         internal static string Fit(string text, GUIStyle style, float maxWidth)
         {
             if (string.IsNullOrEmpty(text) || style == null || maxWidth <= 0f) return text;
 
             string key = style.fontSize.ToString() + "|" + Mathf.FloorToInt(maxWidth).ToString() + "|" + text;
-            string cached;
-            if (FitCache.TryGetValue(key, out cached)) return cached;
+            FitEntry cached;
+            if (FitCache.TryGetValue(key, out cached))
+            {
+                cached.LastUsed = ++_fitClock;
+                FitCache[key] = cached;
+                return cached.Value;
+            }
 
             string result = Measure(text, style).x <= maxWidth ? text : Truncate(text, style, maxWidth);
-            if (FitCache.Count >= FitCacheLimit) FitCache.Clear();
-            FitCache[key] = result;
+            if (FitCache.Count >= FitCacheLimit) TrimFitCache();
+            FitCache[key] = new FitEntry { Value = result, LastUsed = ++_fitClock };
             return result;
+        }
+
+        /// <summary>淘汰最久未使用的 1/4（按 LastUsed 升序）。只在插入且缓存已满时调用。</summary>
+        private static void TrimFitCache()
+        {
+            int drop = FitCache.Count / 4;
+            if (drop <= 0) drop = 1;
+
+            string[] keys = new string[FitCache.Count];
+            FitCache.Keys.CopyTo(keys, 0);
+            long[] used = new long[keys.Length];
+            for (int i = 0; i < keys.Length; i++) used[i] = FitCache[keys[i]].LastUsed;
+
+            System.Array.Sort(used, keys);      // used 升序 → keys 同步重排，最久未用的排在前面
+            for (int i = 0; i < drop && i < keys.Length; i++) FitCache.Remove(keys[i]);
         }
 
         private static string Truncate(string text, GUIStyle style, float maxWidth)

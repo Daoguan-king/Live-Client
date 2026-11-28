@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Live.Core;
 using Live.GUI;
+using Live.GUI.Hud;
 using UnityEngine;
 using GD = Live.GUI.Draw;
 
@@ -16,6 +17,12 @@ namespace Live.Modules.Render
     ///   · GunmineScript（枪雷）：public float cooldown；OnWillRenderObject() 命中 Body/Limb 且 cooldown&lt;=0 时开火并把 cooldown 设为 6f，
     ///     未命中时 cooldown -= deltaTime。⇒ 显示的是剩余冷却（命中后不会递减，与游戏逻辑一致）。
     /// 缓存：两个类型各自 FindObjectsOfType 每 0.5s 一次，WorldGeneration.RegenerateWorld 时失效。
+    /// 引信只有 0.8s，光靠 0.5s 的发现节拍不够：一颗「刚埋下就被踩响」的地雷要等下一拍才进列表，
+    /// 最坏丢掉 0.5s（0.8s 里只剩 0.3s 能看见）。所以引爆点改成事件驱动 ——
+    /// MineScript::pressed 的唯一写入点是 MineScript::OnCollisionEnter2D（AsmScan 'fld pressed'：
+    /// WRITE 只出现在该方法），在那里 postfix 一挂，地雷在被踩响的同一帧就进列表，
+    /// 而绘制每帧直读 public timeSincePressed，剩余时间不再有量化误差（最坏延迟 = 1 个绘制帧）。
+    /// 0.5s 的 FindObjectsOfType 仍保留为兜底（模块启用前就已引爆的、以及新埋下的地雷）。
     ///
     /// 玩家扔出的炸药棒（AsmScan 已核实）：程序集里没有 Dynamite 类型，炸药棒是 id 为 "dynamite" 的 Item
     /// 加上 CustomItemBehaviour 组件（成员 F item / F public Int32 state / F public Object[] data）。
@@ -51,6 +58,9 @@ namespace Live.Modules.Render
         private static float _nextRefresh;
         private static float _nextDynamiteRefresh;
 
+        /// <summary>模块是否在跟踪：由 OnEnable/OnDisable 维护，供引爆事件的 postfix 判断要不要登记。</summary>
+        internal static bool Tracking;
+
         public ExplosiveTimer()
         {
             _color = Add(new ColorSetting("color", L.T("文字颜色", "Text color"), Theme.Hex("#FF5A3C")));
@@ -80,14 +90,28 @@ namespace Live.Modules.Render
             _ignited.Clear();
             _nextRefresh = 0f;
             _nextDynamiteRefresh = 0f;
+            Tracking = true;
         }
 
         public override void OnDisable()
         {
+            Tracking = false;
             _mines.Clear();
             _gunmines.Clear();
             _dynamites.Clear();
             _ignited.Clear();
+        }
+
+        /// <summary>
+        /// 引爆事件（MineScript::OnCollisionEnter2D 的 postfix）：把刚被踩响的地雷立刻放进列表，
+        /// 不必等下一拍 0.5s 扫描。未引爆时 pressed 仍是 false、timeSincePressed 仍是 0，
+        /// 绘制端的 "elapsed &lt;= 0" 判定会跳过它，所以这里无条件登记是安全的。
+        /// 列表下一拍会被 FindObjectsOfType 整体重建，这条只是补上发现空窗。
+        /// </summary>
+        internal static void NotePressed(MineScript mine)
+        {
+            if (!Tracking || mine == null) return;
+            if (!_mines.Contains(mine)) _mines.Add(mine);
         }
 
         public override void OnUpdate()
@@ -232,11 +256,11 @@ namespace Live.Modules.Render
 
         private static void DrawLabel(Camera camera, Vector3 world, string text, GUIStyle style, Color color)
         {
-            Vector3 screen = camera.WorldToScreenPoint(world);
-            if (screen.z <= 0f) return;
+            // 改前：逐字同 WorldProject.TryProject（相机由调用方给，z<=0 丢弃、GUI y 翻转），无屏幕边界判定。
+            if (!WorldProject.TryProject(camera, world, out Vector2 screen)) return;
 
             float x = screen.x;
-            float y = Screen.height - screen.y;
+            float y = screen.y;
             Vector2 size = GD.Measure(text, style);
             Rect rect = new Rect(x - size.x * 0.5f - 4f, y - size.y - 12f * Theme.Scale, size.x + 8f, size.y + 2f);
             GD.Fill(rect, Theme.WithAlpha(Theme.Background, 0.6f));
@@ -249,5 +273,18 @@ namespace Live.Modules.Render
     {
         [HarmonyLib.HarmonyPostfix]
         private static void Postfix() => ExplosiveTimer.Invalidate();
+    }
+
+    /// <summary>
+    /// 地雷引爆事件：MineScript::pressed 只在 OnCollisionEnter2D 里被置 true
+    /// （AsmScan 'fld MineScript::pressed' → WRITE MineScript::OnCollisionEnter2D），
+    /// 引信 0.8s，而发现节拍是 0.5s —— 挂在这里后踩响当帧即可开始显示，不再有 0.5s 的空窗。
+    /// 方法本身是 private，Harmony 按名字补丁即可（与本模组其它 string 形式补丁一致）。
+    /// </summary>
+    [HarmonyLib.HarmonyPatch(typeof(MineScript), "OnCollisionEnter2D")]
+    internal static class ExplosiveTimerMinePressPatch
+    {
+        [HarmonyLib.HarmonyPostfix]
+        private static void Postfix(MineScript __instance) => ExplosiveTimer.NotePressed(__instance);
     }
 }

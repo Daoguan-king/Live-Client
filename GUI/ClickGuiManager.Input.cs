@@ -1,0 +1,276 @@
+// ClickGuiManager 分部：输入路由（HandleInput）、命中测试、光标锁定/还原、键盘（键位捕获 + 文本编辑）、剪贴板。
+
+using System;
+using Live.Core;
+using UnityEngine;
+
+namespace Live.GUI
+{
+    public sealed partial class ClickGuiManager
+    {
+        public void HandleInput()
+        {
+            try
+            {
+                if (Visible) ApplyCursor();
+
+                // 键位捕获期间的按键交给 OnGUI 处理（缩进 HandleKeyboard），这里不抢。
+                if (_ctx.Capture != CaptureKind.None) return;
+
+                // 开关键始终生效——包括文本编辑期间，否则输入框会把玩家困在 GUI 里。
+                if (_openKey != KeyCode.None && Input.GetKeyDown(_openKey)) Toggle();
+            }
+            catch (Exception exception)
+            {
+                if (_inputErrorLogged) return;
+                _inputErrorLogged = true;
+                LogError("ClickGUI 输入处理异常: " + exception);
+            }
+        }
+
+        /// <summary>鼠标命中的窗口：拖拽滑条期间锁定在拖拽窗口，否则取最上层窗口。</summary>
+        private GuiWindow FindTarget(GuiContext ctx)
+        {
+            if (ctx.DragSlider != null && ctx.DragWindow != null) return ctx.DragWindow;
+            for (int i = _windows.Count - 1; i >= 0; i--)
+                if (_windows[i].Contains(ctx.Mouse)) return _windows[i];
+            return null;
+        }
+
+        // ───────────────────────────── 光标 ─────────────────────────────
+
+        private static void ApplyCursor()
+        {
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
+        }
+
+        private void RestoreCursor()
+        {
+            if (!_cursorSaved) return;
+            _cursorSaved = false;
+            Cursor.lockState = _savedLockState;
+            Cursor.visible = _savedCursorVisible;
+        }
+
+        // ───────────────────────────── 键盘 ─────────────────────────────
+
+        private void HandleKeyboard(Event e)
+        {
+            if (e.type != EventType.KeyDown) return;
+
+            if (_ctx.Capture != CaptureKind.None)
+            {
+                KeyCode key = e.keyCode;
+                if (key == KeyCode.None) return;
+
+                e.Use();
+
+                if (_ctx.Capture == CaptureKind.OpenKey)
+                {
+                    // 开关键捕获：ESC 仍是「取消」——开关键一旦设成 None，GUI 就再也打不开（仓库里没有第二个入口）。
+                    if (key == KeyCode.Escape)
+                    {
+                        _ctx.Capture = CaptureKind.None;
+                        _ctx.CaptureTarget = null;
+                        return;
+                    }
+
+                    _openKey = key;
+                    if (_openKeyEntry != null)
+                    {
+                        _openKeyEntry.Value = (int)key;
+                        if (_config != null) _config.Save();
+                    }
+                }
+                else if (_ctx.CaptureTarget != null)
+                {
+                    // 模块键位捕获：ESC = 解绑（KeybindSetting.Value 本来就允许 KeyCode.None）。
+                    _ctx.CaptureTarget.Value = key == KeyCode.Escape ? KeyCode.None : key;
+                }
+
+                _ctx.Capture = CaptureKind.None;
+                _ctx.CaptureTarget = null;
+                return;
+            }
+
+            TextSetting editing = _ctx.EditingText;
+            if (editing == null)
+            {
+                // 没有捕获、也不在编辑：ESC 直接关掉 GUI（与开关键等价）。
+                // 捕获态（上方）与编辑态（下方）都各自消费 ESC，不会被这里截走。
+                if (e.keyCode == KeyCode.Escape)
+                {
+                    e.Use();
+                    Toggle();
+                }
+                return;
+            }
+
+            if (e.control || e.command)
+            {
+                // IMGUI 的 char 事件带不来中文，粘贴必须走系统剪贴板这条独立通道。
+                if (e.keyCode == KeyCode.A)
+                {
+                    SelectAll = true;
+                    e.Use();
+                    return;
+                }
+                if (e.keyCode == KeyCode.V)
+                {
+                    PasteClipboard();
+                    e.Use();
+                    return;
+                }
+            }
+
+            // 光标索引：0..EditBuffer.Length。插入/删除都发生在 caret 处，方向键在这里移动它。
+            string buffer = _ctx.EditBuffer ?? string.Empty;
+            int caret = Mathf.Clamp(_ctx.EditCaret, 0, buffer.Length);
+
+            switch (e.keyCode)
+            {
+                case KeyCode.Escape:
+                    // 取消编辑：丢弃缓冲区，不写回 Setting.Value。
+                    _ctx.EditingText = null;
+                    _ctx.EditBuffer = string.Empty;
+                    _ctx.EditCaret = 0;
+                    SelectAll = false;
+                    e.Use();
+                    return;
+                case KeyCode.Return:
+                case KeyCode.KeypadEnter:
+                    CommitText();
+                    e.Use();
+                    return;
+                case KeyCode.LeftArrow:
+                    // 全选时按方向键 = 收拢选区（左=行首、右=行尾），与系统输入框一致。
+                    _ctx.EditCaret = SelectAll ? 0 : Mathf.Max(0, caret - 1);
+                    SelectAll = false;
+                    e.Use();
+                    return;
+                case KeyCode.RightArrow:
+                    _ctx.EditCaret = SelectAll ? buffer.Length : Mathf.Min(buffer.Length, caret + 1);
+                    SelectAll = false;
+                    e.Use();
+                    return;
+                case KeyCode.Home:
+                    _ctx.EditCaret = 0;
+                    SelectAll = false;
+                    e.Use();
+                    return;
+                case KeyCode.End:
+                    _ctx.EditCaret = buffer.Length;
+                    SelectAll = false;
+                    e.Use();
+                    return;
+                case KeyCode.Delete:
+                    // Delete 删光标右侧那个字；全选时等同清空。
+                    if (SelectAll)
+                    {
+                        _ctx.EditBuffer = string.Empty;
+                        _ctx.EditCaret = 0;
+                        SelectAll = false;
+                    }
+                    else if (caret < buffer.Length)
+                    {
+                        _ctx.EditBuffer = buffer.Remove(caret, 1);
+                    }
+                    e.Use();
+                    return;
+                case KeyCode.Backspace:
+                    // 全选状态下第一次退格 = 清空整行。
+                    if (SelectAll)
+                    {
+                        _ctx.EditBuffer = string.Empty;
+                        _ctx.EditCaret = 0;
+                        SelectAll = false;
+                    }
+                    else if (caret > 0)
+                    {
+                        _ctx.EditBuffer = buffer.Remove(caret - 1, 1);
+                        _ctx.EditCaret = caret - 1;
+                    }
+                    e.Use();
+                    return;
+            }
+
+            char c = e.character;
+            if (c == '\0' || char.IsControl(c)) return;
+            InsertText(c.ToString());
+            e.Use();
+        }
+
+        /// <summary>编辑态插入：全选先清空，然后插在光标处并把光标右移（粘贴也走这里）。</summary>
+        private void InsertText(string insert)
+        {
+            if (string.IsNullOrEmpty(insert)) return;
+            string buffer = _ctx.EditBuffer ?? string.Empty;
+            int caret = Mathf.Clamp(_ctx.EditCaret, 0, buffer.Length);
+            if (SelectAll)
+            {
+                buffer = string.Empty;
+                caret = 0;
+                SelectAll = false;
+            }
+            _ctx.EditBuffer = buffer.Substring(0, caret) + insert + buffer.Substring(caret);
+            _ctx.EditCaret = caret + insert.Length;
+        }
+
+        /// <summary>点击到别处：提交文本输入、取消未完成的键位捕获。</summary>
+        private void HandleClickAway(Event e)
+        {
+            if (e.type != EventType.MouseDown) return;
+            if (Time.frameCount == _ctx.EditFrame && Time.frameCount == _ctx.CaptureFrame) return;
+
+            if (_ctx.EditingText != null && Time.frameCount != _ctx.EditFrame) CommitText();
+            if (_ctx.Capture != CaptureKind.None && Time.frameCount != _ctx.CaptureFrame)
+            {
+                _ctx.Capture = CaptureKind.None;
+                _ctx.CaptureTarget = null;
+            }
+        }
+
+        private void CommitText()
+        {
+            TextSetting editing = _ctx.EditingText;
+            if (editing != null) editing.Value = _ctx.EditBuffer ?? string.Empty;
+            _ctx.EditingText = null;
+            _ctx.EditBuffer = string.Empty;
+            _ctx.EditCaret = 0;
+            SelectAll = false;
+        }
+
+        /// <summary>
+        /// 粘贴系统剪贴板（Live 的输入框是单行，所以丢弃换行/制表符/控制字符）。
+        /// GUIUtility.systemCopyBuffer 可能在特殊平台抛异常，这里只吞掉异常不写日志噪声。
+        /// </summary>
+        private void PasteClipboard()
+        {
+            string clip;
+            try
+            {
+                clip = UnityEngine.GUIUtility.systemCopyBuffer;
+            }
+            catch (Exception)
+            {
+                return;
+            }
+            if (string.IsNullOrEmpty(clip)) return;
+
+            char[] buffer = new char[clip.Length];
+            int length = 0;
+            for (int i = 0; i < clip.Length; i++)
+            {
+                char ch = clip[i];
+                if (ch == '\r' || ch == '\n' || ch == '\t') continue;
+                if (char.IsControl(ch)) continue;
+                buffer[length++] = ch;
+            }
+            if (length == 0) return;
+
+            // 粘贴落在光标处（全选时先清空），与 InsertText 同一套规则。
+            InsertText(new string(buffer, 0, length));
+        }
+    }
+}

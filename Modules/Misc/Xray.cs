@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using HarmonyLib;
 using Live.Core;
@@ -19,9 +20,11 @@ namespace Live.Modules.Misc
     ///     F private UInt16[,] worldBlocks 是方块 id 网格，公开读口是
     ///     `public UInt16 GetBlock(Vector2Int pos)`（内部 Math.Clamp 到 [0,width-1]/[0,height-1]，不会越界抛异常）
     ///     和 `public UInt16 GetBlock(Vector2Int)` / `GetBlock(Vector2)`；
-    ///   · id → 名字走 `public BlockInfo GetBlockInfo(UInt16 block)`（43 个 switch case，越界返回 null），
-    ///     名字字段是 `F public String BlockInfo::name`，由 `Locale::GetOther(key)` 本地化，
-    ///     和 `PlayerCamera::HandleBlockHover` 给方块 tooltip 用的是同一条路径；
+    ///   · id → 名字/分组全部走 <see cref="BlockTable"/> 这一张表（唯一副本，带来源注释与自检，见那个类）：
+    ///     id → Locale key 来自 `WorldGeneration::GetBlockInfo(UInt16)` 的 43 路 switch，名字字段是
+    ///     `F public String BlockInfo::name`（= Locale::GetOther(key) 的返回值，和 PlayerCamera::HandleBlockHover
+    ///     给方块 tooltip 用的是同一条路径）；分组是模组自己的 11 组，也只在 BlockTable 里写一次。
+    ///     世界就绪后 BlockTable 会用真名与表逐条比对，不一致只记一条日志并把该 id 标成「未命名 #id」。
     ///   · 坐标换算直接用游戏自己的两个函数（IL 已核对）：`WorldToBlockPos(Vector2)` = (int)(x+halfWidth),
     ///     (int)(y+halfHeight)；`BlockToWorldPos(Vector2Int)` = (bx-halfWidth+0.5, by-halfHeight+0.5)，
     ///     即 BlockToWorldPos 返回的是方块**中心**，一格 = 1 世界单位（游戏自己的 hoverSquare 就是这么摆的：
@@ -34,48 +37,13 @@ namespace Live.Modules.Misc
     public sealed class Xray : ModuleBase, IHudElement
     {
         private const float RebuildInterval = 0.5f;
-        private const int ScanIdLimit = 64;
+        private const int ScanIdLimit = BlockTable.ScanLimit;
         private const int MaxHits = 512;
         private const int LabelFontBase = 10;
         private const float LabelWidthBase = 150f;
 
         internal static bool Active;
         private static bool _dirty = true;
-
-        private static string Placeholder => L.T("（未加载）", "(not loaded)");
-
-        /// <summary>
-        /// 方块 id 分组。id 顺序来自 `il 'WorldGeneration::GetBlockInfo'` 的 43 个 switch case
-        /// （0 air，1 lightrock … 34 copper，35 ilmenite … 42 indestructiblealloy），id 0（空气）不在任何组里。
-        /// </summary>
-        private sealed class BlockGroup
-        {
-            public string Zh;
-            public string En;
-            public int[] Ids;
-        }
-
-        private static readonly BlockGroup[] Groups =
-        {
-            new BlockGroup { Zh = "矿物", En = "Ores", Ids = new[] { 34, 35 } },
-            new BlockGroup { Zh = "常见岩层", En = "Rock", Ids = new[] { 1, 2, 13, 17, 18, 19 } },
-            new BlockGroup { Zh = "深层岩层", En = "Deep rock", Ids = new[] { 14, 30, 37, 38, 39 } },
-            new BlockGroup { Zh = "危险方块", En = "Hazard", Ids = new[] { 22, 36, 42 } },
-            new BlockGroup { Zh = "沙土", En = "Soil", Ids = new[] { 12, 15, 16 } },
-            new BlockGroup { Zh = "冰雪", En = "Ice", Ids = new[] { 26, 27, 28, 29 } },
-            new BlockGroup { Zh = "植物", En = "Plant", Ids = new[] { 23, 24, 25, 40 } },
-            new BlockGroup { Zh = "菌类", En = "Fungus", Ids = new[] { 31, 32, 33, 41 } },
-            new BlockGroup { Zh = "建材", En = "Building", Ids = new[] { 5, 6, 11, 20, 21 } },
-            new BlockGroup { Zh = "材质", En = "Material", Ids = new[] { 7, 8, 9, 10 } },
-            new BlockGroup { Zh = "杂物", En = "Debris", Ids = new[] { 3, 4 } }
-        };
-
-        // id → 本地化名（索引 = 方块 id，null = 无效 id）。跟着世界实例和游戏语言一起失效。
-        private static string[] _names;
-        private static int _nameCount;
-        private static int _nameVersion;
-        private static WorldGeneration _nameWorld;
-        private static string _nameLang;
 
         private struct Hit
         {
@@ -86,8 +54,7 @@ namespace Live.Modules.Misc
 
         private static readonly Comparison<Hit> ByNear = (a, b) => a.SqrDist.CompareTo(b.SqrDist);
 
-        private readonly EnumSetting _pickCategory;
-        private readonly EnumSetting _pickBlock;
+        private readonly CategoryPicker _picker;
         private readonly ActionSetting _toggle;
         private readonly ActionSetting _clear;
         private readonly TextSetting _targets;
@@ -103,8 +70,6 @@ namespace Live.Modules.Misc
         private string _builtTargets;
         private float _builtRadius = float.NaN;
         private float _nextRebuild = float.NegativeInfinity;
-        private int _pickerVersion = -1;
-        private int _pickerLang = -1;
 
         private GUIStyle _labelStyle;
         private float _lineWidth;
@@ -113,8 +78,9 @@ namespace Live.Modules.Misc
 
         public Xray()
         {
-            _pickCategory = Add(new EnumSetting("pickCategory", L.T("方块分类", "Block category"), new[] { Placeholder }));
-            _pickBlock = Add(new EnumSetting("pickBlock", L.T("方块", "Block"), new[] { Placeholder }));
+            // 键名与显示名不变：pickCategory / pickBlock（分类 → 方块），数据源是 BlockTable 的 11 组。
+            _picker = new CategoryPicker("Xray", "pickCategory", L.T("方块分类", "Block category"),
+                "pickBlock", L.T("方块", "Block"), s => Add(s), PickerSignature, BuildBlockGroups);
             _toggle = Add(new ActionSetting("toggle", ToggleText, ToggleSelected));
             _clear = Add(new ActionSetting("clear", ClearText, ClearTargets));
             _targets = Add(new TextSetting("targets", L.T("已选方块 id", "Target block ids"), "34,35"));
@@ -123,8 +89,6 @@ namespace Live.Modules.Misc
             _color = Add(new ColorSetting("color", L.T("轮廓颜色", "Outline color"), Theme.Hex("#FF6BD6")));
             _arrowLimit = Add(new SliderSetting("arrowLimit", L.T("屏幕外箭头上限", "Offscreen arrows"), 8.0, 1.0, 32.0, 0));
             _showNames = Add(new BoolSetting("showNames", L.T("显示方块名", "Show block names"), true));
-
-            _pickCategory.Changed += SyncBlockOptions;
         }
 
         public override string Name => "Xray";
@@ -161,7 +125,7 @@ namespace Live.Modules.Misc
             if (!Active) return;
             try
             {
-                SyncPicker();
+                _picker.Sync();
                 Rebuild();
             }
             catch (Exception e) { MiscLog.Once("Xray.OnUpdate", e); }
@@ -171,96 +135,39 @@ namespace Live.Modules.Misc
 
         internal static void Invalidate() => _dirty = true;
 
-        // ───────────────────────── 方块名表（BlockInfo.name，游戏本地化）─────────────────────────
+        // ───────────────────────── 分类下拉框（分类 → 方块，数据源 = BlockTable）─────────────────────────
 
-        /// <summary>返回 false 表示世界还没就绪；名字随世界实例 / 游戏语言失效重建。</summary>
-        private static bool EnsureNames()
+        /// <summary>数据源签名：方块名表版本（世界/语言/自检结果变化时 +1）与界面语言。</summary>
+        private static int PickerSignature()
         {
-            WorldGeneration world = WorldGeneration.world;
-            string lang = Locale.currentLangName;
+            BlockTable.Refresh();
+            return (BlockTable.Version * 397) ^ (int)L.Language;
+        }
 
-            if (world == null)
+        private static void BuildBlockGroups(CategoryPicker picker)
+        {
+            for (int group = 0; group < BlockTable.GroupCount; group++)
             {
-                if (_names != null)
+                int[] ids = BlockTable.IdsOfGroup(group);
+                if (ids == null || ids.Length == 0) continue;
+
+                List<CategoryPicker.Entry> entries = new List<CategoryPicker.Entry>(ids.Length);
+                for (int i = 0; i < ids.Length; i++)
                 {
-                    _names = null;
-                    _nameCount = 0;
-                    _nameWorld = null;
-                    _nameVersion++;
+                    entries.Add(new CategoryPicker.Entry
+                    {
+                        Id = ids[i].ToString(CultureInfo.InvariantCulture),
+                        Display = BlockTable.Label(ids[i])
+                    });
                 }
-                return false;
+                picker.Group(BlockTable.GroupLabel(group), entries);
             }
-
-            if (_names != null && _nameWorld == world && string.Equals(_nameLang, lang, StringComparison.Ordinal))
-                return _nameCount > 0;
-
-            string[] names = new string[ScanIdLimit];
-            int count = 0;
-            for (int id = 1; id < ScanIdLimit; id++)
-            {
-                BlockInfo info;
-                try { info = world.GetBlockInfo((ushort)id); }
-                catch (Exception e) { MiscLog.Once("Xray.GetBlockInfo", e); break; }
-                if (info == null) break;
-                names[id] = string.IsNullOrEmpty(info.name) ? "#" + id : info.name;
-                count = id;
-            }
-
-            _names = names;
-            _nameCount = count;
-            _nameWorld = world;
-            _nameLang = lang;
-            _nameVersion++;
-            if (count > 0)
-                MiscLog.Info("矿透方块表已建立：" + count + " 种方块 (xray block table: " + count + " block types)");
-            return count > 0;
-        }
-
-        private static string NameOf(int id)
-            => _names != null && id > 0 && id < _names.Length && _names[id] != null ? _names[id] : "#" + id;
-
-        // ───────────────────────── 分类下拉框 ─────────────────────────
-
-        private void SyncPicker()
-        {
-            bool ready = EnsureNames();
-            int version = ready ? _nameVersion : -1;
-            int lang = (int)L.Language;
-            if (version == _pickerVersion && lang == _pickerLang) return;
-            _pickerVersion = version;
-            _pickerLang = lang;
-
-            string[] labels = new string[Groups.Length];
-            for (int i = 0; i < Groups.Length; i++)
-                labels[i] = ready ? L.T(Groups[i].Zh, Groups[i].En) : Placeholder;
-            _pickCategory.SetOptions(labels, _pickCategory.Index);
-            SyncBlockOptions();
-        }
-
-        private void SyncBlockOptions()
-        {
-            int[] ids = SelectedIds();
-            string[] labels;
-            if (ids == null || ids.Length == 0) labels = new[] { Placeholder };
-            else
-            {
-                labels = new string[ids.Length];
-                for (int i = 0; i < ids.Length; i++) labels[i] = NameOf(ids[i]);
-            }
-            _pickBlock.SetOptions(labels, 0);
-        }
-
-        private int[] SelectedIds()
-        {
-            int index = _pickCategory.Index;
-            return index >= 0 && index < Groups.Length ? Groups[index].Ids : null;
         }
 
         private int SelectedBlockId()
         {
-            int[] ids = SelectedIds();
-            int index = _pickBlock.Index;
-            return ids != null && index >= 0 && index < ids.Length ? ids[index] : 0;
+            CategoryPicker.Entry entry = _picker.Current;
+            return int.TryParse(entry.Id, NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) ? id : 0;
         }
 
         // ───────────────────────── 目标集合（id 逗号分隔，落盘在隐藏的 TextSetting）─────────────────────────
@@ -269,7 +176,7 @@ namespace Live.Modules.Misc
         {
             int id = SelectedBlockId();
             if (id <= 0) return L.T("（没有可用方块）", "(no block)");
-            string name = NameOf(id);
+            string name = BlockTable.Label(id);
             return _targetSet.Contains(id)
                 ? L.T("移出透视：", "Remove: ") + name
                 : L.T("加入透视：", "Add: ") + name;
@@ -300,7 +207,7 @@ namespace Live.Modules.Misc
             for (int i = 0; i < ids.Count; i++)
             {
                 if (i > 0) sb.Append(',');
-                sb.Append(ids[i].ToString(System.Globalization.CultureInfo.InvariantCulture));
+                sb.Append(ids[i].ToString(CultureInfo.InvariantCulture));
             }
             _targets.Value = sb.ToString(); // Changed → 自动落盘；下一拍 Rebuild 按字符串比对重新解析
             _dirty = true;
@@ -348,7 +255,6 @@ namespace Live.Modules.Misc
 
             WorldGeneration world = WorldGeneration.world;
             if (world == null || !world.worldExists || world.generatingWorld) return;
-            if (!EnsureNames()) return;
 
             Body player = EntityCache.PlayerBody;
             if (player == null) return;
@@ -413,21 +319,17 @@ namespace Live.Modules.Misc
             {
                 Hit hit = _hits[i];
                 Vector3 world = hit.World;
-                Vector3 screen = cam.WorldToScreenPoint(world);
-                if (screen.z <= 0f)
+                if (!WorldProject.TryProject(cam, world, out Vector2 screen))
                 {
                     PushArrow(cam, hit, origin);
                     continue;
                 }
 
-                // BlockToWorldPos 给的是方块中心，一格 = 1 世界单位 ⇒ 半格 = 0.5。
-                // 用中心 + (0.5,0) 的投影差量出半格在屏幕上的像素长度（正交相机下两轴同尺度，且与相机旋转无关）。
-                Vector3 edge = cam.WorldToScreenPoint(new Vector3(hit.World.x + 0.5f, hit.World.y, 0f));
-                float half = Mathf.Max(0.5f, new Vector2(edge.x - screen.x, edge.y - screen.y).magnitude);
+                // BlockToWorldPos 给的是方块中心，一格 = 1 世界单位 ⇒ 半格 = 0.5；中心 + (0.5,0) 的投影差量
+                // （像素长度，正交相机下两轴同尺度且与相机旋转无关）现在在 WorldProject.HalfCellPixels。
+                float half = WorldProject.HalfCellPixels(cam, world);
 
-                float sx = screen.x;
-                float sy = screenHeight - screen.y;
-                Rect rect = new Rect(sx - half, sy - half, half * 2f, half * 2f);
+                Rect rect = new Rect(screen.x - half, screen.y - half, half * 2f, half * 2f);
                 if (rect.xMax < 0f || rect.xMin > screenWidth || rect.yMax < 0f || rect.yMin > screenHeight)
                 {
                     PushArrow(cam, hit, origin);
@@ -439,7 +341,7 @@ namespace Live.Modules.Misc
                 {
                     global::Live.GUI.Draw.Text(
                         new Rect(rect.center.x - _labelWidth * 0.5f, rect.yMax + 1f, _labelWidth, _labelHeight),
-                        NameOf(hit.Id),
+                        BlockTable.Name(hit.Id),
                         _labelStyle,
                         color);
                 }
@@ -452,7 +354,7 @@ namespace Live.Modules.Misc
             }
 
             for (int i = 0; i < _arrows.Count; i++)
-                HudArrow.Draw(_arrows[i], screenCenter, color, screenWidth, screenHeight, _labelStyle, _labelWidth, _labelHeight);
+                HudArrow.Draw(_arrows[i], screenCenter, color, _labelStyle, _labelWidth, _labelHeight);
         }
 
         private void PushArrow(Camera cam, Hit hit, Vector3 origin)
@@ -460,9 +362,9 @@ namespace Live.Modules.Misc
             Vector3 world = hit.World;
             _arrows.Add(new HudArrow.Hit
             {
-                Dir = HudArrow.Direction(cam, world),
+                Dir = WorldProject.ArrowDirection(cam, world),
                 Distance = Vector3.Distance(origin, world),
-                Label = NameOf(hit.Id)
+                Label = BlockTable.Name(hit.Id)
             });
         }
 

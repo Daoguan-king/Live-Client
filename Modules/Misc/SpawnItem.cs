@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using Live.Core;
 using UnityEngine;
 using GameUtils = global::Utils;
@@ -25,21 +24,16 @@ namespace Live.Modules.Misc
         /// <summary>一次生成多个时的环形散开半径，避免 N 个物品叠在同一格。</summary>
         private const float SpreadRadius = 0.35f;
 
-        private readonly EnumSetting _category;
-        private readonly EnumSetting _item;
+        private readonly CategoryPicker _picker;
         private readonly SliderSetting _count;
 
-        private static string Placeholder => L.T("（未加载）", "(not loaded)");
-
         private bool _failed;
-        private bool _rebuilding;
-        private int _syncedVersion = -1;
 
         public SpawnItem()
         {
-            _category = Add(new EnumSetting("category", L.T("分类", "Category"), new[] { Placeholder }, 0));
-            _category.Changed += OnCategoryChanged;
-            _item = Add(new EnumSetting("item", L.T("物品", "Item"), new[] { Placeholder }, 0));
+            // 键名 / 显示名不变：category / item；两级下拉走 CategoryPicker（与 Search/Xray/IdPicker 同一份）。
+            _picker = new CategoryPicker("SpawnItem", "category", L.T("分类", "Category"),
+                "item", L.T("物品", "Item"), s => Add(s), PickerSignature, BuildItemGroups);
             _count = Add(new SliderSetting("count", L.T("数量", "Amount"), 1, 1, 10, 0));
             Add(new ActionSetting("spawn", SpawnText, Generate));
             SyncDatabase();
@@ -65,62 +59,21 @@ namespace Live.Modules.Misc
 
         /// <summary>
         /// 建库是世界生成之后才可能的，这里做成版本号同步：数据库没变化时只有一次整数比较，
-        /// 变化时重建分类 / 物品下拉（包括菜单里刚生成世界的那一帧）。
+        /// 变化时重建分类 / 物品下拉（包括菜单里刚生成世界的那一帧）。分类序号保留（旧实现强制回 0，
+        /// 是复制时的漂移：语言切换会把玩家选的分类重置），条目序号回 0（组变了，旧序号没有意义）。
         /// </summary>
-        private void SyncDatabase()
+        private void SyncDatabase() => _picker.Sync();
+
+        private static int PickerSignature()
         {
             ItemDatabase.Ensure();
-            int version = ItemDatabase.Version;
-            if (version == _syncedVersion) return;
-            _syncedVersion = version;
-            RebuildCategoryOptions();
+            return (ItemDatabase.Version * 397) ^ (int)L.Language;
         }
 
-        private void RebuildCategoryOptions()
+        private static void BuildItemGroups(CategoryPicker picker)
         {
             int count = ItemDatabase.CategoryCount;
-            string[] labels;
-            if (count == 0)
-            {
-                labels = new[] { Placeholder };
-            }
-            else
-            {
-                labels = new string[count];
-                for (int i = 0; i < count; i++) labels[i] = ItemDatabase.CategoryLabel(ItemDatabase.CategoryAt(i));
-            }
-
-            _rebuilding = true;
-            _category.SetOptions(labels, 0);
-            _rebuilding = false;
-            RebuildItemOptions();
-        }
-
-        private void RebuildItemOptions()
-        {
-            if (_item == null) return;
-
-            List<ItemDatabase.Entry> items = ItemDatabase.Items(ItemDatabase.CategoryAt(_category.Index));
-            string[] labels;
-            if (items == null || items.Count == 0)
-            {
-                labels = new[] { Placeholder };
-            }
-            else
-            {
-                labels = new string[items.Count];
-                for (int i = 0; i < items.Count; i++) labels[i] = items[i].Display;
-            }
-
-            // 序号回到第一项：选项数量必须与分类一致，旧序号在新列表里没有意义。
-            _item.SetOptions(labels, 0);
-        }
-
-        private void OnCategoryChanged()
-        {
-            if (_rebuilding) return;
-            _failed = false;
-            RebuildItemOptions();
+            for (int i = 0; i < count; i++) picker.AddItemCategory(ItemDatabase.CategoryAt(i));
         }
 
         private string SpawnText()
@@ -137,20 +90,18 @@ namespace Live.Modules.Misc
         {
             if (!Enabled) return;
 
+            _failed = false;   // 再点一次就重试：旧失败标记先清掉（旧实现是分类变更时清）
             SyncDatabase();
             Body body = PlayerBody();
             // 未进入游戏时按钮文字已经是「未进入游戏」，按需求点击不做事（也不写日志）。
             if (body == null) return;
 
-            string category = ItemDatabase.CategoryAt(_category.Index);
-            List<ItemDatabase.Entry> items = ItemDatabase.Items(category);
-            int index = _item.Index;
-            string id = items != null && index >= 0 && index < items.Count ? items[index].Id : null;
+            string id = _picker.Current.Id;
             if (string.IsNullOrEmpty(id))
             {
                 _failed = true;
                 MiscLog.Once("SpawnItem.NoItem", new InvalidOperationException(
-                    "no item selected (category=" + category + ", index=" + index + ")"));
+                    "no item selected (category=" + _picker.CategoryIndex + ", item=" + _picker.ItemIndex + ")"));
                 return;
             }
 

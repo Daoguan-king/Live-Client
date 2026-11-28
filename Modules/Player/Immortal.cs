@@ -5,82 +5,28 @@ namespace Live.Modules.Player
 {
     /// <summary>
     /// 万灵药（一次性）。名字沿用内部标识 "Immortal"（ConfigStore 的段名是 "Module." + Name，
-    /// 见 Live/Core/ConfigStore.cs:183，改名会丢旧配置里的开关状态与快捷键），只有显示名/描述改成「万灵药」。
+    /// 见 Live/Core/ConfigStore.cs:183，改名会丢旧配置里的开关状态与快捷键），只有显示名/描述叫「万灵药」。
     ///
-    /// 背景：旧版直接调 Body::Heal(false)，把体重/饱食度/口渴一起重置。现在分两条路径。
+    /// 躯干字段不再硬写在方法体里：21 个字段集中在 Live/Modules/Player/BodyFields.cs 的一张表
+    /// （名字 / 类型 / 期望值 / 是否只在存活时写）。字段名只在那张表出现一次，写入器按名字反射并逐行对账类型；
+    /// 表里名字或类型对不上只跳过那一个字段并记一条警告——不会再静默写出一份「活着但数值荒谬」的存档。
     ///
-    /// ── 路径 A（默认）：只治伤 ──
-    /// 单肢复用游戏自己的 Limb::Heal()（public，IL 全量）：
-    ///   Limb::muscleHealth = 100、Limb::skinHealth = 100、Limb::boneHealTimer = 0、
-    ///   Limb::dislocationTimer = 0、Limb::infectionAmount = 0、Limb::bleedAmount = 0、
-    ///   Limb::pain = 0、Limb::shrapnel = 0、Limb::infected = false（IL_0000-005b）。
-    ///   计时器归零后由 Limb::Update 自行收尾：IL_033d/0342 判 dislocationTimer &lt;= 0 → Limb::UnDislocate()，
-    ///   IL_0358/035d 判 boneHealTimer &lt;= 0 → Limb::MendBone()（MendBone IL_0027-0039 会 broken = false 并
-    ///   Body::happiness += 5，IL_003e-0044 还会解锁 Steam 成就 "GOODASNEW"）——这是游戏自己的接骨收尾，
-    ///   默认路径唯一的「非伤势字段」副作用就是这 +5 心情（骨折时）。
-    /// 本模块在其上补一个字段：Limb::bandageSlowAmount = 0（Single，Limb::Heal 不写它，它是包扎减速残留）。
-    /// 断肢沿用 Body::Heal 的做法：Limb::dismembered 为真时调 Limb::Reattach()（Body::Heal IL_0027）。
-    /// 躯干只写「伤势/生命体征」字段（全部 public Single/Boolean，取自 Body::Heal 的 stfld 清单）：
-    ///   Body::brainHealth = 100、bloodVolume = 100、bloodOxygen = 100、bloodPressure = 120、heartRate = 70、
-    ///   bloodVesselSize = 1、bloodViscosity = 0、respiratoryRate = 100、strokeAmount = 0、
-    ///   fibrillationProgress = 0、septicShock = 0、sicknessAmount = 0、radiationSickness = 0、
-    ///   internalBleeding = 0、hemothorax = 0、traumaAmount = 0、hearingLoss = 0、clawHealth = 100；
-    ///   Body::hasPulmonaryEmbolism = false、disfigured = false、eyeGone = false。
+    /// 路径 A（默认）：只治伤。
+    ///   四肢：游戏自己的 Limb::Heal()（肌/皮=100，骨折/脱臼/感染/出血/疼痛/弹片清零，四个计时器归零后由
+    ///     Limb::Update 调 Limb::UnDislocate / Limb::MendBone 收尾；MendBone 会 broken=false、happiness += 5，
+    ///     骨折时还解锁成就 "GOODASNEW"），本模块另补 Limb::Heal 不写的 Limb::bandageSlowAmount = 0，
+    ///     断肢照 Body::Heal 的做法调 Limb::Reattach()。
+    ///   躯干：BodyFields 表里 21 个伤/生命体征字段（含辐射病 —— 它持续扣脑/血/皮肤，
+    ///     自愈仅 0.033/s（100 点约 50 分钟），按「伤」而不是「状态」处理）。
+    ///   常规数值与身体状态（饥饿/口渴/体温/体重/精力/心情/体力/意识/脏污/毒素/休克/气压伤/药物计时器…）
+    ///   不在表里，即一律不写；也不 Destroy 身上的止痛药/安眠药/抗抑郁药，不打断正在生效的持续效果。
     ///
-    /// 【radiationSickness 为什么算「伤」、进默认清单】上一轮把它当「身体状态」排除，本批按用户裁决纠正。
-    ///   证据（Body::HandleRadiationSickness）：
-    ///     · 自己在持续扣血：brainHealth -= dt*radiationSickness*0.0003（IL_0071-008b）；
-    ///       > 10 时 bloodVolume -= dt*radiationSickness*0.00025（IL_0102-0122）；
-    ///       > 30 时逐肢 skinHealth -= dt*0.2（IL_0090-00f8）。
-    ///     · 四级 moodle（MoodleManager::AddAllMoodles 阈值 0/30/50/80，Lang zh-CN irradiated1-4：
-    ///       不适 / 辐射病 / 重度辐射病 / 切尔诺贝利模仿者），是界面上的病程而不是 buff。
-    ///     · 自愈只有 0.033/s（IL_01e4-0206，100 点要 ~50 分钟），实战等同不可逆；唯一解药是抗辐射药（antirad）。
-    ///   ⇒ 会留下组织损伤且不会自行消退，属「伤」。Body::Heal 也清它（见下路径 B 的 IL 清单）。
+    /// 路径 B（勾选「包括体重、饱食度等」）：直接 body.Heal(false)，与旧版逐字段等价（连常规数值一并重置，
+    ///   并移除上述药物组件、调 CoUtils::CancelAll()）。
     ///
-    /// 【不写】常规数值与身体状态：Body::hunger / thirst / temperature / weightOffset / energy / happiness /
-    ///   stamina / consciousness / dirtyness / wetness / badSleepAmount / caffeinated /
-    ///   adrenaline / curAdrenaline / venomCurrent / venomTotal / venomFake / shock / barotrauma /
-    ///   antidepressantHappiness / opiateHappiness / antibioticImmunityTime / brainGrowSickness /
-    ///   lastStandTime / triedRollingLastStand / succesfullyRolledLastStand / bloodPressureChangeFromMedicine /
-    ///   clawRegrowTime。逐条判「状态」而非「伤」的依据（全部 AsmScan 取证）：
-    ///   · venomCurrent/venomTotal/venomFake：血液毒素，Body::HandleBody 里 MoveTowards 归零
-    ///     （venomTotal 10.5s 清完 IL_047d-0497；venomCurrent 跟随 venomTotal IL_049e-04b3；venomFake 0.35/s
-    ///     IL_04b8-04d4），moodle 中毒 1-4 级、解药抗毒血清 —— 会自己代谢掉的瞬时中毒，不是残留损伤。
-    ///   · shock：全身瞬时反应，写它的是 BearTrap/CoilScript/CrystalElectric/Sawblade/TurretScript/爆炸/
-    ///     Ragdoll/Disfigure 等 20+ 处（AsmScan fld 'Body::shock'），FixedUpdate IL_053e 只拿它做 <10 的
-    ///     移动限制，没有「伤」的语义。
-    ///   · barotrauma：深度气压读数，Body::HandlePeriodicChecks 在水下（sleeping 为假）每 tick +0.066
-    ///     （IL_0c2a-0c5a），回到浅层 biomeDepth <= 1 自动归零（IL_0d0a-0d1d）；> 65 才牵连 hearingLoss/pain。
-    ///     成因是环境，清 0 后原地立即回补，属状态而非可治愈的伤。
-    ///   · brainGrowSickness：神经元快速再生症（Lang rnrs/rnrsdsc），Body::HandleBody 每帧 -deltaTime
-    ///     （IL_005c-0073）—— 再生药物的倒计时副作用，自己会消。
-    ///   · clawRegrowTime：角蛋白增强剂「加速再生」倒计时（Lang keratinbooster），Body::HandleVariableUpdates
-    ///     每帧递减（IL_00b7-00ce），Body::get_clawGrowthRate 读它 —— buff 计时器。
-    ///   · caffeinated / adrenaline / curAdrenaline / antibioticImmunityTime / bloodPressureChangeFromMedicine /
-    ///     lastStandTime / triedRollingLastStand / succesfullyRolledLastStand：药物、肾上腺素、复活判定冷却等
-    ///     纯状态量，与「伤」无关。
-    ///
-    /// 【文档一致性】Live/docs/MODULES.md:39 仍写「再写 20 个躯干字段」——docs 属别的批次冻结，本批不改；
-    ///   以本注释为准：现在是 21 个，差异就是新增的 Body::radiationSickness。docs:149 的「默认路径不写
-    ///   饥饿/口渴/体温/体重/精力/心情，也不 Destroy 药物组件」依然成立。
-    /// 【不做】Body::Heal 的两个副作用也不做：不 Destroy 身上的 Painkillers / SleepingPills / Antidepressants
-    ///   （Body::Heal IL_0243-026b），不调 CoUtils::CancelAll()（IL_0270-0275）—— 药效与持续效果保持原样。
-    ///
-    /// ── 路径 B：勾选「包括体重、饱食度等」 ──
-    /// 直接 body.Heal(false)，与改动前的行为逐字段等价。Body::Heal IL（按 stfld 顺序）：
-    ///   foreach limb { Limb::Heal(); if (dismembered &amp;&amp; !ignoreDismembered) Limb::Reattach(); }（IL_0014/0027），
-    ///   brainHealth=100、bloodVolume=100、bloodOxygen=100、bloodPressure=120、heartRate=70、bloodVesselSize=1、
-    ///   bloodViscosity=0、respiratoryRate=100、strokeAmount=0、hasPulmonaryEmbolism=false、fibrillationProgress=0、
-    ///   hunger=100、thirst=100、septicShock=0、temperature=37、sicknessAmount=0、consciousness=100、stamina=100、
-    ///   energy=100、happiness=0、weightOffset=0、radiationSickness=0、disfigured=false、eyeGone=false、
-    ///   internalBleeding=0、hemothorax=0、traumaAmount=0、dirtyness=0、wetness=0、badSleepAmount=0、hearingLoss=0、
-    ///   antidepressantHappiness=0、opiateHappiness=0、antibioticImmunityTime=0、brainGrowSickness=0、
-    ///   triedRollingLastStand=false、succesfullyRolledLastStand=false、lastStandTime=-1000、adrenaline=0、
-    ///   curAdrenaline=0、venomCurrent=0、venomTotal=0、shock=0、clawHealth=100、bloodPressureChangeFromMedicine=0、
-    ///   caffeinated=0、clawRegrowTime=0、venomFake=0、barotrauma=0，随后 Destroy 身上的
-    ///   Painkillers / SleepingPills / Antidepressants（IL_0243-026b）并 CoUtils::CancelAll()（IL_0270-0275）。
-    ///
-    /// 一次性：治愈成功后立刻 SetEnabled(false)（与 Live/Modules/Movement/Blink.cs:43 的自关闭写法一致）。
+    /// 触发条件（唯一的）：OnEnable 置 pending → 之后第一帧拿到「活着的玩家身体」时执行一次 → 立刻 SetEnabled(false)
+    ///   自关；OnUpdate 只在 pending 时动作，没有定时或持续写入。玩家未生成、或玩家已死亡时一个字段都不写，
+    ///   模块保持待命（状态不变、不计数、不自关）。
     /// </summary>
     public sealed class Immortal : ModuleBase
     {
@@ -88,7 +34,6 @@ namespace Live.Modules.Player
 
         private bool _pending;
         private bool _noted;
-        private int _failures;
 
         public Immortal()
         {
@@ -144,81 +89,73 @@ namespace Live.Modules.Player
             if (body == null || !PlayerUtil.IsPlayer(body))
             {
                 // 还没进游戏：保持待命，等玩家身体出现后的第一帧治愈。
-                if (!_noted)
-                {
-                    _noted = true;
-                    PlayerLog.Info("Immortal: 玩家身体尚未出现，进入游戏后立即治愈");
-                }
+                Note("Immortal: 玩家身体尚未出现，进入游戏后立即治愈");
                 return;
             }
 
-            try
+            if (!body.alive)
             {
-                if (_everything.Value)
-                {
-                    body.Heal(false);
-                    PlayerLog.Info("Immortal: Body::Heal(false) 已执行（含体重/饱食度，等价旧版）");
-                }
-                else
-                {
-                    HealInjuries(body);
-                    PlayerLog.Info("Immortal: 仅写入伤势字段（含辐射病）；饥饿/口渴/体温/体重/精力/心情与药物组件未改动");
-                }
-            }
-            catch (Exception e)
-            {
-                PlayerLog.Once("Immortal.Heal", e);
-                // 失败时保留待命，下一帧重试；连续失败 5 次才放弃并自关闭。
-                if (++_failures < 5) return;
+                // 死亡：一个字段都不写——Body::alive 就是「脑健康 > 0」，把脑健康写回 100 会把尸体重判成活的。
+                // 也不累计失败、不自关：模块保持待命，换成活着的玩家身体（新开一局/读档）后的第一帧照常治愈。
+                Note("Immortal: 玩家已死亡，跳过本次治愈");
+                return;
             }
 
-            _failures = 0;
+            if (_everything.Value)
+            {
+                try
+                {
+                    body.Heal(false);
+                }
+                catch (Exception e)
+                {
+                    // 旧版累计失败 5 次就静默自关；现在只记一次、保持待命，下一帧再试，不会永久停用。
+                    PlayerLog.Once("Immortal.Heal", e);
+                    return;
+                }
+
+                PlayerLog.Info("Immortal: Body::Heal(false) 已执行（含体重/饱食度，等价旧版）");
+            }
+            else
+            {
+                HealLimbs(body);
+                BodyFieldReport report = BodyFields.Apply(body);
+                PlayerLog.Info("Immortal: 躯干字段本次实际写入 " + report.Written + " / 声明 " + report.Declared
+                    + (report.Skipped == 0 ? "" : "（跳过 " + report.Skipped + " 个：" + report.SkippedNames + "）")
+                    + "；饥饿/口渴/体温/体重/精力/心情与药物组件未改动");
+            }
+
             _pending = false;
             try { SetEnabled(false); }
             catch (Exception e) { PlayerLog.Once("Immortal.Disable", e); }
         }
 
-        /// <summary>只治伤：单肢走游戏自己的 Limb::Heal，躯干只写伤势/生命体征字段（清单见类注释）。</summary>
-        private static void HealInjuries(Body body)
+        /// <summary>路径 A 的第一段：四肢走游戏自己的 Limb::Heal，再补它不写的字段与断肢再接。</summary>
+        private static void HealLimbs(Body body)
         {
             Limb[] limbs = body.limbs;
-            if (limbs != null)
-            {
-                for (int i = 0; i < limbs.Length; i++)
-                {
-                    Limb limb = limbs[i];
-                    if (limb == null) continue;
-                    try
-                    {
-                        limb.Heal();                 // muscleHealth/skinHealth=100，四个计时器与感染/出血/疼痛/碎片清零
-                        limb.bandageSlowAmount = 0f; // Limb::Heal 不写：包扎造成的减速残留
-                        if (limb.dismembered) limb.Reattach();
-                    }
-                    catch (Exception e) { PlayerLog.Once("Immortal.Limb", e); }
-                }
-            }
+            if (limbs == null) return;
 
-            body.brainHealth = 100f;
-            body.bloodVolume = 100f;
-            body.bloodOxygen = 100f;
-            body.bloodPressure = 120f;
-            body.heartRate = 70f;
-            body.bloodVesselSize = 1f;
-            body.bloodViscosity = 0f;
-            body.respiratoryRate = 100f;
-            body.strokeAmount = 0f;
-            body.hasPulmonaryEmbolism = false;
-            body.fibrillationProgress = 0f;
-            body.septicShock = 0f;
-            body.sicknessAmount = 0f;
-            body.radiationSickness = 0f; // 辐射病：会持续扣脑/血/皮肤，自愈仅 0.033/s（见类注释）
-            body.internalBleeding = 0f;
-            body.hemothorax = 0f;
-            body.traumaAmount = 0f;
-            body.hearingLoss = 0f;
-            body.clawHealth = 100f;
-            body.disfigured = false;
-            body.eyeGone = false;
+            for (int i = 0; i < limbs.Length; i++)
+            {
+                Limb limb = limbs[i];
+                if (limb == null) continue;
+                try
+                {
+                    limb.Heal();                 // muscleHealth/skinHealth=100，四个计时器与感染/出血/疼痛/碎片清零
+                    limb.bandageSlowAmount = 0f; // Limb::Heal 不写：包扎造成的减速残留
+                    if (limb.dismembered) limb.Reattach();
+                }
+                catch (Exception e) { PlayerLog.Once("Immortal.Limb", e); }
+            }
+        }
+
+        /// <summary>待命原因只记一次（OnUpdate 每帧都会走到这里）。</summary>
+        private void Note(string message)
+        {
+            if (_noted) return;
+            _noted = true;
+            PlayerLog.Info(message);
         }
     }
 }

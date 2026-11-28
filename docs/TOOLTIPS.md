@@ -3,7 +3,7 @@
 共 **66** 条，与 `Live/Modules/**/*.cs` 的 `public override string Name =>` 值一一对应（键 = 内部 Name，**不是**显示名：`Immortal` 显示为「万灵药」，键仍是 `Immortal`）。
 运行时代码：`Live/GUI/ModuleTooltipText.cs`；气泡绘制：`Live/GUI/ModuleTooltips.cs`。缺条目时回退模块自身 `Description`。
 
-文案源：`功能详细信息.md`（玩家原文的梗）。中文保留梗并补一句功能说明；英文按 Mod Menu / Trainer 圈子口吻重写，不作直译。
+文案源：`Live/GUI/ModuleTooltipText.cs`（运行时唯一权威表，键 = 模块内部 Name，中/英各一条）；**本文件只是它的可读副本**，改文案要改代码侧那张表。玩家原文所在的 `功能详细信息.md` 在仓库里不存在（0 命中），其梗已逐条并入本表。中文保留梗并补一句功能说明；英文按 Mod Menu / Trainer 圈子口吻重写，不作直译。
 长度预算：中文 ≤ 40 字、英文 ≤ 110 字符——气泡约两行，再长会被断行或截断。
 
 ## 与文案源的差异（维护须知）

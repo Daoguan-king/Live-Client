@@ -42,15 +42,12 @@ namespace Live.Modules.Misc
 
         internal static bool Active;
 
-        private static string Placeholder => L.T("（未加载）", "(not loaded)");
-
         private readonly TextSetting _query;
         private readonly BoolSetting _caseSensitive;
         private readonly BoolSetting _itemsOnly;
         private readonly ColorSetting _color;
         private readonly SliderSetting _arrowLimit;
-        private readonly EnumSetting _pickCategory;
-        private readonly EnumSetting _pickItem;
+        private readonly CategoryPicker _picker;
         private readonly TextSetting _followRaw;
         private readonly IdPicker _follow;
 
@@ -65,13 +62,10 @@ namespace Live.Modules.Misc
         private string[] _builtFollowTokens = NoIds;
 
         private string _builtQuery = string.Empty;
+        private string _builtFollowRaw = string.Empty;
         private bool _builtCaseSensitive;
         private bool _builtItemsOnly;
         private float _nextRebuild = float.NegativeInfinity;
-
-        private int _pickerVersion = -1;
-        private int _pickerLang = -1;
-        private bool _syncingPicker;
 
         private GUIStyle _labelStyle;
         private float _boxSize;
@@ -87,9 +81,10 @@ namespace Live.Modules.Misc
             _itemsOnly = Add(new BoolSetting("itemsOnly", L.T("只显示物品", "Items only"), false));
             _color = Add(new ColorSetting("color", L.T("高亮颜色", "Highlight color"), Theme.Hex("#FFE45C")));
             _arrowLimit = Add(new SliderSetting("arrowLimit", L.T("屏幕外箭头上限", "Offscreen arrows"), 8.0, 1.0, 32.0, 0));
-            _pickCategory = Add(new EnumSetting("pickCategory", L.T("物品分类（选完回填关键词）", "Item category (fills keyword)"),
-                new[] { Placeholder }));
-            _pickItem = Add(new EnumSetting("pickItem", L.T("物品", "Item"), new[] { Placeholder }));
+            // 键名 / 显示名不变：pickCategory / pickItem；两级下拉走 CategoryPicker（与 Xray/SpawnItem/IdPicker 同一份）。
+            _picker = new CategoryPicker("Search.Pick", "pickCategory",
+                L.T("物品分类（选完回填关键词）", "Item category (fills keyword)"),
+                "pickItem", L.T("物品", "Item"), s => Add(s), PickerSignature, BuildItemGroups);
 
             // 关注列表：隐藏 TextSetting 做持久化（逗号串，向后兼容），界面由 IdPicker 维护。
             _followRaw = Add(new TextSetting("followIds", L.T("关注列表 id", "Watch list ids"), ""));
@@ -104,8 +99,7 @@ namespace Live.Modules.Misc
                     Clear = L.T("清空关注", "Clear watch list")
                 });
 
-            _pickCategory.Changed += SyncItemOptions;
-            _pickItem.Changed += OnPickItem;
+            _picker.Picked += OnPickItem;
         }
 
         public override string Name => "Search";
@@ -152,84 +146,84 @@ namespace Live.Modules.Misc
             try
             {
                 EntityCache.Ensure();
-                SyncPicker();
-                Rebuild();
+                _picker.Sync();
+
+                // 节流判定必须在最前面。SyncFollow → IdPicker.Sync → FollowSignature 会遍历
+                // EntityCache 的全部实体、对每个 prefab 名取 GetHashCode 算「场景签名」，那是每帧
+                // 一次全场景遍历，与类注释「绝不每帧扫场景」直接冲突（改前它在下面 Rebuild 里的
+                // 节流之前就跑完了，节流等于没节流）。现在输入没变且时间没到就直接返回。
+                string query = TrimmedQuery();
+                if (!InputChanged(query) && Time.unscaledTime < _nextRebuild) return;
+
+                SyncFollow();
+                Rebuild(query);
             }
             catch (Exception e) { MiscLog.Once("Search.OnUpdate", e); }
+        }
+
+        private string TrimmedQuery()
+        {
+            string query = _query.Value;
+            return query == null ? string.Empty : query.Trim();
+        }
+
+        /// <summary>
+        /// 输入侧是否变了：只比较设置值（关键词/两个选项/关注名单原文），都是常量开销，
+        /// 不碰 EntityCache，也不做任何场景遍历。变了就立刻重建，所以节流不会拖慢输入反馈。
+        /// </summary>
+        private bool InputChanged(string query)
+        {
+            return query != _builtQuery
+                   || _caseSensitive.Value != _builtCaseSensitive
+                   || _itemsOnly.Value != _builtItemsOnly
+                   || !string.Equals(_followRaw.Value ?? string.Empty, _builtFollowRaw, StringComparison.Ordinal);
         }
 
         public bool Visible => Active && _matches.Count > 0;
 
         // ───────────────────────── 下拉框：分类 → 物品（回填关键词）─────────────────────────
 
-        /// <summary>物品库由 Item::SetupItems 在生成世界时重建，建好后 Version 才非 0；语言切换也要重建显示名。</summary>
-        private void SyncPicker()
+        /// <summary>物品库由 Item::SetupItems 在生成世界时重建，建好后 Version 才非 0；语言切换也要重建分类名。</summary>
+        private static int PickerSignature()
         {
             ItemDatabase.Ensure();
+            return (ItemDatabase.Version * 397) ^ (int)L.Language;
+        }
 
-            int version = ItemDatabase.Version;
-            int lang = (int)L.Language;
-            if (version == _pickerVersion && lang == _pickerLang) return;
-            _pickerVersion = version;
-            _pickerLang = lang;
-
+        private static void BuildItemGroups(CategoryPicker picker)
+        {
             int count = ItemDatabase.CategoryCount;
-            string[] labels = new string[Math.Max(1, count)];
-            for (int i = 0; i < count; i++) labels[i] = ItemDatabase.CategoryLabel(ItemDatabase.CategoryAt(i));
-            if (count == 0) labels[0] = Placeholder;
-
-            // SetOptions 会触发 Changed，这里统一在 _syncingPicker 里跑，避免把第一个物品写进关键词。
-            _syncingPicker = true;
-            try { _pickCategory.SetOptions(labels, count == 0 ? 0 : _pickCategory.Index); }
-            finally { _syncingPicker = false; }
-            SyncItemOptions();
+            for (int i = 0; i < count; i++) picker.AddItemCategory(ItemDatabase.CategoryAt(i));
         }
 
-        private void SyncItemOptions()
+        /// <summary>
+        /// 选中物品即回填关键词；重名物品的 " (id)" 后缀只用于区分下拉项，回填时剥掉。
+        /// 重建下拉（建库完成 / 换语言）时 CategoryPicker 屏蔽 Picked，所以刷新不会把名字写进关键词
+        /// （旧实现用 _syncingPicker 手写这件事，现在在 picker 里统一做）。
+        /// </summary>
+        private void OnPickItem(CategoryPicker picker)
         {
-            List<ItemDatabase.Entry> list = ItemDatabase.Items(ItemDatabase.CategoryAt(_pickCategory.Index));
-            string[] labels;
-            if (list == null || list.Count == 0) labels = new[] { Placeholder };
-            else
-            {
-                labels = new string[list.Count];
-                for (int i = 0; i < list.Count; i++) labels[i] = list[i].Display;
-            }
-
-            _syncingPicker = true;
-            try { _pickItem.SetOptions(labels, 0); }
-            finally { _syncingPicker = false; }
-        }
-
-        /// <summary>选中物品即回填关键词；重名物品的 " (id)" 后缀只用于区分下拉项，回填时剥掉。</summary>
-        private void OnPickItem()
-        {
-            if (_syncingPicker) return;
-            List<ItemDatabase.Entry> list = ItemDatabase.Items(ItemDatabase.CategoryAt(_pickCategory.Index));
-            if (list == null || list.Count == 0) return;
-            int index = _pickItem.Index;
-            if (index < 0 || index >= list.Count) return;
-
-            ItemDatabase.Entry entry = list[index];
+            CategoryPicker.Entry entry = picker.Current;
+            if (string.IsNullOrEmpty(entry.Id)) return;
             string display = entry.Display ?? string.Empty;
             string suffix = " (" + entry.Id + ")";
-            if (entry.Id != null && display.EndsWith(suffix, StringComparison.Ordinal))
+            if (display.EndsWith(suffix, StringComparison.Ordinal))
                 display = display.Substring(0, display.Length - suffix.Length);
             if (display.Length > 0) _query.Value = display;
         }
 
         // ───────────────────────── 匹配 ─────────────────────────
 
-        private void Rebuild()
+        /// <summary>重建过滤结果。query 由调用方给（节流判定已经算过一遍，避免每帧重复 Trim）。</summary>
+        private void Rebuild(string query)
         {
-            string query = _query.Value;
-            query = query == null ? string.Empty : query.Trim();
             bool caseSensitive = _caseSensitive.Value;
             bool itemsOnly = _itemsOnly.Value;
 
-            SyncFollow();
             ItemNames.RefreshCarried();
 
+            // 走到这里时 OnUpdate 已经放行（输入变化或时间到），这里的判定只作为内部不变式保留，
+            // 真正的每帧成本已经被上面那道门挡在 SyncFollow 之前。
             bool changed = query != _builtQuery || caseSensitive != _builtCaseSensitive || itemsOnly != _builtItemsOnly
                            || !ReferenceEquals(_followTokens, _builtFollowTokens);
             float now = Time.unscaledTime;
@@ -237,6 +231,7 @@ namespace Live.Modules.Misc
 
             _nextRebuild = now + EntityCache.RefreshInterval;
             _builtQuery = query;
+            _builtFollowRaw = _followRaw.Value ?? string.Empty;
             _builtCaseSensitive = caseSensitive;
             _builtItemsOnly = itemsOnly;
             _builtFollowTokens = _followTokens;
@@ -499,18 +494,14 @@ namespace Live.Modules.Misc
                 if (t == null) continue;
 
                 Vector3 world = t.position;
-                Vector3 screen = cam.WorldToScreenPoint(world);
-                bool behind = screen.z <= 0f;
 
-                float sx = screen.x;
-                float sy = screenHeight - screen.y;
-
-                if (!behind && sx >= 0f && sx <= screenWidth && sy >= 0f && sy <= screenHeight)
+                // 改前：WorldToScreenPoint → z<=0 判定 → y 翻转 → 四个越界比较，四步现在都在 WorldProject 里。
+                if (WorldProject.TryProject(cam, world, out Vector2 screen) && WorldProject.IsOnScreen(screen))
                 {
-                    Rect box = new Rect(sx - _boxHalf, sy - _boxHalf, _boxSize, _boxSize);
+                    Rect box = new Rect(screen.x - _boxHalf, screen.y - _boxHalf, _boxSize, _boxSize);
                     global::Live.GUI.Draw.Border(box, color, _lineWidth);
                     global::Live.GUI.Draw.Text(
-                        new Rect(sx - _labelWidth * 0.5f, box.yMax + 1f, _labelWidth, _labelHeight),
+                        new Rect(screen.x - _labelWidth * 0.5f, box.yMax + 1f, _labelWidth, _labelHeight),
                         ItemNames.OneLine(e.Label),
                         _labelStyle,
                         color);
@@ -520,7 +511,7 @@ namespace Live.Modules.Misc
                 if (_carriedIds.Contains(t.gameObject.GetInstanceID())) continue;
                 _arrows.Add(new HudArrow.Hit
                 {
-                    Dir = HudArrow.Direction(cam, world),
+                    Dir = WorldProject.ArrowDirection(cam, world),
                     Distance = Vector3.Distance(origin, world),
                     Label = ItemNames.OneLine(e.Label)
                 });
@@ -533,109 +524,7 @@ namespace Live.Modules.Misc
             }
 
             for (int i = 0; i < _arrows.Count; i++)
-                HudArrow.Draw(_arrows[i], center, color, screenWidth, screenHeight, _labelStyle, _labelWidth, _labelHeight);
-        }
-    }
-
-    /// <summary>
-    /// 屏幕边缘方向箭头 + 距离文字的唯一实现（查找 / 矿透共用，禁止复制第二份）。
-    /// 渲染约定：Dir 是「要往哪边转」的屏幕方向（y 已翻转到 GUI 坐标），箭头沿 Dir 贴到屏幕边缘，
-    /// 文字沿 Dir 反向挪进屏幕内；所有尺寸由调用方传进来的 Theme 缩放派生值决定。
-    /// </summary>
-    internal static class HudArrow
-    {
-        private const float LengthBase = 14f;
-        private const float WidthBase = 10f;
-        private const float MarginBase = 26f;
-
-        internal struct Hit
-        {
-            public Vector2 Dir;
-            public float Distance;
-            public string Label;
-        }
-
-        internal static readonly Comparison<Hit> ByDistance = (a, b) => a.Distance.CompareTo(b.Distance);
-
-        /// <summary>
-        /// 屏幕方向：摄像机局部空间的 XY（y 轴向上）就是"要往哪边转"的方向，换到 GUI 空间要把 y 取反。
-        /// 目标正后方时 XY 退化到 0，箭头固定指下缘。前提：W&gt;0 时投影方向与局部 XY 同号，W&lt;0 时
-        /// Unity 的投影坐标本身被镜像过，所以这里只用局部 XY，不碰 WorldToScreenPoint 的数值。
-        /// </summary>
-        internal static Vector2 Direction(Camera cam, Vector3 world)
-        {
-            Vector3 local = cam.transform.InverseTransformPoint(world);
-            Vector2 dir = new Vector2(local.x, -local.y);
-            if (dir.sqrMagnitude < 1e-4f) dir = new Vector2(0f, 1f);
-            return dir.normalized;
-        }
-
-        internal static string Text(string name, float distance)
-        {
-            string meters = distance.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "m";
-            return string.IsNullOrEmpty(name) ? meters : name + "  " + meters;
-        }
-
-        /// <summary>箭头贴边 + 距离文字：箭头中心线指向目标，文字往屏幕中心方向挪，超界时夹回屏幕内。</summary>
-        internal static void Draw(Hit hit, Vector2 center, Color color, int screenWidth, int screenHeight,
-            GUIStyle style, float labelWidth, float labelHeight)
-        {
-            float scale = Theme.Scale;
-            Vector2 dir = hit.Dir;
-            float margin = MarginBase * scale;
-            float halfWidth = Mathf.Max(1f, center.x - margin);
-            float halfHeight = Mathf.Max(1f, center.y - margin);
-
-            float kx = Mathf.Abs(dir.x) > 1e-4f ? halfWidth / Mathf.Abs(dir.x) : float.MaxValue;
-            float ky = Mathf.Abs(dir.y) > 1e-4f ? halfHeight / Mathf.Abs(dir.y) : float.MaxValue;
-            Vector2 tip = center + dir * Mathf.Min(kx, ky);
-
-            float length = LengthBase * scale;
-            Triangle(tip, dir, length, WidthBase * scale * 0.5f, color);
-
-            float offset = length + labelHeight + 2f;
-            Rect label = new Rect(
-                tip.x - dir.x * offset - labelWidth * 0.5f,
-                tip.y - dir.y * offset - labelHeight * 0.5f,
-                labelWidth,
-                labelHeight);
-            label.x = Mathf.Clamp(label.x, 0f, Mathf.Max(0f, screenWidth - label.width));
-            label.y = Mathf.Clamp(label.y, 0f, Mathf.Max(0f, screenHeight - label.height));
-
-            global::Live.GUI.Draw.Text(label, Text(hit.Label, hit.Distance), style, color);
-        }
-
-        /// <summary>实心三角箭头（tip 朝外）：按屏幕行切片段落画，每行一次 DrawTexture，避免逐像素调用。</summary>
-        private static void Triangle(Vector2 tip, Vector2 dir, float length, float halfWidth, Color color)
-        {
-            Vector2 back = tip - dir * length;
-            Vector2 perp = new Vector2(-dir.y, dir.x);
-            Vector2 a = back + perp * halfWidth;
-            Vector2 b = back - perp * halfWidth;
-
-            float minY = Mathf.Floor(Mathf.Min(tip.y, Mathf.Min(a.y, b.y)));
-            float maxY = Mathf.Ceil(Mathf.Max(tip.y, Mathf.Max(a.y, b.y)));
-            for (float y = minY; y <= maxY; y += 1f)
-            {
-                float row = y + 0.5f;
-                float lo = float.MaxValue;
-                float hi = float.MinValue;
-                Span(row, tip, a, ref lo, ref hi);
-                Span(row, a, b, ref lo, ref hi);
-                Span(row, b, tip, ref lo, ref hi);
-                if (hi > lo) global::Live.GUI.Draw.Fill(new Rect(lo, y, hi - lo, 1f), color);
-            }
-        }
-
-        private static void Span(float y, Vector2 from, Vector2 to, ref float lo, ref float hi)
-        {
-            float dy = to.y - from.y;
-            if (Mathf.Abs(dy) < 1e-5f) return;
-            float t = (y - from.y) / dy;
-            if (t < 0f || t > 1f) return;
-            float x = from.x + (to.x - from.x) * t;
-            if (x < lo) lo = x;
-            if (x > hi) hi = x;
+                HudArrow.Draw(_arrows[i], center, color, _labelStyle, _labelWidth, _labelHeight);
         }
     }
 }

@@ -2,6 +2,7 @@ using System;
 using System.Reflection;
 using HarmonyLib;
 using Live.Core;
+using Live.Modules.World;
 using UnityEngine;
 
 namespace Live.Modules.Render
@@ -285,7 +286,7 @@ namespace Live.Modules.Render
         }
 
         private static FieldInfo _darkeningField;
-        private static FieldInfo _regenField;
+        // doingRegen 的反射只在 WorldGenState 里出现一次；这里不再自持一份（读不到时会被当成"没在生成"）。
 
         /// <summary>
         /// GlobalDark 状态机修复（取证见类顶部注释与报告）：
@@ -302,21 +303,11 @@ namespace Live.Modules.Render
             if (dark == null) return;
 
             WorldGeneration world = WorldGeneration.world;
-            if (world != null && (world.generatingWorld || IsRegenerating(world))) return;
+            // 三态判据：Busy/Unknown 都不写，只有确认 Idle 才压暗并收敛 darkening。
+            if (world != null && WorldGenState.Phase(world) != WorldGenPhase.Idle) return;
 
             dark.SetDarkAmount(0f);
             ConvergeDarkening(dark);
-        }
-
-        /// <summary>doingRegen 在 WorldGeneration 里是 private 字段（AsmScan members: "F private Boolean doingRegen"）⇒ 反射。</summary>
-        private static bool IsRegenerating(WorldGeneration world)
-        {
-            if (_regenField == null)
-                _regenField = typeof(WorldGeneration).GetField("doingRegen", BindingFlags.Instance | BindingFlags.NonPublic);
-            if (_regenField == null) return false;
-
-            object value = _regenField.GetValue(world);
-            return value is bool && (bool)value;
         }
 
         /// <summary>

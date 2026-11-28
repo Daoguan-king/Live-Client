@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using HarmonyLib;
 using Live.Core;
+using Live.GUI.Hud;
 using UnityEngine;
 using GD = Live.GUI.Draw;
 using UGUI = UnityEngine.GUI;
@@ -16,8 +17,9 @@ namespace Live.Modules.Movement
     /// 会用真实按键重建 moveDir，不会留下脏状态），postfix 在游戏写完物理之后覆盖 velocity 与 gravityScale。
     ///
     /// 轨迹原先是独立模块 FlightTrail，现并入本模块：只在飞行时记录角色中心的世界坐标，
-    /// 在 OnGUI 里用 Live.GUI.Draw.White 的 1x1 白纹理按线段旋转绘制（屏幕坐标 = Camera.main.WorldToScreenPoint，
-    /// 与游戏控制台 tp 命令同一来源）。配置键为 trail / trailColor / trailLife / trailWidth；点集在关闭时清空。
+    /// 在 OnGUI 里用 Live.GUI.Draw.White 的 1x1 白纹理按线段旋转绘制（世界 → 屏幕走 WorldProject，
+    /// 与游戏控制台 tp 命令同一来源的 Camera.WorldToScreenPoint）。配置键为 trail / trailColor / trailLife / trailWidth；
+    /// 点集在关闭时清空。
     /// </summary>
     public sealed class Flight : ModuleBase
     {
@@ -128,18 +130,18 @@ namespace Live.Modules.Movement
                         float alpha = baseColor.a * (1f - age / life);
                         if (alpha <= 0.01f) continue;
 
-                        Vector3 a3 = camera.WorldToScreenPoint(new Vector3(p0.Pos.x, p0.Pos.y, 0f));
-                        Vector3 b3 = camera.WorldToScreenPoint(new Vector3(p1.Pos.x, p1.Pos.y, 0f));
-                        if (a3.z <= 0f || b3.z <= 0f) continue;
+                        // 改前：两次 WorldToScreenPoint + 任一点 z<=0 跳过 + 各自 y 翻转 —— 即 WorldProject.TryProjectPair。
+                        if (!WorldProject.TryProjectPair(camera,
+                                new Vector3(p0.Pos.x, p0.Pos.y, 0f),
+                                new Vector3(p1.Pos.x, p1.Pos.y, 0f),
+                                out Vector2 a, out Vector2 b)) continue;
 
-                        Vector2 a = new Vector2(a3.x, Screen.height - a3.y);
-                        Vector2 b = new Vector2(b3.x, Screen.height - b3.y);
                         Vector2 delta = b - a;
                         float len = delta.magnitude;
                         if (len < 0.01f) continue;
 
                         UGUI.matrix = saved;
-                        GUIUtility.RotateAroundPivot(Mathf.Atan2(delta.y, delta.x) * Mathf.Rad2Deg, a);
+                        GUIUtility.RotateAroundPivot(WorldProject.ScreenAngle(a, b), a);
                         UGUI.color = new Color(baseColor.r, baseColor.g, baseColor.b, alpha);
                         UGUI.DrawTexture(new Rect(a.x, a.y - width * 0.5f, len, width), GD.White, ScaleMode.StretchToFill, true);
                     }
