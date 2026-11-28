@@ -8,7 +8,7 @@
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <LangVersion>9.0</LangVersion>
     <Nullable>disable</Nullable>
-    <Version>0.1.0</Version>
+    <Version>1.1.0</Version>
     <DebugType>none</DebugType>
     <!-- 覆盖：dotnet build -p:GameFolder="D:\Steam\steamapps\common\Casualties Unknown" -->
     <GameFolder Condition="'$(GameFolder)' == ''">D:\SteamLibrary\steamapps\common\Casualties Unknown</GameFolder>

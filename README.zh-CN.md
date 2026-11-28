@@ -10,17 +10,19 @@
 
 ![Live ClickGUI 在《未知伤亡》中的截图](docs/images/gui.jpg)
 
+更新记录见 [CHANGELOG.md](CHANGELOG.md)；各模块的实现依据与已知限制见 [docs/MODULES.md](docs/MODULES.md)，整体结构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
 | 项 | 说明 |
 | --- | --- |
 | 游戏 | Casualties Unknown（Unity 2022.3.62，Mono，x64） |
 | 加载器 | BepInEx **5.4.x x64**（按 5.4.23.5 编译；不支持 BepInEx 6） |
 | 编译环境 | .NET Framework 4.8，C# 9 |
-| 版本 | 0.1.0 —— 6 个分类，66 个模块 |
+| 版本 | 1.1.0 —— 6 个分类，66 个模块 |
 | 许可 | MIT，免费 |
 
 ## 功能
 
-全部是运行时开关：不重启、不改存档。下面是 0.1.0 里真实存在的模块；每个模块的实现依据与已知限制见 [docs/MODULES.md](docs/MODULES.md)。
+全部是运行时开关：不重启、不改存档。下面是 1.1.0 里真实存在的模块；每个模块的实现依据与已知限制见 [docs/MODULES.md](docs/MODULES.md)。
 
 ### 战斗（10）
 
@@ -90,10 +92,10 @@
 
    ```
    [Live] 输入拦截补丁已挂载，覆盖 44 个方法
-   [Live] Live 0.1.0 已加载，模块 66 个
+   [Live] Live 1.1.0 已加载，模块 66 个
    ```
 
-   第一行表示输入拦截补丁挂载完成（覆盖 N 个方法），第二行表示 Live 0.1.0 已加载、模块 66 个。两行都没有，就检查 BepInEx 是不是 5（不是 6）、游戏是不是 x64 版本、dll 是不是真的在 `plugins\Live\` 里。
+   第一行表示输入拦截补丁挂载完成（覆盖 N 个方法），第二行表示 Live 1.1.0 已加载、模块 66 个。两行都没有，就检查 BepInEx 是不是 5（不是 6）、游戏是不是 x64 版本、dll 是不是真的在 `plugins\Live\` 里。
 
 4. 进游戏按 **R-SHIFT**。
 

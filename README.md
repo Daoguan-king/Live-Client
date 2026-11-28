@@ -10,17 +10,19 @@ Press **R-SHIFT** mid-run, flip the switches you want, press it again (or **Esc*
 
 ![Live ClickGUI running in Casualties Unknown](docs/images/gui.jpg)
 
+Changelog: [CHANGELOG.md](CHANGELOG.md). Per-module evidence and known limits: [docs/MODULES.md](docs/MODULES.md). Structure overview: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 | At a glance | |
 | --- | --- |
 | Game | Casualties Unknown (Unity 2022.3.62, Mono, x64) |
 | Loader | BepInEx **5.4.x x64** (built against 5.4.23.5; BepInEx 6 is not supported) |
 | Built with | .NET Framework 4.8, C# 9 |
-| Version | 0.1.0 — 66 modules in 6 categories |
+| Version | 1.1.0 — 66 modules in 6 categories |
 | License | MIT, free |
 
 ## Features
 
-Everything is a live toggle: no restart, no save file to edit. Module names below are the ones that exist in 0.1.0; the full table with per-module reasoning and known limits is in [docs/MODULES.md](docs/MODULES.md).
+Everything is a live toggle: no restart, no save file to edit. Module names below are the ones that exist in 1.1.0; the full table with per-module reasoning and known limits is in [docs/MODULES.md](docs/MODULES.md).
 
 ### Combat (10)
 
@@ -83,10 +85,10 @@ Everything is a live toggle: no restart, no save file to edit. Module names belo
 
    ```
    [Live] 输入拦截补丁已挂载，覆盖 44 个方法
-   [Live] Live 0.1.0 已加载，模块 66 个
+   [Live] Live 1.1.0 已加载，模块 66 个
    ```
 
-   These two loader lines are hard-coded Chinese in 0.1.0: the first says the input-blocking patches are mounted over N methods, the second says Live 0.1.0 loaded with 66 modules. If neither line appears, check that BepInEx is version 5 (not 6), that the game is the x64 build, and that the dll really sits in `plugins\Live\`.
+   These two loader lines are hard-coded Chinese in 1.1.0: the first says the input-blocking patches are mounted over N methods, the second says Live 1.1.0 loaded with 66 modules. If neither line appears, check that BepInEx is version 5 (not 6), that the game is the x64 build, and that the dll really sits in `plugins\Live\`.
 
 4. Press **R-SHIFT** in game.
 
