@@ -28,6 +28,9 @@ namespace Live
 
         internal ClickGuiManager ClickGui { get; private set; }
 
+        /// <summary>界面语言（LiveGUI/Language）：Plugin 先绑定，ClickGuiManager 复用同一条 entry。</summary>
+        internal static BepInEx.Configuration.ConfigEntry<int> LanguageEntry { get; private set; }
+
         private ConfigStore _store;
 
         private Harmony _harmony;
@@ -35,6 +38,15 @@ namespace Live
         private void Awake()
         {
             Instance = this;
+
+            // 语言必须在模块构造之前确定：设置项标签是在构造函数里一次性写死的。
+            // 首次运行的默认值跟随系统语言：中文系统给中文，其它给英文（面向海外下载）。
+            int defaultLanguage = Application.systemLanguage == SystemLanguage.ChineseSimplified
+                || Application.systemLanguage == SystemLanguage.ChineseTraditional
+                || Application.systemLanguage == SystemLanguage.Chinese ? 0 : 1;
+            LanguageEntry = Config.Bind("LiveGUI", "Language", defaultLanguage,
+                "界面语言：0=中文，1=English（运行期切换对模块设置项需重启游戏生效）");
+            L.SetLanguage(LanguageEntry.Value == 1 ? L.Lang.English : L.Lang.Chinese);
 
             Modules = new ModuleManager();
             ModuleRegistry.RegisterAll(Modules);

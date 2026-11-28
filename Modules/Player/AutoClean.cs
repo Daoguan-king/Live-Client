@@ -20,7 +20,7 @@ namespace Live.Modules.Player
 
         public override string Description => Live.Core.L.T(
             "污垢值恒为 0：血迹与脏污不会显示，也不会影响情绪与商人互动。",
-            "Dirtiness stays at 0: blood and grime never show up or affect moodle and trader interactions.");
+            "Dirtiness stays at 0: blood and grime never show up or affect mood or trader interactions.");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

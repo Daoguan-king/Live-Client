@@ -53,7 +53,7 @@ namespace Live.Modules.Render
 
         public override string Name => "Eye";
 
-        public override string DisplayName => L.T("全知之眼", "All-seeing eye");
+        public override string DisplayName => L.T("全知之眼", "All-Seeing Eye");
 
         public override string Description => L.T(
             "没有植入芯片时游戏只让玩家看见一条受阻的视线扇形（墙后全黑）。本模块把这条扇形扩成以手部为心的整圆，于是墙后的方块、生物、物品都能看见。",

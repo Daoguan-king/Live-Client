@@ -71,10 +71,10 @@ namespace Live.Modules.Render
             _horizontal = Add(new SliderSetting("horizontal", L.T("水平速度", "Horizontal speed"), 10.0, 1.0, 40.0, 1, " m/s"));
             _vertical = Add(new SliderSetting("vertical", L.T("垂直速度", "Vertical speed"), 8.0, 1.0, 40.0, 1, " m/s"));
             _trail = Add(new BoolSetting("trail", L.T("显示轨迹", "Show trail"), true));
-            _trailColor = Add(new ColorSetting("trailColor", L.T("轨迹颜色", "Trail colour"), Theme.Hex("#00D9FF")));
+            _trailColor = Add(new ColorSetting("trailColor", L.T("轨迹颜色", "Trail color"), Theme.Hex("#00D9FF")));
             _trailLife = Add(new SliderSetting("trailLife", L.T("轨迹淡出", "Trail fade"), 1.5, 0.2, 5.0, 1, " s"));
             _link = Add(new BoolSetting("link", L.T("指向角色", "Line to body"), true));
-            _linkColor = Add(new ColorSetting("linkColor", L.T("连线颜色", "Line colour"), Theme.Accent));
+            _linkColor = Add(new ColorSetting("linkColor", L.T("连线颜色", "Line color"), Theme.Accent));
         }
 
         public override string Name => "Freecam";

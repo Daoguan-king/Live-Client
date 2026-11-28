@@ -37,7 +37,7 @@ namespace Live.Modules.Render
 
         public LockHighlight()
         {
-            _color = Add(new ColorSetting("color", L.T("高亮颜色", "Highlight colour"), Theme.Hex("#FFD200")));
+            _color = Add(new ColorSetting("color", L.T("高亮颜色", "Highlight color"), Theme.Hex("#FFD200")));
             _distance = Add(new SliderSetting("distance", L.T("最远距离", "Max distance"), 40.0, 5.0, 120.0, 0, " m"));
             _labels = Add(new BoolSetting("labels", L.T("显示类型文字", "Show type label"), true));
             _readout = Add(new BoolSetting("readout", L.T("开锁小游戏读数", "Lock minigame readout"), true));
@@ -46,7 +46,7 @@ namespace Live.Modules.Render
 
         public override string Name => "LockHighlight";
 
-        public override string DisplayName => L.T("开锁高亮", "Lock highlight");
+        public override string DisplayName => L.T("开锁高亮", "Lock Highlight");
 
         public override string Description => L.T(
             "高亮场景里的 Openable（撬锁点 / 密码锁 / 可直接开启），可选显示开锁小游戏进度与密码。",

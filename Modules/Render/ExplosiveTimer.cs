@@ -53,7 +53,7 @@ namespace Live.Modules.Render
 
         public ExplosiveTimer()
         {
-            _color = Add(new ColorSetting("color", L.T("文字颜色", "Text colour"), Theme.Hex("#FF5A3C")));
+            _color = Add(new ColorSetting("color", L.T("文字颜色", "Text color"), Theme.Hex("#FF5A3C")));
             _size = Add(new SliderSetting("size", L.T("文字大小", "Text size"), 12.0, 8.0, 28.0, 0, "px"));
             _showMines = Add(new BoolSetting("mines", L.T("地雷引信", "Mine fuse"), true));
             _showGunmines = Add(new BoolSetting("gunmines", L.T("枪雷冷却", "Gunmine cooldown"), true));
@@ -62,7 +62,7 @@ namespace Live.Modules.Render
 
         public override string Name => "ExplosiveTimer";
 
-        public override string DisplayName => L.T("爆炸物倒计时", "Explosive timer");
+        public override string DisplayName => L.T("爆炸物倒计时", "Explosive Timer");
 
         public override string Description => L.T(
             "在已放置的地雷上画出剩余引信（0.8s）、在枪雷上画出剩余冷却（6s）、在已点燃的炸药棒（含刚扔出去的）上画出剩余引信（5.0s）。",

@@ -33,11 +33,11 @@ namespace Live.Modules.World
 
         public override string Name => "SuperMiner";
 
-        public override string DisplayName => L.T("超级矿工", "Super miner");
+        public override string DisplayName => L.T("超级矿工", "Super Miner");
 
         public override string Description => L.T(
             "近战挖方块时放大结构伤害（只对玩家自己出手生效；最低结构伤害 >0 时徒手也能破方块）。",
-            "Amplifies structural damage when the player hits blocks. A minimum structural damage makes bare hands mine.");
+            "Amplifies structural damage when the player breaks blocks in melee, and only for the player's own swings; with a non-zero minimum structural damage, bare hands break blocks too.");
 
         public override ModuleCategory Category => ModuleCategory.World;
 

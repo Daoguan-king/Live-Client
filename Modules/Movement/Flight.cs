@@ -48,7 +48,7 @@ namespace Live.Modules.Movement
             _horizontal = Add(new SliderSetting("horizontal", L.T("水平速度", "Horizontal speed"), 12.0, 0.0, 40.0, 1, ""));
             _vertical = Add(new SliderSetting("vertical", L.T("垂直速度", "Vertical speed"), 8.0, 0.0, 40.0, 1, ""));
             _trail = Add(new BoolSetting("trail", L.T("飞行轨迹", "Flight trail"), true));
-            _trailColor = Add(new ColorSetting("trailColor", L.T("轨迹颜色", "Trail colour"), new Color(0.35f, 0.85f, 1f, 0.85f)));
+            _trailColor = Add(new ColorSetting("trailColor", L.T("轨迹颜色", "Trail color"), new Color(0.35f, 0.85f, 1f, 0.85f)));
             _trailLife = Add(new SliderSetting("trailLife", L.T("轨迹淡出", "Trail fade"), 1.5, 0.2, 5.0, 1, " s"));
             _trailWidth = Add(new SliderSetting("trailWidth", L.T("轨迹线宽", "Trail width"), 3.0, 1.0, 10.0, 0, " px"));
         }
@@ -59,7 +59,7 @@ namespace Live.Modules.Movement
 
         public override string Description => L.T(
             "用移动键（默认 WASD）直接控制飞行：水平/垂直速度分别可调，松手悬停不落，可选在角色中心留下淡出的轨迹线。关闭后立刻恢复重力与原有移动。",
-            "Fly with the movement keys; horizontal and vertical speed and an optional fading trail are configurable. Gravity and normal movement return on disable.");
+            "Fly with the movement keys; horizontal and vertical speed are set separately, letting go hovers in place, and an optional fading trail marks your path. Gravity and normal movement return on disable.");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

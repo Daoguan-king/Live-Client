@@ -40,7 +40,7 @@ namespace Live.Modules.World
 
         public override string Name => "Detonate";
 
-        public override string DisplayName => L.T("一键引爆", "One-key detonate");
+        public override string DisplayName => L.T("一键引爆", "One-Key Detonate");
 
         public override string Description => L.T(
             "按引爆键把半径内的炸药（dynamite）和地雷（MineScript）交给游戏自己的爆炸逻辑引爆；随身携带的炸药棒也会一起炸。",

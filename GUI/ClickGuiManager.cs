@@ -62,6 +62,8 @@ namespace Live.GUI
         private SliderSetting _opacitySetting;
         private ColorSetting _accentSetting;
         private BoolSetting _scrollInvertSetting;
+        private EnumSetting _languageSetting;
+        private BepInEx.Configuration.ConfigEntry<int> _languageEntry;
         private BoolSetting _hideHudSetting;
         private ConfigEntry<float> _scaleEntry;
         private ConfigEntry<float> _opacityEntry;
@@ -322,6 +324,10 @@ namespace Live.GUI
             _opacitySetting = new SliderSetting("Opacity", L.T("不透明度", "Opacity"),
                 Theme.Opacity, Theme.MinOpacity, Theme.MaxOpacity, 2);
             _accentSetting = new ColorSetting("Accent", L.T("强调色", "Accent"), Theme.Accent);
+            _languageEntry = LivePlugin.LanguageEntry;
+            _languageSetting = new EnumSetting("Language", L.T("界面语言（设置项需重启）", "Language (restart for labels)"),
+                new[] { "中文", "English" });
+            _languageSetting.Index = _languageEntry != null && _languageEntry.Value == 1 ? 1 : 0;
             _scrollInvertSetting = new BoolSetting("ScrollInvert", L.T("滚轮反转", "Invert scroll wheel"), false);
             _hideHudSetting = new BoolSetting("HideHudOutsideGame",
                 L.T("非游戏界面隐藏 HUD", "Hide HUD outside game"), HudLayer.HideOutsideGame);
@@ -329,6 +335,7 @@ namespace Live.GUI
             _scaleSetting.Changed += OnScaleChanged;
             _opacitySetting.Changed += OnOpacityChanged;
             _accentSetting.Changed += OnAccentChanged;
+            _languageSetting.Changed += OnLanguageChanged;
             _scrollInvertSetting.Changed += OnScrollInvertChanged;
             _hideHudSetting.Changed += OnHideHudChanged;
         }
@@ -337,7 +344,7 @@ namespace Live.GUI
         {
             return new Live.Core.Setting[]
             {
-                _scaleSetting, _opacitySetting, _accentSetting, _scrollInvertSetting, _hideHudSetting
+                _scaleSetting, _opacitySetting, _accentSetting, _scrollInvertSetting, _hideHudSetting, _languageSetting
             };
         }
 
@@ -379,6 +386,19 @@ namespace Live.GUI
         }
 
         /// <summary>唯一写入点：界面设置的开关 → HudLayer.HideOutsideGame（HUD 元素自己决定是否遵守）。</summary>
+        private void OnLanguageChanged()
+        {
+            bool english = _languageSetting.Index == 1;
+            L.SetLanguage(english ? L.Lang.English : L.Lang.Chinese);
+            if (_languageEntry != null)
+            {
+                _languageEntry.Value = english ? 1 : 0;
+                if (_config != null) _config.Save();
+            }
+            // 模块的设置项标签是在构造函数里写死的，切换后要重启才能全部更新。
+            Live.Utils.Notifications.Show(L.T("界面语言已切换（模块设置项需重启游戏）", "Language switched (restart for setting labels)"), true);
+        }
+
         private void OnHideHudChanged()
         {
             HudLayer.HideOutsideGame = _hideHudSetting.Value;
@@ -505,6 +525,7 @@ namespace Live.GUI
                 ctx.Current = null;
 
                 DrawFooter(ctx);
+                ModuleTooltips.Draw(ctx);
             }
             finally
             {
@@ -575,7 +596,17 @@ namespace Live.GUI
             }
 
             TextSetting editing = _ctx.EditingText;
-            if (editing == null) return;
+            if (editing == null)
+            {
+                // 没有捕获、也不在编辑：ESC 直接关掉 GUI（与开关键等价）。
+                // 捕获态（上方）与编辑态（下方）都各自消费 ESC，不会被这里截走。
+                if (e.keyCode == KeyCode.Escape)
+                {
+                    e.Use();
+                    Toggle();
+                }
+                return;
+            }
 
             if (e.control || e.command)
             {

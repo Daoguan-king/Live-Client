@@ -61,7 +61,7 @@ namespace Live.Modules.World
 
         public override string Name => "BigCleanup";
 
-        public override string DisplayName => L.T("大扫除", "Big cleanup");
+        public override string DisplayName => L.T("大扫除", "Big Cleanup");
 
         public override string Description => L.T(
             "按半径清理世界里指定 id 的物品（默认 20 米、默认只清「弹壳」）。分类与条目来自游戏自己的物品库 " +

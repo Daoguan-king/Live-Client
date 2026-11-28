@@ -34,13 +34,13 @@ namespace Live.Modules.Misc
 
         public override string Name => "LanguageSwitch";
 
-        public override string DisplayName => L.T("切换语言", "Language switch");
+        public override string DisplayName => L.T("切换语言", "Language Switch");
 
         public override string Description => L.T(
             "运行时切换游戏语言。切换会让游戏重载当前场景（场景里的东西与模组缓存全部重建），" +
             "这是游戏自己的切换方式；语言文件与游戏版本不一致时原版会标记 Outdated。",
             "Switch the game language at runtime. The game reloads the current scene, which is the game's " +
-            "own behaviour; language files built for another version are marked Outdated by the game.");
+            "own behavior; language files built for another version are marked Outdated by the game.");
 
         public override ModuleCategory Category => ModuleCategory.Misc;
 

@@ -44,7 +44,7 @@ namespace Live.Modules.Misc
 
         public override string Name => "SoundPlayer";
 
-        public override string DisplayName => L.T("音响", "Sound player");
+        public override string DisplayName => L.T("音响", "Sound Player");
 
         public override string Description => L.T(
             "在玩家位置播放任意游戏音效（二维播放，无距离衰减）。音效列表在首次启用时枚举，之后只读缓存。",

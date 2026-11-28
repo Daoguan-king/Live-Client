@@ -526,7 +526,7 @@ namespace Live.Modules.Render
                     if (named > MaxCrystalEffectLines) continue;      // 先只数，最后补一行「… +N 种」
                     text = text.Length == 0 ? part : text + "\n" + part;
                 }
-                if (named > MaxCrystalEffectLines) text += "\n… +" + (named - MaxCrystalEffectLines) + " 种";
+                if (named > MaxCrystalEffectLines) text += L.T("\n… +" + (named - MaxCrystalEffectLines) + " 种", "\n… +" + (named - MaxCrystalEffectLines) + " more");
             }
             catch (Exception e) { RenderLog.Once("EntityCache.CrystalEffects", e); }
             return text;

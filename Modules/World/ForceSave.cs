@@ -44,7 +44,7 @@ namespace Live.Modules.World
 
         public override string Name => "ForceSave";
 
-        public override string DisplayName => L.T("强制保存", "Force save");
+        public override string DisplayName => L.T("强制保存", "Force Save");
 
         public override string Description => L.T(
             "把当前进度写进存档并返回主菜单，等价于游戏控制台的 save 命令：先把 biomeDepth 减 1 再 SaveGame()，然后 PlayerCamera.ToMainMenu()（载入场景 PreGen）。点一次按钮会变成「再点一次确认」，3 秒不点自动复位。",

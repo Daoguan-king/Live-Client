@@ -47,11 +47,11 @@ namespace Live.Modules.Render
 
         public override string Name => "NightVision";
 
-        public override string DisplayName => L.T("夜视全亮", "Night vision");
+        public override string DisplayName => L.T("夜视全亮", "Night Vision");
 
         public override string Description => L.T(
             "改写游戏自己的 _Brightness / _NightVisAmount 屏幕材质参数，并抬高 Light2D 环境光强度。不使用全屏叠加色。",
-            "Rewrites the game's own _Brightness / _NightVisAmount screen material params and raises the Light2D ambient intensity. No full-screen overlay colour.");
+            "Rewrites the game's own _Brightness / _NightVisAmount screen material params and raises the Light2D ambient intensity. No full-screen overlay color.");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

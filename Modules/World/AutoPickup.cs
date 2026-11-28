@@ -34,7 +34,7 @@ namespace Live.Modules.World
 
         public override string Name => "AutoPickup";
 
-        public override string DisplayName => L.T("自动拾取", "Auto pickup");
+        public override string DisplayName => L.T("自动拾取", "Auto Pickup");
 
         public override string Description => L.T(
             "每 0.2 秒把范围内地上的物品收进背包（走游戏的 DoPickupCheck + AutoPickUpItem；被地面遮挡或超过 10m 的不捡）。",

@@ -1,91 +1,173 @@
-# Live —— 《未知伤亡 / Casualties Unknown》辅助模组
+[English](README.md) · [简体中文](README.zh-CN.md)
 
-单机游戏 [Casualties Unknown](https://store.steampowered.com/app/4576490) 的 BepInEx 5 插件：66 个功能模块 + 自绘 ClickGUI。
-以「能读到游戏真实数据就绝不猜」为原则实现，绝大多数功能直接复用游戏自己的方法/字段，而不是另写一套逻辑。
-> 为什么要叫Live？ 因为我只是想让小狗简单地活下去🥲
+# Live — Casualties Unknown mod menu
 
-> 仅用于单机与本地存档。未测试联机或任何形式的对战环境。
+**Live** is a **Casualties Unknown mod menu** and offline **trainer** for the single-player survival-horror game *Casualties Unknown* (Unity 2022.3 / Mono / x64).
+It puts 66 **cheats** behind one in-game ClickGUI — **ESP** through walls, an **aimbot** that only ever touches your own gun, **god mode**, **infinite ammo**, **noclip** and **teleport**, plus a radar, a status HUD and trajectory preview.
+Press **R-SHIFT** mid-run, flip the switches you want, press it again (or **Esc**) and keep playing: no launcher, no second process, no save editing.
 
-![ClickGUI](docs/images/gui.jpg)
+> Why “Live”? Because I just want the little dog to live. 🥲
 
-## 环境
+![Live ClickGUI running in Casualties Unknown](docs/images/gui.jpg)
 
-| 项 | 版本 |
+| At a glance | |
 | --- | --- |
-| 游戏 | Casualties Unknown（Unity 2022.3.62 / Mono / x64） |
-| 框架 | BepInEx 5.4.23.5 x64 |
-| 目标框架 | .NET Framework 4.8（C# 9） |
+| Game | Casualties Unknown (Unity 2022.3.62, Mono, x64) |
+| Loader | BepInEx **5.4.x x64** (built against 5.4.23.5; BepInEx 6 is not supported) |
+| Built with | .NET Framework 4.8, C# 9 |
+| Version | 0.1.0 — 66 modules in 6 categories |
+| License | MIT, free |
 
-## 安装
+## Features
 
-1. 按官方说明安装 **BepInEx 5.4.x x64**，先运行一次游戏让 `BepInEx/plugins` 生成。
-2. 把 `Live.dll` 放到：
+Everything is a live toggle: no restart, no save file to edit. Module names below are the ones that exist in 0.1.0; the full table with per-module reasoning and known limits is in [docs/MODULES.md](docs/MODULES.md).
+
+### Combat (10)
+
+- **Aimbot** — every shot you fire bends toward the closest hostile inside your view cone. Turret, guard and trap-gun fire is filtered out by call stack, so it never redirects anything but your own gun.
+- **Infinite ammo** — magazines refill as you shoot, including a magazine you emptied; it also works with no magazine inserted at all.
+- **Auto reload** — pulls matching ammo out of your pack and loads it for you (whole magazines or round by round for tube guns).
+- **Auto rack** — pumps your shotgun or bolt gun after each shot so you never lose the rhythm.
+- **Custom fire rate** — speeds up semi- and full-auto cycling, clamped so the bolt cannot lock open.
+- **No jam / No recoil** — jams never happen, and recoil (optionally spread) is zeroed per shot.
+- **Melee range / Melee speed** — longer swings and a shorter attack cooldown with fists and every melee weapon.
+- **No durability loss** — guns stop wearing out per shot, armor stops taking damage, items in your pack stop decaying.
+
+### Player (18)
+
+- **God mode (Immortal)** — a full-body heal in one click: every limb, bleeding, fractures, infection, radiation, internal injuries. It leaves hunger, thirst, temperature and weight alone unless you tick the box. It is a one-shot heal, not permanent invulnerability — bind it to a key.
+- **Radiation / Temperature / Wetness / Stamina / Happiness** — pin each one to a value from a slider (radiation in gy, temperature 32–41 °C).
+- **No blackout / No ragdoll** — pain and shock can no longer knock you out or drop you into ragdoll; death still works normally.
+- **No tinnitus** — the ringing and the muffled "deaf" filter after an explosion are gone.
+- **Auto eat & drink** — eats or drinks when hunger or thirst drops, with per-item white/black lists.
+- **Minigame helpers** — amputate, bone setting and shard removal finish instantly; bandaging keeps going only until the bleeding is covered.
+- **Reach** — pick things up from farther away, optionally through walls.
+- **Merchant favor / Clean / Fragile creatures / Injection HUD** — max trader reputation, never get dirty, drop a chosen creature to 1 HP, and read exactly how much of each drug went into you.
+
+### Movement (12)
+
+- **Speed / Jump height / Climb speed** — multipliers on the real movement values, not teleporting.
+- **Noclip** — walk through terrain and walls; switching it off puts you back on safe ground if you got stuck.
+- **Flight** — WASD flight with separate horizontal and vertical speed, hover on release, and a fading trail.
+- **Teleport** — jump to where your cursor points (default key F).
+- **Air jump / Anti-gravity / No fall damage / No slipping / Jesus (walk on fluids) / Cargo walk** — the small quality-of-life ones.
+
+### Render (12)
+
+- **ESP** — boxes and names for items, creatures, traps, containers and crystals, with health bars for hostiles; carried items can be hidden.
+- **Radar** and **Status HUD** — a draggable minimap-style radar, plus stamina, temperature, hunger, thirst, bleeding rate, radiation, intelligence and the current layer timer in one panel.
+- **Eye / Night vision / Anti screen effects / FOV** — see past the line-of-sight mask, brighten the dark, kill the pain/blackout overlays, widen the camera.
+- **Trajectory prediction** — the real bullet path for guns, a spread fan for shotguns, bouncing arcs for thrown items.
+- **Freecam / Lock highlight / Explosive timers** — a camera you can fly around, glowing lockpick and keypad targets, and fuses counted down on screen.
+
+### World (8)
+
+- **Instant lockpick / Auto pickup / Super miner / Detonate / Force save / Bargain / Big cleanup / Skip layer** — open any lock instantly, hoover up loot, mine faster, blow what you place, save from anywhere, haggle to max, clean the map by item id, and drop straight to a chosen layer.
+
+### Misc (6)
+
+- **Spawn item** — 300 items by wiki category, spawned with full condition and ammo.
+- **Search** — highlight anything by name in Chinese *or* English, with a watch list and off-screen arrows.
+- **Xray**, **Ignore intelligence**, **Sound player**, **Language switch** (switches the *game* language, reloads the scene).
+
+## Install
+
+1. Install **BepInEx 5.4.x x64** into the game folder ([BepInEx 5 releases](https://github.com/BepInEx/BepInEx/releases)), then run the game once so `BepInEx\plugins` is created.
+2. Copy `Live.dll` to:
 
    ```
-   <游戏目录>\BepInEx\plugins\Live\Live.dll
+   <Steam>\steamapps\common\Casualties Unknown\BepInEx\plugins\Live\Live.dll
    ```
 
-3. 启动游戏，日志 `BepInEx\LogOutput.log` 里应出现：
+3. Start the game and open `BepInEx\LogOutput.log`. You should see:
 
    ```
    [Live] 输入拦截补丁已挂载，覆盖 44 个方法
    [Live] Live 0.1.0 已加载，模块 66 个
    ```
 
-## 使用
+   These two loader lines are hard-coded Chinese in 0.1.0: the first says the input-blocking patches are mounted over N methods, the second says Live 0.1.0 loaded with 66 modules. If neither line appears, check that BepInEx is version 5 (not 6), that the game is the x64 build, and that the dll really sits in `plugins\Live\`.
 
-| 操作 | 说明 |
+4. Press **R-SHIFT** in game.
+
+## Usage
+
+| Input | What it does |
 | --- | --- |
-| **R-SHIFT** | 打开 / 关闭 ClickGUI |
-| 点击模块行右侧方块 | 开关模块 |
-| 鼠标悬停模块行 | 点击箭头展开该模块的设置 |
-| 设置里的键位项 | 点一下再按目标键；**Esc 解除绑定** |
-| 界面设置窗口 | 缩放 / 不透明度 / 强调色 / 滚轮反转 / 非游戏界面隐藏 HUD / 重置窗口位置 |
+| **R-SHIFT** | open / close the menu |
+| Left-click a module row | toggle that module (the green/red square shows its state) |
+| Click the arrow on the right of a row, or right-click the row | expand that module's settings |
+| Click any keybind row, then press a key | rebind it; press **Esc** while capturing to clear the bind |
+| Click the bar at the bottom left (`Open key [R-SHIFT] · click to rebind`) | rebind the menu key itself |
+| **Esc** | close the menu (while nothing is being captured or edited) |
+| Hover a module row | a tooltip explains what that module actually does |
+| `Interface` window | scale, opacity, accent colour, invert scroll wheel, hide HUD outside the game, **language (中文 / English)**, reset window positions, collapse/expand all |
+| Drag a title bar / drag a HUD panel | move windows; radar and status HUD can be positioned with the menu open |
 
-配置落盘在 `BepInEx\config\com.live.casualties.cfg`，按模块名分段；删掉该文件即恢复默认。
+Notes:
 
-## 功能总览
+- **Esc** does double duty: while capturing a key or editing text it cancels that action, otherwise it closes the menu. Your open key (R-SHIFT by default) still works as before.
+- While the menu is open, game input is blocked, so you cannot walk or shoot through it.
+- Everything you change is written to `BepInEx\config\com.live.casualties.cfg`: a `LiveGUI` section for appearance and window positions, one section per module for its switches and keybinds.
+- Deleting that file (with the game closed) resets the whole mod to defaults.
 
-共 **66** 个模块，六个分类。完整清单、每个模块的实现依据与已知限制见 [docs/MODULES.md](docs/MODULES.md)。
+## FAQ
 
-- **战斗（10）**：自瞄（可按调用栈精确判定只接管玩家自己的枪）、自动拉栓、自动装弹、无限子弹（无弹匣也生效）、自定义射速、不卡壳、无后坐力、近战范围/攻速、不掉耐久
-- **玩家（18）**：万灵药（只治伤，可选连饥饿/体重一起重置）、抗辐射、小狗抖水、无限体力、保持体温/心情、自动吃喝（wiki 分类 + 黑白名单选择器）、包扎大师（按出血量缠）、截肢/正骨/拔片大师、隔空取物（可穿墙）、无昏迷、不倒地、我有洁癖、脆皮生物、刷好感、注射剂量 HUD
-- **移动（12）**：移动/攀爬/跳跃速度、空中跳跃、飞行（含轨迹）、穿墙、反重力、不脚滑、耶稣、负重行走、无摔落、定点传送
-- **视觉（12）**：透视 ESP（物品/生物/陷阱/容器/水晶，陷阱用「读组件 IL 判断能否伤到玩家」统一判据）、雷达、状态栏 HUD、全知之眼、夜视、反屏幕特效、视野、轨迹预测（拿枪时与真实弹道同源，霰弹画散射扇形）、灵魂出窍、开锁高亮（含有效角度带）、爆炸物倒计时
-- **世界（8）**：秒撬锁、自动拾取、超级矿工、跳层（含卡死看门狗与旧物品清理开关）、一键引爆、强制保存、讲价高手、大扫除
-- **杂项（6）**：刷物品、查找（中英双语 + 关注列表）、矿透、无视智力、切换语言、音响
+**Can I get banned for this?**
+*Casualties Unknown* is a single-player game with no online service behind it. Live runs entirely inside your local copy: it hooks the game's own assembly and draws with IMGUI, and it contacts no server. Do not use it in any multiplayer or co-op session should the game ever get one.
 
-## 从源码构建
+**Is it single-player only?**
+Yes. That is the only supported use, and the only one the module set targets.
 
-需要 .NET SDK 8 或更新（用它编 net48 目标），以及一份装了 BepInEx 的游戏。
+**Will it corrupt my save?**
+Modules change live values in memory and put them back when you switch them off; they do not rewrite the save. The one feature that touches saving (**Force save**) calls the game's own save routine. Still, back up `save.sv` before your first session — cheap insurance with any mod.
+
+**How do I get back to default settings?**
+Close the game, delete `BepInEx\config\com.live.casualties.cfg`, and start again. Per module you can also just switch it off, which restores the values it changed.
+
+**Where is the log?**
+`BepInEx\LogOutput.log` in the game folder. Error lines from the mod start with `[Live]`.
+
+**Is the menu in English?**
+Yes. The UI ships with **Chinese and English**; the first launch picks your system language, and you can switch at any time in `Interface → Language` (or `LiveGUI/Language` in the config, `0` = Chinese, `1` = English). Labels drawn inside module settings are built at startup, so a switch mid-session applies fully after a restart.
+
+## Build from source
+
+Requirements: .NET SDK 8 or newer (it compiles the `net48` target) and a game install with BepInEx already in place.
 
 ```bat
 build.cmd
-rem 等价于
+rem same as
 dotnet build -c Release
-rem 游戏不在默认路径时：
+
+rem if the game is not at the default path:
 dotnet build -c Release -p:GameFolder="D:\Steam\steamapps\common\Casualties Unknown"
 ```
 
-`Live.csproj` 里的 `GameFolder` 默认指向 `D:\SteamLibrary\steamapps\common\Casualties Unknown`，可用上面的 `-p:GameFolder=...` 覆盖。
-`deploy.cmd` 会把编好的 dll 复制进游戏目录（**游戏运行中会被文件锁挡住，需先退出**）。
+`Live.csproj` reads the game's managed assemblies through `GameFolder` (default `D:\SteamLibrary\steamapps\common\Casualties Unknown`); override it with `-p:GameFolder=...`.
 
-## 文档
+`deploy.cmd` builds and copies the result to `BepInEx\plugins\Live\` (it is `dotnet build -p:Deploy=true`). Close the game first — the dll is file-locked while it runs.
 
-| 文件 | 内容 |
+## Docs
+
+| File | Contents |
 | --- | --- |
-| [docs/MODULES.md](docs/MODULES.md) | 66 个模块总表 + 「已知限制与待实机验证」逐条说明 |
-| [docs/GUI-API.md](docs/GUI-API.md) | 模块与 GUI 的契约（设置类型、路由、绘制原语） |
-| [docs/AIM.md](docs/AIM.md) | 自瞄链路取证（FireInfo / TurretScript::Shoot / targetLookPos） |
-| [docs/MISC.md](docs/MISC.md) | 刷物品、查找、音响、语言切换、智力等侦察记录 |
+| [docs/MODULES.md](docs/MODULES.md) | all 66 modules, what each one patches, and the known limits |
+| [docs/GUI-API.md](docs/GUI-API.md) | the module ↔ GUI contract (setting types, routing, draw primitives) |
+| [docs/AIM.md](docs/AIM.md) | aimbot evidence chain (FireInfo / TurretScript::Shoot / targetLookPos) |
+| [docs/MISC.md](docs/MISC.md) | spawn, search, sound, language switch, intelligence notes |
+| [docs/FEATURES.md](docs/FEATURES.md) | feasibility verdicts per candidate feature |
+| [docs/EVIDENCE-EXTRA.md](docs/EVIDENCE-EXTRA.md) | additional assembly-level evidence |
 
-## 实现取向
+## Notes on the game
 
-- **不猜字段**：所有功能先反编译取证（方法 IL、字段读写点、预制体组件表），再写补丁；每条结论都能指到具体方法与行号。
-- **不加轮询**：周期性数据统一走 0.5s 快照缓存，世界重生成时失效重建。
-- **异常不连坐**：模块逐个 try/catch，补丁类逐个挂载，单点失败不会拖垮整个模组。
-- **可回退**：每个模块关闭时还原它改过的字段；游戏自己改过的值会被当作新基线。
+- Built and tested against **Casualties Unknown** on Unity 2022.3.62 with **BepInEx 5.4.23.5 x64**. Other builds may shift method signatures; the mod logs and disables the affected patch instead of crashing.
+- Single-player and local saves only — **multiplayer is untested**.
 
-## 许可
+## Disclaimer
 
-MIT，见 [LICENSE](LICENSE)。
+Single-player only. Live is an unofficial community mod for *Casualties Unknown*; it is not affiliated with or endorsed by the game's developer. It modifies your local game process only — use it at your own risk, and keep a backup of your save.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

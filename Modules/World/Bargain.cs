@@ -52,7 +52,7 @@ namespace Live.Modules.World
 
         public override string Name => "Bargain";
 
-        public override string DisplayName => L.T("讲价高手", "Master bargainer");
+        public override string DisplayName => L.T("讲价高手", "Master Bargainer");
 
         public override string Description => L.T(
             "打开商人交易界面后点按钮：自动反复调用游戏自己的讲价，只讲到 haggleAmount 到 7（游戏惩罚从第 8 次开始），价格变差的那一步会回滚并停手。食人族商人（character == 2）拒绝执行。",

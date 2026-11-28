@@ -137,7 +137,7 @@ namespace Live.Modules.Misc
             "只扫描玩家周围半径内的方块（0.5 秒一次，不每帧扫世界），方块名取自游戏本地化表，语言切换后自动重建。",
             "Outlines every selected block type with its name, visible through walls; off-screen targets get " +
             "an edge arrow with distance. Maintain the list with the category/block dropdowns plus Add/Remove " +
-            "(defaults: copper 34 and ilmenite 35). Scans only the configured radius, once every 0.5s.");
+            "(defaults: copper 34 and ilmenite 35). Scans only the configured radius, once every 0.5s; block names come from the game's own localization table and are rebuilt after a language switch.");
 
         public override ModuleCategory Category => ModuleCategory.Misc;
 

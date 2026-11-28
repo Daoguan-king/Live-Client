@@ -91,7 +91,7 @@ namespace Live.Modules.Render
 
         public override string Name => "AntiEffects";
 
-        public override string DisplayName => L.T("反屏幕特效", "Anti effects");
+        public override string DisplayName => L.T("反屏幕特效", "Anti Effects");
 
         public override string Description => L.T(
             "逐项关闭游戏真实存在的屏幕特效（屏幕材质参数 / 晕屏暗角 / 致盲 / 全局变暗）。程序集里不存在的特效不会列出。",

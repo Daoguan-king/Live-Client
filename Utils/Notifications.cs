@@ -92,7 +92,7 @@ namespace Live.Utils
 
                     _label.normal.textColor = new Color(1f, 1f, 1f, alpha);
                     UnityEngine.GUI.Label(new Rect(rect.x + AccentWidth, rect.y, rect.width - AccentWidth, rect.height),
-                        (entry.Enabled ? "[ 开启 ] " : "[ 关闭 ] ") + entry.Text, _label);
+                        (entry.Enabled ? Live.Core.L.T("[ 开启 ] ", "[ ON ] ") : Live.Core.L.T("[ 关闭 ] ", "[ OFF ] ")) + entry.Text, _label);
                 }
 
                 _errorLogged = false;

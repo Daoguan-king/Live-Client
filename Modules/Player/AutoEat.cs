@@ -107,7 +107,7 @@ namespace Live.Modules.Player
             "food category and liquid entries are the game's own liquid table (water, carbonated water, morphine, ...). " +
             "Names are matched against the item full name, the other language's name, the item id or the liquid key " +
             "(case-insensitive); a non-empty whitelist restricts eating/drinking to it, the blacklist wins, both empty keeps the " +
-            "default behaviour, and old comma-separated configs still load.");
+            "default behavior, and old comma-separated configs still load.");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

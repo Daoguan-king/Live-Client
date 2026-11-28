@@ -55,7 +55,13 @@ namespace Live.Core {
 - **模块行**：行高 `Theme.RowHeight`；未启用文字=Theme.Text，启用=Theme.Enabled 且行底=Theme.Enabled@0.25；鼠标悬停浅色高亮；右键/左键点击行切换开关。
 - **设置面板**：悬停行右侧出现 ⚙/箭头，点击展开该模块的设置（Wurst 的 `Popup`）：BoolSetting=开关、SliderSetting=滑条、EnumSetting=下拉、TextSetting=输入框、KeybindSetting=点击后捕获按键、ColorSetting=色块（默认只显示色块与十六进制，点色块才展开 R/G/B 三条滑条，点别处自动收起，同一时刻只允许一个展开）。改值即通过 `Setting.Changed` 触发保存。
 
-- **界面设置窗口**：缩放 / 不透明度 / 强调色 / 滚轮反转 / 「非游戏界面隐藏 HUD」（写 `HudLayer.HideOutsideGame`，HUD 元素用它配合 `HudLayer.InGame` 决定是否绘制）/ 重置窗口位置 / 全部折叠 / 全部展开。
+- **界面语言**：`LiveGUI/Language`（0=中文，1=English，首次运行跟随系统语言）。启动时由 `Plugin.Awake` 在模块构造之前读入 `L.Language`；运行期在「界面设置」里切换对绘制时解析的文案立即生效，模块设置项标签要重启游戏。
+
+- **悬停说明**：模块行悬停 0.35s 后在光标旁弹出说明气泡（`Live/GUI/ModuleTooltips.cs`），文案表在 `ModuleTooltipText.cs`（键 = 模块 internal Name，中/英两条），缺条目回落模块 Description。
+
+- **ESC**：不在键位捕获、也不在文本编辑时，按 ESC 关闭 ClickGUI（与开关键等价）；捕获态 ESC 仍是取消/解绑，编辑态 ESC 仍是丢弃缓冲。
+
+- **界面设置窗口**：缩放 / 不透明度 / 强调色 / 滚轮反转 / 界面语言 / 「非游戏界面隐藏 HUD」（写 `HudLayer.HideOutsideGame`，HUD 元素用它配合 `HudLayer.InGame` 决定是否绘制）/ 重置窗口位置 / 全部折叠 / 全部展开。
 - **图标**：全部用 IMGUI 手绘（`Texture2D` 纯色 + `GUI.Label`/`GUI.DrawTexture`），不加载外部资源。
 - **字体**：中文必须可显示 —— 用 `Font.CreateDynamicFontFromOSFont(new[]{"Microsoft YaHei UI","Microsoft YaHei","SimHei","Segoe UI"}, size)` 创建 GUIStyle，不要依赖 GUI.skin 默认字体。
 - **禁止**：`UnityEngine.UI`、任何新第三方依赖、Resources 资源包。只能引用 BepInEx + UnityEngine 程序集。

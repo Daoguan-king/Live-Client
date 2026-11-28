@@ -29,7 +29,7 @@ namespace Live.Modules.Movement
 
         public override string Description => L.T(
             "滞空时按跳跃键再跳一次（用玩家自身起跳速度）。不消耗体力、不改游戏跳跃状态；GUI 打开时自动不响应。",
-            "Press jump while airborne for one extra jump using the player's own take-off speed. No stamina cost.");
+            "Press jump while airborne for one extra jump using the player's own take-off speed. No stamina cost, and it stays idle while the GUI is open.");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

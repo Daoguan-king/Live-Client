@@ -54,7 +54,7 @@ namespace Live.Modules.Player
 
         public override string Description => Live.Core.L.T(
             "包扎按该部位出血量缠：缠到覆盖当前出血（小出血一两次、大出血多次）立即停手，剩余绷带留给人手；无伤可缠时不做任何动作。关闭「缠到止住出血就停」则恢复旧行为（每帧固定缠绕到绷带用完）。包扎本身不再让玩家摄入阿片。",
-            "Wraps only as much as the limb's bleeding needs: it stops as soon as the current bleed is covered (one or two wraps for light bleeding, many for heavy), leaving the rest of the bandage for manual use, and does nothing when there is nothing to wrap. Turning off \"Stop once bleeding is covered\" restores the old behaviour (fixed wraps per frame until the bandage is used up). Bandaging adds no opiates.");
+            "Wraps only as much as the limb's bleeding needs: it stops as soon as the current bleed is covered (one or two wraps for light bleeding, many for heavy), leaving the rest of the bandage for manual use, and does nothing when there is nothing to wrap. Turning off \"Stop once bleeding is covered\" restores the old behavior (fixed wraps per frame until the bandage is used up). Bandaging adds no opiates.");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

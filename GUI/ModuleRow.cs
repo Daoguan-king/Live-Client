@@ -19,6 +19,8 @@ namespace Live.GUI
             bool enabled = module.Enabled;
             bool hover = interactive && row.Contains(localMouse);
 
+            ModuleTooltips.Hover(module, row, hover);
+
             if (enabled) Draw.Fill(row, Theme.WithAlpha(Theme.Enabled, 0.25f));
             if (hover) Draw.Fill(row, Theme.WithAlpha(Color.white, 0.1f));
 

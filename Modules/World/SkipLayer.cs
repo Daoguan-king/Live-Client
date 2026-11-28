@@ -115,7 +115,7 @@ namespace Live.Modules.World
 
         public override string Name => "SkipLayer";
 
-        public override string DisplayName => L.T("跳层", "Skip layer");
+        public override string DisplayName => L.T("跳层", "Skip Layer");
 
         public override string Description => L.T(
             "用游戏自己的 RegenerateWorld 直接把世界重生成到指定层。需要两次确认才会执行，层数上限 " + MaxLayer +

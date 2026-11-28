@@ -47,7 +47,7 @@ namespace Live.Modules.Misc
 
         public override string Name => "SpawnItem";
 
-        public override string DisplayName => L.T("刷物品", "Item spawner");
+        public override string DisplayName => L.T("刷物品", "Item Spawner");
 
         public override string Description => L.T(
             "在玩家前方生成指定物品（分类 → 物品 → 数量），按原版 spawn 命令补耐久与弹药。",

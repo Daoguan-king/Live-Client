@@ -103,12 +103,12 @@ namespace Live.Modules.Render
 
         public override string Name => "Fov";
 
-        public override string DisplayName => L.T("视野", "Field of view");
+        public override string DisplayName => L.T("视野", "Field of View");
 
         public override string Description => L.T(
             "改变取景范围：滑条 60–140 表示视野角度（60° = 1.00×，90° = 1.73×，140° = 4.76×），每帧在游戏相机逻辑之后施加；" +
             "相机上的视野外叠加层固定隐藏，视野遮罩半径可选同步，关闭立即还原。",
-            "Widens the framing: the slider is the field-of-view angle in degrees (60 = 1.00x, 90 = 1.73x, 140 = 4.76x), applied every frame after the game's own camera code, restored on disable.");
+            "Widens the framing: the slider is the field-of-view angle in degrees (60 = 1.00x, 90 = 1.73x, 140 = 4.76x), applied every frame after the game's own camera code. The out-of-view camera overlay is always hidden, the vision-mask radius can follow the FOV, and disabling restores everything.");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 
@@ -417,7 +417,7 @@ namespace Live.Modules.Render
                     _fov.Value, _appliedScale, camera.fieldOfView);
             }
 
-            if (_rewritten) text += "  [被游戏改写] / [rewritten]";
+            if (_rewritten) text += L.T("  [被游戏改写]", "  [rewritten]");
 
             try
             {

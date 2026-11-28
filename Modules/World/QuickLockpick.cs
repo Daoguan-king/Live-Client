@@ -21,7 +21,7 @@ namespace Live.Modules.World
 
         public override string Name => "QuickLockpick";
 
-        public override string DisplayName => L.T("秒撬锁", "Instant lockpick");
+        public override string DisplayName => L.T("秒撬锁", "Instant Lockpick");
 
         public override string Description => L.T(
             "对上锁的门/箱/密码门使用即开：跳过撬锁小游戏，直接执行游戏的 instantOpen 分支（建筑血量清零，照常破坏掉落）。",

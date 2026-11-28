@@ -67,7 +67,7 @@ namespace Live.Modules.Misc
 
         public override string Name => "IgnoreIntelligence";
 
-        public override string DisplayName => L.T("无视智力", "Ignore intelligence");
+        public override string DisplayName => L.T("无视智力", "Ignore Intelligence");
 
         public override string Description => L.T(
             "把智力钉到目标值：物品识别、配方可见、读书、撬锁精度等全部按目标智力判定。" +
