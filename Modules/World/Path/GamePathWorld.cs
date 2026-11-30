@@ -77,6 +77,10 @@ namespace Live.Modules.World.Path
             /// <summary>液体 id 6 是唯一「不湿」的液体（FluidManager::HasWetLiquid IL_000f-0031 判据 v &gt; 0 &amp;&amp; v != 6）。</summary>
             private const byte NonWetLiquid = 6;
 
+            /// <summary>空气与不可破坏合金：这两个 id 永远不算可挖。</summary>
+            private const ushort Air = 0;
+            private const ushort IndestructibleAlloy = 42;
+
             /// <summary>OverlapBoxNonAlloc 的复用缓冲：主线程、非重入，可以共用一份，避免每格分配。</summary>
             private static readonly Collider2D[] Hits = new Collider2D[16];
 
@@ -218,6 +222,17 @@ namespace Live.Modules.World.Path
                 return true;
             }
 
+            /// <summary>
+            /// 可挖判据：有血量的方块才算可挖。空气（id 0）不是方块；indestructiblealloy（id 42）是唯一
+            /// 不可破坏的方块，单独排除（它的 BlockInfo.health 也可能非 0，不能只看血量）。
+            /// 只用于「允许挖开时算路」，不会真的替玩家挖。
+            /// </summary>
+            public bool IsBreakable(int x, int y)
+            {
+                if (!EnsureReady() || !InBounds(x, y)) return false;
+                return GetCell(x, y).Breakable;
+            }
+
             public bool TryGetLiquid(int x, int y, out bool breathable)
             {
                 breathable = false;
@@ -294,6 +309,7 @@ namespace Live.Modules.World.Path
                 CellInfo info = default(CellInfo);
                 Vector2 center = CellCenter(x, y);
 
+                info.Breakable = BreakableAt(x, y);
                 info.Liquid = LiquidAt(x, y);
                 info.HasClimb = TryFindClimb(center, out info.ClimbBottom, out info.ClimbTop);
 
@@ -426,6 +442,25 @@ namespace Live.Modules.World.Path
                 return found;
             }
 
+            /// <summary>可挖判据（id 与 BlockInfo 都从游戏自己的表读，不抄表）。</summary>
+            private static bool BreakableAt(int x, int y)
+            {
+                WorldGeneration world = WorldGeneration.world;
+                if (world == null) return false;
+                try
+                {
+                    ushort id = world.GetBlock(new Vector2Int(x, y));
+                    if (id == 0 || id == IndestructibleAlloy) return false;
+                    BlockInfo info = world.GetBlockInfo(id);
+                    return info != null && info.health > 0f;
+                }
+                catch (Exception e)
+                {
+                    WorldLog.Once("GamePathWorld.Breakable", e);
+                    return false;
+                }
+            }
+
             private static Vector2 ClosestOnSegment(Vector2 point, Vector2 a, Vector2 b)
             {
                 Vector2 ab = b - a;
@@ -449,6 +484,7 @@ namespace Live.Modules.World.Path
             public bool Fits;
             public bool NeedsCrouch;
             public bool HasClimb;
+            public bool Breakable;
             public float ClimbBottom;
             public float ClimbTop;
         }

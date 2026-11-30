@@ -129,6 +129,11 @@ namespace Live.Modules.World.Path
                 // 一次都没展开邻居就失败，几乎总是"起点或它的邻居全被判为不可站立/放不下"，
                 // 只报 failed 会让使用者不知道是箱子高度、物理层还是落脚判据出的问题。这里把判据摊开记一次。
                 if (phase == SearchPhase.Failed && Result.NodesExpanded <= 2) LogStartDiagnostics(_startCell);
+
+                // 展开过节点却只走到 partial/failed：再记一条摘要，摊开"最远走到哪、四个方向各被哪条判据挡住"。
+                // 这是回答"只显示一小段到底是算路算不动、还是渲染没画出来"的唯一凭据（展开 ≤2 的那条在上一行）。
+                if ((phase == SearchPhase.Partial || phase == SearchPhase.Failed) && Result.NodesExpanded > 2)
+                    LogStallSummary();
             }
             catch (Exception e)
             {
@@ -252,6 +257,33 @@ namespace Live.Modules.World.Path
                     + " jumpLevels=" + JumpLevels + geom + " neighbours:" + neighbours);
             }
             catch (Exception e) { WorldLog.Once("path.diag", e); }
+        }
+
+        /// <summary>
+        /// partial/failed 摘要：status、展开数、best-so-far 的格子与"还差多远"，以及四个方向
+        /// （左/右/上/下）各被哪条判据挡住的计数（solid = 实心墙，fits = 放不下碰撞箱，foot = 悬空无落脚，
+        /// oob = 越界，deep = 超过 MaxFall）。计数口径见 MoveSet.BlockStats：按"探测量"计，不是节点数。
+        /// </summary>
+        private static void LogStallSummary()
+        {
+            try
+            {
+                AStar search = _search;
+                if (search == null) return;   // 被 Stop / Invalidate 抢先清掉的竞态：没有现场就不编一条
+
+                Vector2Int best;
+                bool hasBest = search.TryGetBest(out best);
+                // 距离直接用目标自己的启发式（格数），不要用节点里缓存的那个：那个乘过 HeuristicScale
+                float dist = hasBest && Goal != null ? Goal.Heuristic(best.x, best.y) : -1f;
+
+                WorldLog.Info("[Path] 摘要 status=" + Status + " nodes=" + Result.NodesExpanded
+                    + " cells=" + Result.Cells.Count
+                    + " best=" + (hasBest ? best.x + "," + best.y : "none")
+                    + " dist=" + dist.ToString("F1")
+                    + " jumpLevels=" + JumpLevels + " wallJumpLevels=" + search.WallJumpLevels
+                    + search.Blocks.Describe());
+            }
+            catch (Exception e) { WorldLog.Once("path.stall", e); }
         }
 
         private static string Code(SearchPhase phase)

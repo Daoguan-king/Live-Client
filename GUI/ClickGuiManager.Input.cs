@@ -55,14 +55,36 @@ namespace Live.GUI
 
         // ───────────────────────────── 键盘 ─────────────────────────────
 
+        /// <summary>
+        /// 捕获期间接受键盘与鼠标键：以前只认 KeyDown，所以中键/侧键这类鼠标键永远绑不上
+        /// （用户反馈「中键绑定不了」就是这个）。MouseDown 与启动捕获同帧时要忽略——否则
+        /// 点住键位行的那一下会被当成要绑的键。
+        /// </summary>
+        private static KeyCode CaptureKeyFrom(Event e)
+        {
+            if (e.type == EventType.KeyDown) return e.keyCode;
+            if (e.type == EventType.MouseDown)
+            {
+                switch (e.button)
+                {
+                    case 0: return KeyCode.Mouse0;
+                    case 1: return KeyCode.Mouse1;
+                    case 2: return KeyCode.Mouse2;
+                    case 3: return KeyCode.Mouse3;
+                    case 4: return KeyCode.Mouse4;
+                    default: return KeyCode.None;
+                }
+            }
+            return KeyCode.None;
+        }
+
         private void HandleKeyboard(Event e)
         {
-            if (e.type != EventType.KeyDown) return;
-
             if (_ctx.Capture != CaptureKind.None)
             {
-                KeyCode key = e.keyCode;
+                KeyCode key = CaptureKeyFrom(e);
                 if (key == KeyCode.None) return;
+                if (e.type == EventType.MouseDown && _ctx.CaptureFrame == Time.frameCount) return;
 
                 e.Use();
 
@@ -93,6 +115,8 @@ namespace Live.GUI
                 _ctx.CaptureTarget = null;
                 return;
             }
+
+            if (e.type != EventType.KeyDown) return;
 
             TextSetting editing = _ctx.EditingText;
             if (editing == null)

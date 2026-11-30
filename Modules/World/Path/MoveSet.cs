@@ -3,6 +3,87 @@ using UnityEngine;
 
 namespace Live.Modules.World.Path
 {
+    /// <summary>边生成时探测的方向（只用于诊断计数；与 MoveKind 的语义无关：蹬墙跳记 Up，坠落记它落的那一列）。</summary>
+    internal enum ProbeDir
+    {
+        None = -1,
+        Left = 0,
+        Right = 1,
+        Up = 2,
+        Down = 3,
+    }
+
+    /// <summary>邻格被挡住的第一条判据，枚举顺序就是 MoveSet.Probe 的判定顺序。</summary>
+    internal enum BlockReason
+    {
+        OutOfBounds = 0,
+        Solid = 1,
+        NoFits = 2,
+        NoFooting = 3,
+
+        /// <summary>下落超过 MaxFall 还没落到能站住的格：不是被地形挡住，是被设置拦住。</summary>
+        TooDeep = 4,
+    }
+
+    /// <summary>
+    /// 一条 Break 边要挖开的格：沿同一方向连续，第 i 格 = (X + i * Dx, Y)。
+    /// 只描述"挖哪里"，不描述"怎么挖"—— 算法层只算路，真挖是执行层的事。
+    /// </summary>
+    internal struct BreakRun
+    {
+        public int Count;
+        public int X;
+        public int Y;
+        public int Dx;
+
+        internal void CellAt(int i, out int x, out int y)
+        {
+            x = X + i * Dx;
+            y = Y;
+        }
+    }
+
+    /// <summary>
+    /// 一次搜索里"四个方向各被哪条判据挡住"的计数。只为一件事存在：partial/failed 时回答
+    /// "只走了一小段，是算路算不动、还是渲染没画出来"—— 哪条判据的计数压倒性多，瓶颈就是它。
+    /// 计数单位是**探测量**（同一节点的同一方向可能探多次：跳 1 格、跳 2 格各探一次），不是节点数。
+    /// </summary>
+    internal sealed class BlockStats
+    {
+        private const int DirCount = 4;
+        private const int ReasonCount = 5;
+
+        private readonly int[] _counts = new int[DirCount * ReasonCount];
+
+        internal void Note(ProbeDir dir, BlockReason reason)
+        {
+            if (dir == ProbeDir.None) return;
+            _counts[(int)dir * ReasonCount + (int)reason]++;
+        }
+
+        internal int Get(ProbeDir dir, BlockReason reason)
+        {
+            if (dir == ProbeDir.None) return 0;
+            return _counts[(int)dir * ReasonCount + (int)reason];
+        }
+
+        /// <summary>四个方向 × 五条判据压成一行：日志里一屏放得下，眼睛能横着比。</summary>
+        internal string Describe()
+        {
+            return " blocks L[" + One(ProbeDir.Left) + "] R[" + One(ProbeDir.Right)
+                 + "] U[" + One(ProbeDir.Up) + "] D[" + One(ProbeDir.Down) + "]";
+        }
+
+        private string One(ProbeDir dir)
+        {
+            return "solid=" + Get(dir, BlockReason.Solid)
+                 + " fits=" + Get(dir, BlockReason.NoFits)
+                 + " foot=" + Get(dir, BlockReason.NoFooting)
+                 + " oob=" + Get(dir, BlockReason.OutOfBounds)
+                 + " deep=" + Get(dir, BlockReason.TooDeep);
+        }
+    }
+
     /// <summary>
     /// 一条可执行边（父格 → 子格）。AStar 只负责松弛，'能不能走'全部在这里判定：
     /// 判据与代价只有一处，改规则不会两边漂移（Baritone 的 Moves.apply 纯函数同构，Moves.java:348-356）。
@@ -16,13 +97,18 @@ namespace Live.Modules.World.Path
 
         /// <summary>目标格只能蹲着才放得下：执行期要按住蹲伏，读数/可视化也用它。</summary>
         public bool NeedsCrouch;
+
+        /// <summary>Kind == Break 时要挖开的格（Count = 0 表示这条边不挖任何东西）。</summary>
+        public BreakRun Breaks;
     }
 
     /// <summary>
     /// 2D 邻居表：Baritone 的 22 项 Moves 注册表在 2D 里退化成
-    /// 走 / 上台阶 / 走下边缘坠落 / 攀爬 / 游泳 / 对角（PATHFINDING.md 一·1.6 第 1 点）。
+    /// 走 / 上台阶 / 走下边缘坠落 / 攀爬 / 游泳 / 对角（PATHFINDING.md 一·1.6 第 1 点），
+    /// 外加三种本游戏真实存在的移动：贴墙下滑（WallSlide）、蹬墙跳（WallJump）、挖开厚墙（Break）。
     /// 只依赖 IPathWorld，不碰 transform —— 所有'能不能'都由 world 的判据回答，
     /// 这样物理口径变了只改 GamePathWorld，算法层不动。
+    /// 三种新移动的共同前提：判据全在这里，代价全走 MoveCosts，开关关掉就等于不存在。
     /// </summary>
     internal sealed class MoveSet
     {
@@ -35,6 +121,12 @@ namespace Live.Modules.World.Path
         /// <summary>sqrt(1/2)：把"走一条对角（√2 世界单位）"的代价换算成每世界单位的代价。</summary>
         private const float InvSqrt2 = 0.70710678f;
 
+        /// <summary>
+        /// 一次 Break 边最多挖穿几格。3 是经验上限：1 格厚墙很常见，2~3 格是挨着的外墙，
+        /// 再厚就不如绕路（每格的 BreakCost 本来就已经很贵，条数再放开只会让 A* 在墙里乱钻）。
+        /// </summary>
+        private const int MaxBreakRun = 3;
+
         private readonly IPathWorld _world;
         private readonly MoveCosts _costs;
         private readonly int _minX;
@@ -44,6 +136,12 @@ namespace Live.Modules.World.Path
 
         /// <summary>实际能跳上去的格数（0 = 跳不动）：由 JumpSpeed/Gravity 反推，不信任 MaxJumpUp。</summary>
         private readonly int _jumpLevels;
+
+        /// <summary>蹬墙跳能上升的格数（0 = 不规划）：近似值 = _jumpLevels + 1，再被 MaxWallJumpUp 夹住。</summary>
+        private readonly int _wallJumpLevels;
+
+        /// <summary>四方向判据计数：只有 partial/failed 的诊断日志读它，不参与任何判定。</summary>
+        private readonly BlockStats _blocks = new BlockStats();
 
         /// <summary>可呼吸为 false 的液体的代价倍率（1 = 不加权，等价关闭）。</summary>
         private readonly float _suffocateWeight;
@@ -71,7 +169,17 @@ namespace Live.Modules.World.Path
             int cap = Mathf.Max(0, costs.MaxJumpUp);
             _jumpLevels = costs.AllowJump ? Mathf.Clamp(physical, 0, cap) : 0;
 
-            _heuristicScale = BuildHeuristicScale(costs);
+            // 蹬墙跳 = "比普通跳多上升 1 格"。这个 +1 是**近似**，不是实测：Body::Jump 里蹬墙跳写的竖直速度
+            // 与普通跳相同（IL_0435-0456: velocity = (away.x * actualJumpSpeed, actualJumpSpeed * mult)），
+            // 真正能"更高"是因为可以连续蹬墙 —— 每次起跳都把 v.y 重新拉满，所以一列里净上升可以远超单跳。
+            // 这里只保守地多给 1 格；调用方把 AllowWallJump 关掉就完全回到普通跳。
+            // 前提照旧：允许跳、且真的跳得动（_jumpLevels > 0），否则"多 1 格"就成了凭空的梯子。
+            int wallCap = Mathf.Max(0, costs.MaxWallJumpUp);
+            _wallJumpLevels = costs.AllowJump && costs.AllowWallJump && _jumpLevels > 0
+                ? Mathf.Clamp(_jumpLevels + 1, 0, wallCap)
+                : 0;
+
+            _heuristicScale = BuildHeuristicScale(costs, _wallJumpLevels);
         }
 
         /// <summary>每世界单位的最小移动代价（见 PATHFINDING 一·1.4：启发式必须是下界才 admissible）。</summary>
@@ -79,7 +187,11 @@ namespace Live.Modules.World.Path
 
         internal int JumpLevels { get { return _jumpLevels; } }
 
-        private static float BuildHeuristicScale(MoveCosts costs)
+        internal int WallJumpLevels { get { return _wallJumpLevels; } }
+
+        internal BlockStats Blocks { get { return _blocks; } }
+
+        private static float BuildHeuristicScale(MoveCosts costs, int wallLevels)
         {
             float scale = float.MaxValue;
             if (costs.AllowWalk) scale = Mathf.Min(scale, costs.WalkCost);
@@ -89,6 +201,17 @@ namespace Live.Modules.World.Path
             // 跳一格同时水平挪一格 ≈ √2 世界单位，代价 max(跳,走)：按每单位折算才是下界
             if (costs.AllowJump) scale = Mathf.Min(scale, costs.JumpCost * InvSqrt2);
             if (costs.AllowDiagonal) scale = Mathf.Min(scale, costs.DiagonalCost * InvSqrt2);
+            // 贴墙下滑每格走 1 个世界单位，每单位的代价就是 WallSlideCost
+            if (costs.AllowWallSlide) scale = Mathf.Min(scale, costs.WallSlideCost);
+            // 蹬墙跳：代价 max(WallJumpCost*up, WalkCost)、距离 √(1+up²)，两种主导情形各取一个下界再取小
+            // （up 只到 wallLevels，WalkCost 主导时最松的一档是 up 最大的那一格，不按它折算就会高估）
+            if (costs.AllowWallJump && costs.AllowJump && wallLevels > 0)
+            {
+                scale = Mathf.Min(scale, costs.WallJumpCost * InvSqrt2);
+                scale = Mathf.Min(scale, costs.WalkCost / Mathf.Sqrt(1f + wallLevels * wallLevels));
+            }
+            // 挖开：挖 broken 格横走 broken+1 格，单位代价 = BreakCost*broken/(broken+1)，最小在 broken=1 处
+            if (costs.AllowBreak) scale = Mathf.Min(scale, costs.BreakCost * 0.5f);
             // 全关（scale 始终是初值）：启发式恒 0，退化成 Dijkstra —— 此时本来也没有可走的边
             if (scale == float.MaxValue || scale < 0f) return 0f;
             return scale;
@@ -106,14 +229,26 @@ namespace Live.Modules.World.Path
             float top = 0f;
             bool hereClimb = here == CellKind.Climbable && _world.TryGetClimb(x, y, out bottom, out top);
 
+            bool hereFooting = _world.HasFooting(x, y);
+
             // 起跳门禁：水里不能起跳（MovementParkour.java:101-103），离地/悬空也不行
-            bool canJump = _jumpLevels > 0 && !hereLiquid && (hereClimb || _world.HasFooting(x, y));
+            bool canJump = _jumpLevels > 0 && !hereLiquid && (hereClimb || hereFooting);
+            // 蹬墙跳额外要求"有落脚面"（贴墙悬空时蹬不出去，只能往下滑）
+            bool canWallJump = _wallJumpLevels > 0 && !hereLiquid && hereFooting;
 
             for (int dir = -1; dir <= 1; dir += 2)
             {
                 AddStep(x, y, dir, hereLiquid, into);
                 if (canJump) AddJumpUp(x, y, dir, into);
+                // x+dir 是墙（贴墙）时，人往**反方向**蹬出去：Body::Jump IL_034c-0360 先取 Vector2.left，
+                // canWalljumpLeft 成立才换成 Vector2.right —— 也就是蹬离墙的那一侧。
+                if (canWallJump && IsWall(x + dir, y)) AddWallJump(x, y, -dir, into);
             }
+
+            // 贴墙下滑：顺着自己这一列往下，不横移。站立格的正下方就是地板（HasFooting 的探针只到格底），
+            // 所以这条判据从站立格出发一定落空；真正生效的是"贴着墙悬在半空"的格
+            // （起点在空中、可攀物上、液面以上等）。
+            if (_costs.AllowWallSlide && !hereLiquid) AddFallOrSlide(x, y, 0, false, into);
 
             // 攀爬：上下各一格，攀爬途中不要求落脚（PATHFINDING 2.5：可攀物是一维折线）
             if (hereClimb && _costs.AllowClimb)
@@ -141,7 +276,13 @@ namespace Live.Modules.World.Path
         private void AddStep(int x, int y, int dx, bool hereLiquid, List<MoveEdge> into)
         {
             int nx = x + dx;
-            if (!TryPass(nx, y, out bool crouch)) return;
+            ProbeDir dir = dx < 0 ? ProbeDir.Left : ProbeDir.Right;
+            if (!Probe(nx, y, dir, out bool crouch))
+            {
+                // 实心墙：允许挖开时沿同一方向挖一条隧道穿过去（只算路，不真挖）
+                if (_costs.AllowBreak && !hereLiquid && IsWall(nx, y)) AddBreak(x, y, dx, dir, into);
+                return;
+            }
 
             CellKind kind = _world.KindOf(nx, y);
             if (kind == CellKind.Liquid)
@@ -160,10 +301,10 @@ namespace Live.Modules.World.Path
                 return;
             }
 
-            // 走下边缘：水平一步 + 自由落体到落地，两段都计费（MovementDescend / MovementFall 的形状）
-            if (!_costs.AllowWalk || !_costs.AllowFall) return;
-            if (!TryFall(nx, y, out int landingY, out int cells, out bool landingCrouch)) return;
-            Add(into, nx, landingY, _costs.WalkCost + _costs.FallCost * cells, MoveKind.Fall, landingCrouch);
+            // 走下边缘：水平一步 + 落到落地格，两段都计费（MovementDescend / MovementFall 的形状）。
+            // 落的那一列旁边有墙就改成贴墙下滑，见 AddFallOrSlide。
+            if (!_costs.AllowWalk) return;
+            AddFallOrSlide(nx, y, dx, true, into);
         }
 
         private void AddJumpUp(int x, int y, int dx, List<MoveEdge> into)
@@ -174,9 +315,13 @@ namespace Live.Modules.World.Path
                 int ny = y + up;
                 // 放不下/实心就跳过这一档，不能 return：2 格高的沿口恰好让 up=1 那格是墙，
                 // 但 up=2 的台面是通的 —— 照物理算，人是斜着越过墙角的，不是垂直穿过那一格。
-                if (!TryPass(nx, ny, out bool crouch)) continue;
+                if (!Probe(nx, ny, ProbeDir.Up, out bool crouch)) continue;
                 // 这一格站不住（有净空的空档）：跳过，继续看更高一格能不能站
-                if (!Standable(nx, ny)) continue;
+                if (!Standable(nx, ny))
+                {
+                    _blocks.Note(ProbeDir.Up, BlockReason.NoFooting);
+                    continue;
+                }
 
                 // 代价形状照 MovementAscend.java:127 的 max(跳, 走)，多上升一格再加一份跳成本
                 float cost = Mathf.Max(_costs.JumpCost * up, _costs.WalkCost);
@@ -223,14 +368,144 @@ namespace Live.Modules.World.Path
             Add(into, nx, ny, _costs.DiagonalCost, MoveKind.Diagonal, crouch);
         }
 
-        /// <summary>该格能不能放得下碰撞箱：边界当墙 + 非 Solid + Fits。</summary>
-        internal bool TryPass(int x, int y, out bool needsCrouch)
+        /// <summary>
+        /// 蹬墙跳：贴着一侧的墙（x+wall 方向有墙）起跳，人往**反方向**（dx = -wall）蹬出去，多上升 1 格。
+        ///
+        /// 这是近似，不是实测：Body::Jump 给蹬墙跳写的竖直速度与普通跳一样
+        /// （IL_0435-0456: velocity = (away.x * actualJumpSpeed, actualJumpSpeed * mult)），
+        /// "更高"来自可以连续蹬墙 —— 每次起跳都把 v.y 重新拉满。这里只保守地多给 1 格（_wallJumpLevels）。
+        /// 上升 up 格付 up 份代价：一档一价，否则 1 格与 2 格同价会让 A* 无脑偏好最高那一档。
+        /// </summary>
+        private void AddWallJump(int x, int y, int dx, List<MoveEdge> into)
+        {
+            for (int up = 1; up <= _wallJumpLevels; up++)
+            {
+                int nx = x + dx;
+                int ny = y + up;
+                if (!Probe(nx, ny, ProbeDir.Up, out bool crouch)) continue;
+                if (!Standable(nx, ny))
+                {
+                    _blocks.Note(ProbeDir.Up, BlockReason.NoFooting);
+                    continue;
+                }
+
+                Add(into, nx, ny, Mathf.Max(_costs.WallJumpCost * up, _costs.WalkCost), MoveKind.WallJump, crouch);
+            }
+        }
+
+        /// <summary>
+        /// 从 (sx, fromY) 往下落到落地格：这一列旁边有墙面就贴墙下滑，否则自由落体。
+        /// 两条只生成一条边 —— 贴墙时人是"滑"下去的，不是"可选地摔"下去（WallSlideCost &gt; FallCost
+        /// 正好也是"下滑比自由落体慢"）；withWalk 表示这条边前面还有一步横移要付 WalkCost。
+        /// AllowFall 只管自由落体，AllowWallSlide 独立管下滑："关掉落、留下滑"是有意的组合
+        /// （贴着墙往下滑是安全的下法，这正是用户关掉落时想要的那一种）。
+        /// </summary>
+        private void AddFallOrSlide(int sx, int fromY, int dx, bool withWalk, List<MoveEdge> into)
+        {
+            ProbeDir dir = dx < 0 ? ProbeDir.Left : (dx > 0 ? ProbeDir.Right : ProbeDir.Down);
+            if (!TryFall(sx, fromY, dir, out int landingY, out int cells, out bool landingCrouch)) return;
+
+            bool slide = _costs.AllowWallSlide && WallAlong(sx, fromY, landingY);
+            if (!slide && !_costs.AllowFall) return;
+
+            float cost = slide ? _costs.WallSlideCost * cells : _costs.FallCost * cells;
+            if (withWalk) cost += _costs.WalkCost;
+            Add(into, sx, landingY, cost, slide ? MoveKind.WallSlide : MoveKind.Fall, landingCrouch);
+        }
+
+        /// <summary>
+        /// 挖开厚墙穿过去：从 (x,y) 沿同一方向扫描，连续最多 MaxBreakRun 个可挖实心块之后的**第一格**
+        /// 必须是能站住的空地。代价只算破坏量（BreakCost × 挖开格数）—— 走路/坠落那一段已经被隧道吃掉了。
+        /// 只算路：被挖格写进 MoveEdge.Breaks 交给上层，这里不做任何破坏。
+        /// </summary>
+        private void AddBreak(int x, int y, int dx, ProbeDir dir, List<MoveEdge> into)
+        {
+            int broken = 0;
+            for (int i = 1; i <= MaxBreakRun + 1; i++)
+            {
+                int nx = x + dx * i;
+                if (nx < _minX || nx > _maxX)
+                {
+                    _blocks.Note(dir, BlockReason.OutOfBounds);
+                    return;
+                }
+
+                if (_world.KindOf(nx, y) == CellKind.Solid)
+                {
+                    // 第 MaxBreakRun+1 格还是实心：超过一次能挖穿的厚度，整条边作废
+                    if (i > MaxBreakRun || !_world.IsBreakable(nx, y))
+                    {
+                        _blocks.Note(dir, BlockReason.Solid);
+                        return;
+                    }
+                    broken = i;
+                    continue;
+                }
+
+                if (broken == 0) return;   // 一格都没挖：这属于普通走/坠落，别在这里重复生成
+                if (!Probe(nx, y, dir, out bool crouch)) return;
+                if (!Standable(nx, y))
+                {
+                    _blocks.Note(dir, BlockReason.NoFooting);
+                    return;
+                }
+
+                Add(into, nx, y, _costs.BreakCost * broken, MoveKind.Break, crouch,
+                    new BreakRun { Count = broken, X = x + dx, Y = y, Dx = dx });
+                return;
+            }
+        }
+
+        /// <summary>该格是不是实心地形。越界**不算**墙：世界外沿不该被当成可以蹬/可以贴的面。</summary>
+        private bool IsWall(int x, int y)
+        {
+            if (x < _minX || x > _maxX || y < _minY || y > _maxY) return false;
+            return _world.KindOf(x, y) == CellKind.Solid;
+        }
+
+        /// <summary>
+        /// 这一列从 fromY 落到 toY 的途中，两侧有没有面可以贴。只要求"有一段"而不是"整段连续"：
+        /// 从台沿外侧跳下来时，只有台体侧面（比落点高一格）是实心的，整段连续会把这种最常见的下滑漏掉。
+        /// </summary>
+        private bool WallAlong(int sx, int fromY, int toY)
+        {
+            for (int lvl = toY; lvl < fromY; lvl++)
+            {
+                if (IsWall(sx - 1, lvl) || IsWall(sx + 1, lvl)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 判定一个邻格能不能通过，并把"被哪条判据挡住"记进计数（dir == None 时只判不记）。
+        /// 判定顺序即 BlockReason 的顺序，所以每格只记第一条命中的判据。
+        /// </summary>
+        private bool Probe(int x, int y, ProbeDir dir, out bool needsCrouch)
         {
             needsCrouch = false;
             // 越界当墙：GetBlock 会静默 clamp（PATHFINDING 2.1），不自己拦就会把'世界外'规划成可走
-            if (x < _minX || x > _maxX || y < _minY || y > _maxY) return false;
-            if (_world.KindOf(x, y) == CellKind.Solid) return false;
-            return _world.Fits(x, y, out needsCrouch);
+            if (x < _minX || x > _maxX || y < _minY || y > _maxY)
+            {
+                _blocks.Note(dir, BlockReason.OutOfBounds);
+                return false;
+            }
+            if (_world.KindOf(x, y) == CellKind.Solid)
+            {
+                _blocks.Note(dir, BlockReason.Solid);
+                return false;
+            }
+            if (!_world.Fits(x, y, out needsCrouch))
+            {
+                _blocks.Note(dir, BlockReason.NoFits);
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>该格能不能放得下碰撞箱：边界当墙 + 非 Solid + Fits。供 AStar 复核终点用，不计数。</summary>
+        internal bool TryPass(int x, int y, out bool needsCrouch)
+        {
+            return Probe(x, y, ProbeDir.None, out needsCrouch);
         }
 
         /// <summary>可停留：有落脚面 / 液体里 / 挂在可攀物上（PATHFINDING 三·solidity 那行）。</summary>
@@ -244,8 +519,8 @@ namespace Live.Modules.World.Path
             return kind == CellKind.Climbable && _world.TryGetClimb(x, y, out bottom, out top);
         }
 
-        /// <summary>从 (sx, sy) 这一格往下落，直到第一个能站住的格子；按格数返回路程。</summary>
-        private bool TryFall(int sx, int sy, out int landingY, out int cells, out bool needsCrouch)
+        /// <summary>从 (sx, sy) 这一格往下落，直到第一个能站住的格子；按格数返回路程。失败原因记进 dir 方向的计数。</summary>
+        private bool TryFall(int sx, int sy, ProbeDir dir, out int landingY, out int cells, out bool needsCrouch)
         {
             landingY = sy;
             cells = 0;
@@ -256,14 +531,28 @@ namespace Live.Modules.World.Path
             while (true)
             {
                 int ny = landingY - 1;
-                if (ny < _minY) return false;
-                // 落体途中任一格放不下 -> 整段不可行（不给自己留半空穿模的容错）
-                if (!_world.Fits(sx, ny, out bool crouch)) return false;
+                if (ny < _minY)
+                {
+                    if (cells > 0) _blocks.Note(dir, BlockReason.OutOfBounds);
+                    return false;
+                }
+                // 落体途中任一格放不下 -> 整段不可行（不给自己留半空穿模的容错）。
+                // 站在地板上时正下方那格就是地板，这条每次都会命中 —— 只统计"已经落了一格以上"的卡住，
+                // 否则日志里的计数一半只是"脚下有地"，把真正的瓶颈淹掉。
+                if (!_world.Fits(sx, ny, out bool crouch))
+                {
+                    if (cells > 0) _blocks.Note(dir, BlockReason.NoFits);
+                    return false;
+                }
 
                 landingY = ny;
                 needsCrouch = crouch;
                 cells++;
-                if (!unlimited && cells > _costs.MaxFall) return false;
+                if (!unlimited && cells > _costs.MaxFall)
+                {
+                    _blocks.Note(dir, BlockReason.TooDeep);
+                    return false;
+                }
                 if (Standable(sx, landingY)) return true;
             }
         }
@@ -279,9 +568,17 @@ namespace Live.Modules.World.Path
 
         private void Add(List<MoveEdge> into, int x, int y, float cost, MoveKind kind, bool needsCrouch)
         {
+            Add(into, x, y, cost, kind, needsCrouch, new BreakRun());
+        }
+
+        private void Add(List<MoveEdge> into, int x, int y, float cost, MoveKind kind, bool needsCrouch, BreakRun breaks)
+        {
             float total = cost + _costs.StepPenalty;
             if (total < 0f) total = 0f;
-            into.Add(new MoveEdge { X = x, Y = y, Cost = total, Kind = kind, NeedsCrouch = needsCrouch });
+            into.Add(new MoveEdge
+            {
+                X = x, Y = y, Cost = total, Kind = kind, NeedsCrouch = needsCrouch, Breaks = breaks
+            });
         }
     }
 }

@@ -53,6 +53,12 @@ namespace Live.Modules.World.Path
 
             /// <summary>-1 = 不在 open set：出堆即关闭，出堆后又被改善的节点会重新插入（Baritone 也没有 closed 集合）。</summary>
             public int HeapPos;
+
+            /// <summary>走到本格用的是哪种动作（WallSlide / WallJump / Break 的读数与可视化靠它）。</summary>
+            public MoveKind Kind;
+
+            /// <summary>本格的 Break 边要挖的格在 _breakRuns 里的下标；-1 = 这条边不用挖。</summary>
+            public int BreakRef;
         }
 
         private readonly PathGoal _goal;
@@ -67,6 +73,16 @@ namespace Live.Modules.World.Path
         private int _heapCount;
 
         private readonly Dictionary<long, int> _cellToNode = new Dictionary<long, int>(1024);
+
+        /// <summary>
+        /// Break 边的被挖格单独放池里，不塞进 Node：一个 BreakRun 是 16 字节，30 万节点上限下 Node 数组
+        /// 会多出约 5MB，而 Break 边在整张表里只占极小一部分。重松弛时旧条目不回收（只增不减），
+        /// 数量级 = Break 边的松弛次数，远小于节点数。
+        /// </summary>
+        private readonly List<BreakRun> _breakRuns = new List<BreakRun>(16);
+
+        /// <summary>FillResult 里给 BreakCells 去重用（"同格去重"）。只在回溯时用一次。</summary>
+        private readonly HashSet<long> _breakSeen = new HashSet<long>();
         private readonly List<MoveEdge> _edges = new List<MoveEdge>(24);
         private readonly List<int> _chain = new List<int>(64);
         private readonly Stopwatch _clock = new Stopwatch();
@@ -106,6 +122,23 @@ namespace Live.Modules.World.Path
         internal int NodesCreated { get { return _nodeCount; } }
 
         internal int JumpLevels { get { return _moves.JumpLevels; } }
+
+        internal int WallJumpLevels { get { return _moves.WallJumpLevels; } }
+
+        /// <summary>四方向判据计数：partial/failed 的诊断摘要读它。</summary>
+        internal BlockStats Blocks { get { return _moves.Blocks; } }
+
+        /// <summary>best-so-far 的格子（没走到目标时"最远走到哪"）：诊断摘要用。</summary>
+        internal bool TryGetBest(out Vector2Int cell)
+        {
+            if (_bestNode < 0)
+            {
+                cell = default(Vector2Int);
+                return false;
+            }
+            cell = new Vector2Int(_nodes[_bestNode].X, _nodes[_bestNode].Y);
+            return true;
+        }
 
         /// <summary>
         /// 推进搜索：最多展开 maxNodesThisTick 个节点，且本次调用耗时不超过 timeBudgetMs。
@@ -169,14 +202,45 @@ namespace Live.Modules.World.Path
                 if (_chain.Count > _nodeCount) break;   // 防御：父指针成环时不要死循环
             }
 
-            // 上溯得到的是终点→起点，倒序写入（Path.java:79-86, 103-105）
+            // 上溯得到的是终点→起点，倒序写入（Path.java:79-86, 103-105）。
+            // 严格按父链一环一环走，不跳环：每一格就是链上的一节。只有"一条边跨多格"是设计上的原子动作
+            // （坠落/下滑/挖隧道），中间那些格是空气或要被挖开的方块 —— 后者由 BreakCells 如实报出来。
+            _breakSeen.Clear();
             for (int i = _chain.Count - 1; i >= 0; i--)
             {
-                into.Cells.Add(new Vector2Int(_nodes[_chain[i]].X, _nodes[_chain[i]].Y));
+                int node = _chain[i];
+                into.Cells.Add(new Vector2Int(_nodes[node].X, _nodes[node].Y));
+
+                // i 的父格是链上的 i+1：这一格是通过 i+1 → i 那条边进来的，它的被挖格属于这一段。
+                // 判据用 Kind（这条边的动作）而不是 BreakRef：动作是语义，池下标只是载荷。
+                if (i < _chain.Count - 1 && _nodes[node].Kind == MoveKind.Break)
+                    AppendBreaks(into, _nodes[node].BreakRef);
             }
 
             into.Cost = _nodes[end].Cost;
             into.Found = _phase == SearchPhase.Found;
+        }
+
+        /// <summary>记一条 Break 边要挖的格，返回它在池里的下标（池只增不减，见 _breakRuns 注释）。</summary>
+        private int AllocBreak(BreakRun run)
+        {
+            _breakRuns.Add(run);
+            return _breakRuns.Count - 1;
+        }
+
+        /// <summary>按路径顺序追加被挖格，同格只留第一次（一条路径理论上不该重复挖同一格，去重是防御）。</summary>
+        private void AppendBreaks(PathResult into, int refIndex)
+        {
+            if (refIndex < 0 || refIndex >= _breakRuns.Count) return;
+            BreakRun run = _breakRuns[refIndex];
+            for (int i = 0; i < run.Count; i++)
+            {
+                int bx;
+                int by;
+                run.CellAt(i, out bx, out by);
+                long key = ((long)bx << 32) | (uint)by;
+                if (_breakSeen.Add(key)) into.BreakCells.Add(new Vector2Int(bx, by));
+            }
         }
 
         private void Relax(int current)
@@ -198,6 +262,9 @@ namespace Live.Modules.World.Path
                 _nodes[neighbor].Cost = tentative;
                 _nodes[neighbor].ParentIndex = current;
                 _nodes[neighbor].Combined = tentative + _nodes[neighbor].EstToGoal * _weight;
+                // 动作与被挖格跟着父指针一起换：回溯时这条边就是最终路径上的一段
+                _nodes[neighbor].Kind = edge.Kind;
+                _nodes[neighbor].BreakRef = edge.Breaks.Count > 0 ? AllocBreak(edge.Breaks) : -1;
 
                 // 已在堆里 -> decrease-key；否则插入（出堆后又被改善的节点会重新插入，Baritone 同）
                 if (_nodes[neighbor].HeapPos != -1) SiftUp(_nodes[neighbor].HeapPos);
@@ -256,6 +323,8 @@ namespace Live.Modules.World.Path
             _nodes[index].Combined = float.MaxValue;
             _nodes[index].ParentIndex = -1;
             _nodes[index].HeapPos = -1;
+            _nodes[index].Kind = MoveKind.Walk;
+            _nodes[index].BreakRef = -1;
             _cellToNode[key] = index;
             return index;
         }
