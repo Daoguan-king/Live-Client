@@ -103,6 +103,10 @@ namespace Live.GUI
         /// </summary>
         internal static bool SelectAll { get; set; }
 
+        /// <summary>界面设置的「滚轮反转」当前值：HUD 面板（寻路快速导航）也要遵循同一份语义，
+        /// 否则同一个手里滚轮，在 ClickGUI 里是反的、在 HUD 面板里是正的。</summary>
+        internal static bool ScrollInverted { get; private set; }
+
         // ───────────────────────────── 生命周期 ─────────────────────────────
 
         public void Toggle()

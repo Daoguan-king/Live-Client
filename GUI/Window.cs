@@ -60,8 +60,10 @@ namespace Live.GUI
         internal int EditFrame;
 
         internal CaptureKind Capture = CaptureKind.None;
-        internal KeybindSetting CaptureTarget;
+
+        /// <summary>进入捕获/编辑的那一帧：同帧的鼠标/按键事件属于「点住那一行」本身，不能当成要绑的键。</summary>
         internal int CaptureFrame;
+        internal KeybindSetting CaptureTarget;
 
         internal bool IsExpanded(string moduleKey)
         {

@@ -127,7 +127,10 @@ namespace Live.GUI
             ctx.Mouse = e.mousePosition;
             ctx.MouseConsumed = e.type == EventType.Used;
             ctx.Current = null;
-            ctx.InvertScroll = _scrollInvertSetting.Value; // 滚轮方向的唯一写入点（Window.cs 里唯一读取点）
+            // 滚轮方向的唯一写入点（Window.cs 里唯一读取点）；同步一份给 HUD 面板读。
+            bool invert = _scrollInvertSetting.Value;
+            ctx.InvertScroll = invert;
+            ScrollInverted = invert;
 
             // 兜底：滑条被折叠/滚动出界时收不到 MouseUp，全局在 MouseUp 处释放拖拽锁。
             if (e.type == EventType.MouseUp)

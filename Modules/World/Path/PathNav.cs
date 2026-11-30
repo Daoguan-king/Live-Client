@@ -30,6 +30,8 @@ namespace Live.Modules.World.Path
 
         private const float WidthBase = 340f;   // 面板宽基准（逻辑像素 × Theme.Scale）
         private const int ListRows = 8;         // 列表可见行数，超出用滚轮
+        private const int HintRows = 3;         // 主页提示行数：#help 这类多行输出至少能看个开头
+        private const int MaxCommandLength = 200;
 
         private Page _page = Page.Main;
         private bool _open;
@@ -41,12 +43,13 @@ namespace Live.Modules.World.Path
         private int _escFrame = -1;
         private readonly TextInput _x = new TextInput();
         private readonly TextInput _y = new TextInput();
+        /// <summary>主页底部的命令行（与终端 # 命令同一份解析，见 PathCommands.TryExecuteLine）。</summary>
+        private readonly TextInput _cmd = new TextInput();
 
-        // 物品页：左列分类 → 右列条目（_ids / _cells 与 _rows 一一对应）
+        // 物品页：左列分类 → 右列条目（_ids 与 _rows 一一对应；生物页只用 _rows，按标签去重）
         private readonly List<string> _categories = new List<string>();
         private readonly List<string> _rows = new List<string>();
         private readonly List<string> _ids = new List<string>();
-        private readonly List<Vector2Int> _cells = new List<Vector2Int>();
         private int _categoryIndex;
         private int _categoryScroll;
         private int _rowScroll;
@@ -57,6 +60,12 @@ namespace Live.Modules.World.Path
         internal bool IsOpen => _open;
 
         /// <summary>
+        /// 面板里有文本框正在接收键盘（XY 两个框或命令行）。
+        /// Baritone 用它屏蔽热键：默认热键是字母 K，否则在命令行里打一个 k 就把面板关了。
+        /// </summary>
+        internal bool CapturingText => _x.Focus || _y.Focus || _cmd.Focus;
+
+        /// <summary>
         /// Esc 的唯一实现：正在编辑 → 只取消聚焦；否则关面板。模块 OnUpdate 与面板 Draw 都会调，
         /// 帧锁保证一次按键只处理一次（OnUpdate 先跑，OnGUI 那一趟直接返回）。
         /// </summary>
@@ -65,7 +74,13 @@ namespace Live.Modules.World.Path
             if (_escFrame == Time.frameCount) return;
             _escFrame = Time.frameCount;
 
-            if (_x.Focus || _y.Focus) { _x.Focus = false; _y.Focus = false; return; }
+            if (_x.Focus || _y.Focus || _cmd.Focus)
+            {
+                _x.Focus = false;
+                _y.Focus = false;
+                _cmd.Focus = false;
+                return;
+            }
             Close();
         }
 
@@ -77,6 +92,8 @@ namespace Live.Modules.World.Path
             _hint = "";
             _x.Focus = false;
             _y.Focus = false;
+            _cmd.Focus = false;
+            _cmd.Text = "";
             _entitiesBuilt = false;   // 每次打开都按最新快照重建生物列表
             HudLayer.WantsInput = true;
         }
@@ -88,8 +105,10 @@ namespace Live.Modules.World.Path
             _page = Page.Main;
             _x.Focus = false;
             _y.Focus = false;
+            _cmd.Focus = false;
             _x.Text = "";
             _y.Text = "";
+            _cmd.Text = "";
             HudLayer.WantsInput = false;
         }
 
@@ -141,7 +160,8 @@ namespace Live.Modules.World.Path
                 return Theme.OptionRowHeight + Theme.Padding + Theme.TextBoxHeight + Theme.Padding * 2f
                      + Theme.ButtonHeight + Theme.Padding + Theme.OptionRowHeight;
             return Theme.OptionRowHeight * 2.4f + Theme.Padding * 2f + 3f * (Theme.ButtonHeight + Theme.Padding)
-                 + Theme.ButtonHeight + Theme.Padding + Theme.OptionRowHeight;
+                 + Theme.ButtonHeight + Theme.Padding + Theme.TextBoxHeight + Theme.Padding
+                 + Theme.OptionRowHeight * HintRows;
         }
 
         // ───────────────────────── 主页面 ─────────────────────────
@@ -171,13 +191,22 @@ namespace Live.Modules.World.Path
             if (Button(new Rect(rightX, cursor, half, Theme.ButtonHeight), L.T("停止", "Stop"))) Stop();
             cursor += Theme.ButtonHeight + Theme.Padding;
             if (Button(new Rect(left, cursor, inner, Theme.ButtonHeight), L.T("关闭", "Close"))) Close();
-            DrawHint(left, inner, cursor + Theme.ButtonHeight + Theme.Padding);
+            cursor += Theme.ButtonHeight + Theme.Padding;
+            // 主页底部的命令行：与终端 # 命令同一套解析（PathCommands.TryExecuteLine）。
+            if (CommandField(new Rect(left, cursor, inner, Theme.TextBoxHeight)))
+            {
+                _x.Focus = false;
+                _y.Focus = false;
+            }
+            cursor += Theme.TextBoxHeight + Theme.Padding;
+            DrawHint(left, inner, cursor);
         }
 
         private void Go(Page page)
         {
             _page = page;
             _hint = "";
+            _cmd.Focus = false;   // 命令行只在主页存在：换页必须放开焦点，否则按键全被它吃掉
             if (page == Page.Xy) { _x.Text = ""; _y.Text = ""; _x.Focus = false; _y.Focus = false; }
             if (page == Page.Entities) _entitiesBuilt = false;
             // 从生物页回到物品页：_rows 里现在是生物标签，必须重建（分类本身不用重查）。
@@ -185,7 +214,7 @@ namespace Live.Modules.World.Path
         }
 
         /// <summary>停止当前搜索（面板上的三个「停止」按钮）。</summary>
-        private void Stop() { PathService.Stop(); _hint = L.T("已停止", "stopped"); }
+        private void Stop() { Baritone.FollowCancel(); PathService.Stop(); _hint = L.T("已停止", "stopped"); }
 
         private void SetRowGoal(bool bottom)
         {
@@ -194,10 +223,29 @@ namespace Live.Modules.World.Path
             _hint = PathGoals.Edge(!bottom, out string message) ? L.T("端点目标已设定", "edge goal set") : message;
         }
 
+        /// <summary>
+        /// 提示区：命令反馈可能是多行（#help），这里按 \n 拆开最多画 HintRows 行；
+        /// 单行过长时用 TextScrolled（悬停可横向滚动），避免把「寻路模块未启用」这类长文案裁掉一半。
+        /// </summary>
         private void DrawHint(float left, float inner, float y)
         {
             if (_hint.Length == 0) return;
-            GD.Text(new Rect(left, y, inner, Theme.OptionRowHeight), _hint, GuiStyles.Left, Theme.Disabled);
+
+            int line = 0;
+            int start = 0;
+            while (start <= _hint.Length && line < HintRows)
+            {
+                int newline = _hint.IndexOf('\n', start);
+                string text = newline < 0 ? _hint.Substring(start) : _hint.Substring(start, newline - start);
+                if (line == HintRows - 1 && newline >= 0) text += " …";
+
+                Rect row = new Rect(left, y + line * Theme.OptionRowHeight, inner, Theme.OptionRowHeight);
+                GD.TextScrolled(row, text, GuiStyles.Left, Theme.Disabled, "PathNav.hint/" + line, row.Contains(_mouse));
+
+                line++;
+                if (newline < 0) break;
+                start = newline + 1;
+            }
         }
 
         // ───────────────────────── 物品 / 生物列表 ─────────────────────────
@@ -247,7 +295,8 @@ namespace Live.Modules.World.Path
             if (_page == Page.Items)
                 ok = index < _ids.Count && PathGoals.Item(_ids[index], out label, out message);
             else
-                ok = index < _cells.Count && PathGoals.Near(_cells[index], _rows[index], out label, out message);
+                // 生物按「标签 = 一类」登记（标签本身就是匹配片段），跟随切换才有同类可比。
+                ok = index < _rows.Count && PathGoals.Entity(_rows[index], out label, out message);
 
             if (!ok)
             {
@@ -295,7 +344,6 @@ namespace Live.Modules.World.Path
             if (_entitiesBuilt) return;
             _entitiesBuilt = true;
             _rows.Clear();
-            _cells.Clear();
 
             EntityCache.Ensure();
             Collect(EntityCache.Bodies);
@@ -312,12 +360,7 @@ namespace Live.Modules.World.Path
                 string label = source[i].Label;
                 if (t == null || string.IsNullOrEmpty(label) || _rows.IndexOf(label) >= 0) continue;
 
-                Vector2Int cell;
-                try { cell = PathWorldSeam.CellOf(t.position); }
-                catch (Exception e) { WorldLog.Once("PathNav.CellOf", e); continue; }
-
                 _rows.Add(label);
-                _cells.Add(cell);
             }
         }
 
@@ -452,12 +495,15 @@ namespace Live.Modules.World.Path
                 if (Clicked(row)) clicked = index;
             }
 
-            // 滚轮：IMGUI 的 delta.y 向下滚为负；方向若与直觉相反只改这一行。
+            // 滚轮：方向与 ClickGUI 共用同一个设置（ClickGuiManager.ScrollInverted），
+            // 否则同一个手里滚轮在两个界面里是反的。IMGUI 的 delta.y 向下滚为负。
             Event e = Event.current;
             if (e != null && e.type == EventType.ScrollWheel && area.Contains(_mouse) && _wheelFrame != Time.frameCount)
             {
                 _wheelFrame = Time.frameCount;
-                scroll = Mathf.Clamp(scroll + (e.delta.y < 0f ? 1 : -1), 0, maxScroll);
+                int dir = e.delta.y > 0f ? -1 : 1;
+                if (ClickGuiManager.ScrollInverted) dir = -dir;
+                scroll = Mathf.Clamp(scroll + dir, 0, maxScroll);
             }
 
             return clicked;
@@ -470,6 +516,9 @@ namespace Live.Modules.World.Path
         private void HandleKeys()
         {
             if (Input.GetKeyDown(KeyCode.Escape)) { CancelOrClose(); return; }
+
+            // 命令行有焦点时独占键盘（Esc 已在上一行处理）。
+            if (_cmd.Focus) { HandleCommandKeys(); return; }
 
             TextInput focused = _x.Focus ? _x : (_y.Focus ? _y : null);
             if (focused == null || _inputFrame == Time.frameCount) return;
@@ -488,6 +537,87 @@ namespace Live.Modules.World.Path
             focused.Text = buffer;
 
             if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) CommitXy();
+        }
+
+        /// <summary>
+        /// 命令行有焦点时独占键盘：字母/数字/符号都进缓冲（Input.inputString 已按当前键盘布局解码），
+        /// Enter 执行，Esc 由 HandleKeys 的第一行处理。
+        /// </summary>
+        private void HandleCommandKeys()
+        {
+            if (_inputFrame == Time.frameCount) return;
+            _inputFrame = Time.frameCount;
+
+            string buffer = _cmd.Text;
+            string typed = Input.inputString;
+            for (int i = 0; i < typed.Length; i++)
+            {
+                char c = typed[i];
+                if (c < ' ' || c == (char)127) continue;   // 回车/退格走下面的按键判据，不混进文本
+                if (buffer.Length >= MaxCommandLength) break;
+                buffer += c;
+            }
+
+            if (Input.GetKeyDown(KeyCode.Backspace) && buffer.Length > 0)
+                buffer = buffer.Substring(0, buffer.Length - 1);
+            _cmd.Text = buffer;
+
+            if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) RunCommand();
+        }
+
+        /// <summary>Enter 的唯一动作：解析与执行都在 PathCommands.TryExecuteLine（与终端 # 命令同一份）。</summary>
+        private void RunCommand()
+        {
+            string message;
+            bool ok;
+            try
+            {
+                ok = PathCommands.TryExecuteLine(_cmd.Text, out message);
+            }
+            catch (Exception e)
+            {
+                WorldLog.Once("PathNav.RunCommand", e);
+                message = L.T("命令执行失败：", "command failed: ") + e.Message;
+                ok = false;
+            }
+
+            if (!string.IsNullOrEmpty(message)) _hint = message;
+            if (ok) _cmd.Text = "";   // 成功就清空；失败保留原文，改一个字再按 Enter
+        }
+
+        /// <summary>主页底部的命令行输入框：点击聚焦，Enter 执行（见 RunCommand）。</summary>
+        private bool CommandField(Rect area)
+        {
+            GD.Fill(area, Theme.WithAlpha(Color.black, 0.55f));
+            GD.Border(area, _cmd.Focus ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f), Theme.OutlineWidth);
+
+            const string prompt = "# ";
+            float promptWidth = GD.Measure(prompt, GuiStyles.Left).x;
+            GD.Text(new Rect(area.x + Theme.Padding, area.y, promptWidth, area.height), prompt,
+                GuiStyles.Left, Theme.Accent);
+
+            Rect textRect = new Rect(area.x + Theme.Padding + promptWidth, area.y,
+                Mathf.Max(0f, area.width - Theme.Padding * 2f - promptWidth), area.height);
+            string shown = _cmd.Text.Length > 0
+                ? _cmd.Text
+                : L.T("命令，Enter 执行（#goto 10 20 / #item water / #stop）",
+                      "command, Enter runs (#goto 10 20 / #item water / #stop)");
+            GD.TextScrolled(textRect, shown, GuiStyles.Left,
+                _cmd.Text.Length > 0 ? Theme.Text : Theme.TextDim,
+                "PathNav.cmd", !_cmd.Focus && area.Contains(_mouse));
+
+            if (_cmd.Focus && Event.current != null && Event.current.type == EventType.Repaint)
+            {
+                float caretX = textRect.x + GD.Measure(_cmd.Text, GuiStyles.Left).x;
+                caretX = Mathf.Min(caretX, textRect.xMax - Mathf.Max(1f, Theme.OutlineWidth));
+                GD.Caret(new Rect(caretX, textRect.y + Theme.TextInset,
+                    Mathf.Max(1f, Theme.OutlineWidth), Mathf.Max(1f, textRect.height - Theme.TextInset * 2f)),
+                    Theme.Enabled);
+            }
+
+            if (!Clicked(area)) return false;
+            _cmd.Focus = true;   // 点框才拿得到键盘（HandleKeys 里靠 Focus 分流）
+            return true;
         }
     }
 }

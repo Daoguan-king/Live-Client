@@ -39,6 +39,15 @@ namespace Live.Modules.World.Path
         Swim = 6,
         SwimUp = 7,
         Diagonal = 8,
+
+        /// <summary>贴墙下滑：面向笔直的墙可以无伤下滑（游戏里真实存在的下降方式）。</summary>
+        WallSlide = 9,
+
+        /// <summary>蹬墙跳：贴着墙起跳可获得额外上升高度。</summary>
+        WallJump = 10,
+
+        /// <summary>挖开一格可破坏方块通过（只算路与标记，不会真的替你挖）。</summary>
+        Break = 11,
     }
 
     /// <summary>玩家碰撞箱（世界单位）。宽高按角色类型与蹲伏状态取值，由 GamePathWorld 提供。</summary>
@@ -80,6 +89,9 @@ namespace Live.Modules.World.Path
 
         /// <summary>液体判据：是否在水里，以及该液体能否呼吸（犬种差异）。</summary>
         bool TryGetLiquid(int x, int y, out bool breathable);
+
+        /// <summary>该格是否是可挖开的实体方块（有血量、不是空气、不是不可破坏合金）。挖开才能通过。</summary>
+        bool IsBreakable(int x, int y);
 
         /// <summary>本局的跳跃能力（由 Body.actualJumpSpeed 与当前重力换算成“能跳几格”的原始参数）。</summary>
         float JumpSpeed { get; }
@@ -220,6 +232,10 @@ namespace Live.Modules.World.Path
     internal sealed class PathResult
     {
         public readonly List<Vector2Int> Cells = new List<Vector2Int>();
+
+        /// <summary>路径上需要挖开的格（按经过顺序，可能重复）；开关关闭时恒为空。</summary>
+        public readonly List<Vector2Int> BreakCells = new List<Vector2Int>();
+
         public float Cost;
         public int NodesExpanded;
         public bool Found;
@@ -228,6 +244,7 @@ namespace Live.Modules.World.Path
         public void Clear()
         {
             Cells.Clear();
+            BreakCells.Clear();
             Cost = 0f;
             NodesExpanded = 0;
             Found = false;
@@ -247,6 +264,9 @@ namespace Live.Modules.World.Path
         public bool AllowClimb;
         public bool AllowSwim;
         public bool AllowDiagonal;
+        public bool AllowBreak;
+        public bool AllowWallSlide;
+        public bool AllowWallJump;
 
         /// <summary>最多允许下落多少格（0 = 不限制，负数按 0 处理）。</summary>
         public int MaxFall;
@@ -260,6 +280,12 @@ namespace Live.Modules.World.Path
         public float ClimbCost;
         public float SwimCost;
         public float DiagonalCost;
+        public float BreakCost;
+        public float WallSlideCost;
+        public float WallJumpCost;
+
+        /// <summary>蹬墙跳允许上升的格数（实际仍受能量法校验）。</summary>
+        public int MaxWallJumpUp;
 
         /// <summary>每格的额外惩罚（越大越倾向于少拐弯/走直线）。</summary>
         public float StepPenalty;
@@ -280,6 +306,13 @@ namespace Live.Modules.World.Path
             ClimbCost = 1.6f,
             SwimCost = 2.2f,
             DiagonalCost = 1.5f,
+            AllowBreak = false,
+            AllowWallSlide = true,
+            AllowWallJump = true,
+            BreakCost = 6f,
+            WallSlideCost = 0.9f,
+            WallJumpCost = 2.2f,
+            MaxWallJumpUp = 2,
             StepPenalty = 0.02f,
         };
     }
