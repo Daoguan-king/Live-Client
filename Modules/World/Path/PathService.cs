@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using Live.Core;
 using UnityEngine;
 
 namespace Live.Modules.World.Path
@@ -188,7 +189,7 @@ namespace Live.Modules.World.Path
             if (!world.TryGetBounds(out minX, out maxX, out minY, out maxY)) return false;
 
             Vector2Int start;
-            if (!TryGetPlayerCell(world, out start)) return false;
+            if (!TryGetPlayerCell(world, minX, maxX, minY, maxY, out start)) return false;
             if (start.x < minX || start.x > maxX || start.y < minY || start.y > maxY) return false;
 
             _startCell = start;
@@ -199,18 +200,190 @@ namespace Live.Modules.World.Path
             return true;
         }
 
-        private static bool TryGetPlayerCell(IPathWorld world, out Vector2Int cell)
+        /// <summary>等效起点最多离脚底格几格（曼哈顿距离）。</summary>
+        private const int StartSnapLimit = 8;
+
+        /// <summary>端点行在玩家列左右各扫多少格：行选取只看这个窗口，目标本身仍是整行（行外的可站格照样算到达）。</summary>
+        private const int EdgeRowHalfWidth = 32;
+
+        /// <summary>
+        /// 起点格：玩家脚底所在格（格心 ≈ 脚底高度，见 GamePathWorld 的坐标口径）。
+        /// 节点格是「脚底所在格」：直接用碰撞箱中心的 transform.position 会高出 H/2（5.2 高时约 2 格），
+        /// 起点就会以「先掉两格」开局，目标格同样偏高。这里先把位置下移到脚底再换算。
+        ///
+        /// 脚底格放不下（站在空投箱这类非地形物体上：格子被实体占着）或站不住（脚下不是 Ground 层的
+        /// 可站立面）时，在脚底格周围找最近一个「放得下且站得住」的格当等效起点（见 TrySnapStart）。
+        /// 只放宽「玩家脚下这一格」，**不**放宽成「任意空气」：拿空气当起点会把路径规划成从半空出发，
+        /// 画出来的线跟人实际要走的路线无关。
+        /// </summary>
+        private static bool TryGetPlayerCell(IPathWorld world, int minX, int maxX, int minY, int maxY, out Vector2Int cell)
         {
             cell = default(Vector2Int);
             PlayerCamera cam = PlayerCamera.main;
             if (cam == null || cam.body == null) return false;
-            // 节点格是「脚底所在格」（格心 ≈ 脚底高度，见 GamePathWorld 的坐标口径）：
-            // 直接用碰撞箱中心的 transform.position 会高出 H/2（5.2 高时约 2 格），
-            // 起点就会以「先掉两格」开局，目标格同样偏高。这里先把位置下移到脚底再换算。
             float halfHeight = GamePathWorld.CurrentBox.Height * 0.5f;
             Vector3 foot = cam.body.transform.position - new Vector3(0f, halfHeight, 0f);
-            cell = world.CellOf(foot);
+            Vector2Int raw = world.CellOf(foot);
+            cell = raw;
+
+            MoveSet moves = new MoveSet(world, Costs, UnbreathableWeight, minX, maxX, minY, maxY);
+            if (IsStartCell(moves, raw.x, raw.y)) return true;
+
+            if (!TrySnapStart(moves, raw, out cell))
+            {
+                cell = raw;   // 8 格内没有落脚点：保持原样，让 A* 照旧给 partial/failed 与起点诊断
+                return true;
+            }
+
+            int dx = cell.x - raw.x;
+            int dy = cell.y - raw.y;
+            string how = (dy < 0 ? "下" + (-dy) : dy > 0 ? "上" + dy : "")
+                       + (dy != 0 && dx != 0 ? "、" : "")
+                       + (dx < 0 ? "左" + (-dx) : dx > 0 ? "右" + dx : "");
+            WorldLog.Info("[Path] 起点已下移到 " + cell.x + "," + cell.y
+                + "（脚底格 " + raw.x + "," + raw.y + " 放不下或站不住，偏 " + how + "）");
             return true;
+        }
+
+        /// <summary>
+        /// 能当起点：放得下碰撞箱且站得住 —— 与 AStar.IsGoalNode 同一套判据。起点站不住的格搜出去
+        /// 只有 2 个节点就失败（左右邻格没有落脚面、下方又被实体挡住，一条边都发不出来）。
+        /// </summary>
+        private static bool IsStartCell(MoveSet moves, int x, int y)
+        {
+            if (!moves.TryPass(x, y, out _)) return false;   // 越界 / 实心 / 放不下都在这里挡掉
+            return moves.Standable(x, y);
+        }
+
+        /// <summary>
+        /// 找等效起点：以脚底格为中心、曼哈顿距离 ≤ StartSnapLimit 的菱形，先下半圈（含本行）再上半圈，
+        /// 每层从中间往两边试、最近先用。站在空投箱上时真正的落脚点在箱子旁边/下方的地面上，
+        /// 所以只朝四个方向各打一条直线是不够的（箱子把它下面那一片全占住了）。
+        /// </summary>
+        private static bool TrySnapStart(MoveSet moves, Vector2Int raw, out Vector2Int cell)
+        {
+            for (int k = 0; k <= StartSnapLimit; k++)
+            {
+                if (TrySnapRow(moves, raw, -k, StartSnapLimit - k, out cell)) return true;
+            }
+            for (int k = 1; k <= StartSnapLimit; k++)
+            {
+                if (TrySnapRow(moves, raw, k, StartSnapLimit - k, out cell)) return true;
+            }
+            cell = raw;
+            return false;
+        }
+
+        /// <summary>在 y = raw.y + dy 这一层里，从 raw.x 向两侧各试最多 maxDx 格（先本列、再左、再右）。</summary>
+        private static bool TrySnapRow(MoveSet moves, Vector2Int raw, int dy, int maxDx, out Vector2Int cell)
+        {
+            cell = raw;
+            int y = raw.y + dy;
+            for (int d = 0; d <= maxDx; d++)
+            {
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    if (d == 0 && side > 0) continue;
+                    int x = raw.x + side * d;
+                    if (!IsStartCell(moves, x, y)) continue;
+                    cell = new Vector2Int(x, y);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 顶部 / 底部端点行（#top / #bottom 与面板的两个行按钮）。世界的上下缘本身通常是实心岩石，
+        /// 所以从边缘往里扫，取第一条「行内存在放得下且站得住的格」的行；判据不看玩家所在列 ——
+        /// 玩家那一列整列是岩石也照样能选出端点行，A* 从任意一侧进入这一行就算到达（GoalRow，整行）。
+        ///
+        /// 为什么要求「站得住」而不只是「可通行」：A* 的到达判据是 IsGoalNode = 在行内 &amp;&amp; 能站住
+        /// （AStar.cs:298-307）。只挑一条纯空气行当目标，是永远到不了的目标，只会退化成 failed。
+        /// </summary>
+        internal static bool TryPickEdgeRow(bool top, out int row, out string message)
+        {
+            row = 0;
+            message = L.T("世界未就绪", "world not ready");
+
+            IPathWorld world = GamePathWorld.Instance;
+            if (world == null) return false;
+
+            int minX;
+            int maxX;
+            int minY;
+            int maxY;
+            if (!world.TryGetBounds(out minX, out maxX, out minY, out maxY)) return false;
+
+            Vector2Int from;
+            int fromX;
+            if (TryGetPlayerCell(world, minX, maxX, minY, maxY, out from))
+            {
+                fromX = Mathf.Clamp(from.x, minX, maxX);
+            }
+            else
+            {
+                fromX = (minX + maxX) / 2;   // 取不到玩家：行本身与列无关，从中间列往两边扫
+            }
+
+            int left = Mathf.Max(minX, fromX - EdgeRowHalfWidth);
+            int right = Mathf.Min(maxX, fromX + EdgeRowHalfWidth);
+            MoveSet moves = new MoveSet(world, Costs, UnbreathableWeight, minX, maxX, minY, maxY);
+
+            int step = top ? -1 : 1;
+            for (int y = (top ? maxY : minY) + step; y >= minY && y <= maxY; y += step)
+            {
+                if (!TryFindRowGoal(moves, y, fromX, left, right, out int standableX)) continue;
+
+                row = y;
+                message = "";
+                WorldLog.Info("[Path] " + (top ? "顶部" : "底部") + "目标 = 整行第 " + row + " 行（玩家列 x=" + fromX
+                    + "，行内可站格 x=" + standableX + "）");
+                return true;
+            }
+
+            message = top
+                ? L.T("顶部没有可站立的行（从顶行往里扫完，整行都站不住或放不下）", "no standable row from the top")
+                : L.T("底部没有可站立的行（从底行往里扫完，整行都站不住或放不下）", "no standable row from the bottom");
+            WorldLog.Info("[Path] " + (top ? "顶部" : "底部") + "目标未定：没有可站立的行（玩家列 x=" + fromX
+                + "，扫描 x " + left + ".." + right + "）");
+            return false;
+        }
+
+        /// <summary>
+        /// 这一行里有没有「放得下且站得住」的格：从玩家列往两边展开，命中最近的一格就返回它的 x。
+        /// 行选取只看 x ∈ [left, right] 窗口：目标本身仍是整行（窗口外同一行的可站格照样算到达），
+        /// 但把物理查询量摁在「几十格/行」—— 每个冷格要 3~4 次物理查询（GamePathWorld.CellInfo 注释），
+        /// 整行整行地扫整个世界宽度会明显卡主线程。
+        /// </summary>
+        private static bool TryFindRowGoal(MoveSet moves, int y, int fromX, int left, int right, out int standableX)
+        {
+            standableX = 0;
+            int span = right - left;
+            for (int d = 0; d <= span; d++)
+            {
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    if (d == 0 && side > 0) continue;
+                    int x = fromX + side * d;
+                    if (x < left || x > right) continue;
+                    if (!RowCellStandable(moves, x, y)) continue;
+                    standableX = x;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 「这一行里的这格能当目标」= A* 的到达判据（放得下 &amp;&amp; 站得住），与 IsGoalNode 一字不差。
+        /// 不另加便宜的预筛：GamePathWorld 的 Kind/Fits/Footing 共用一条 CellInfo 缓存，冷格一次就付清
+        /// 3~4 次物理查询，先判 Kind 省不下任何一次 —— 省物理查询只能靠少扫格（见 EdgeRowHalfWidth）。
+        /// </summary>
+        private static bool RowCellStandable(MoveSet moves, int x, int y)
+        {
+            if (!moves.TryPass(x, y, out _)) return false;      // 越界 / 实心 / 放不下
+            return moves.Standable(x, y);
         }
 
         /// <summary>失败诊断：只在"展开 ≤2 节点就失败"时记一次，正常寻路不产生任何日志。</summary>

@@ -57,6 +57,15 @@ namespace Live.Modules.World.Path
         private readonly SliderSetting _costWater;
         private readonly SliderSetting _stepPenalty;
 
+        /// <summary>挖掘代价倍率：同时缩放 BreakCost（每格）与 BreakPenalty（每条挖边的固定惩罚）。</summary>
+        private readonly SliderSetting _costBreakScale;
+
+        /// <summary>危险规避总开关：关掉等价于倍率 1（加价为 0）。</summary>
+        private readonly BoolSetting _avoidDanger;
+
+        /// <summary>危险格惩罚倍率：1 = 不规避（改造前行为），默认 4 = 满额危险格额外付 3 步走路。</summary>
+        private readonly SliderSetting _costDanger;
+
         /// <summary>玩家离开已规划路径时是否自动按同一目标重算（Baritone 的 recalculate 行为）。</summary>
         private readonly BoolSetting _autoReplan;
 
@@ -303,6 +312,16 @@ namespace Live.Modules.World.Path
             _costClimb = Add(new SliderSetting("costClimb", L.T("攀爬代价", "Climb cost"), 1.6, 0.1, 10.0, 2));
             _costWater = Add(new SliderSetting("costWater", L.T("涉水代价", "Water cost"), 2.2, 0.1, 10.0, 2));
             _stepPenalty = Add(new SliderSetting("stepPenalty", L.T("每格附加惩罚", "Step penalty"), 0.02, 0.0, 1.0, 3));
+
+            // 挖掘定价：默认 BreakCost 20/格 + 每条挖边 20 固定惩罚 ⇒ 挖 3 格 ≈ 80 步走路，
+            // 绕行十几格（≈15）永远优先。倍率同时缩放两项，否则调低时"每格价"降了、固定惩罚还在，定价会失真。
+            _costBreakScale = Add(new SliderSetting("breakCostScale",
+                L.T("挖掘代价倍率", "Break cost scale"), 1.0, 0.5, 5.0, 2));
+            // 危险规避：默认开。倍率 1.0 = 不规避（加价为 0），也就是改造前的行为。
+            _avoidDanger = Add(new BoolSetting("avoidDanger",
+                L.T("避开危险区域（陷阱 / 敌对 / 尸体 / 岩浆）", "Avoid danger (traps / hostiles / corpses / magma)"), true));
+            _costDanger = Add(new SliderSetting("dangerPenalty",
+                L.T("危险区域惩罚倍率（1 = 不规避）", "Danger penalty multiplier (1 = off)"), 4.0, 1.0, 10.0, 1));
         }
 
         public override string Name => "Baritone";
@@ -313,13 +332,18 @@ namespace Live.Modules.World.Path
             "只算路与可视化，不自动移动：K 键（默认，可改）呼出快速导航（底部 / 顶部 / 物品 / 生物 / XY / 停止 / 命令行），" +
             "也可在终端用 #goto x y、#top、#bottom、#item 名字、#entity 名字、#stop、#help。" +
             "物品与生物目标到达后会自动切到同类里最近的下一个（followTargets，可关）。" +
-            "开了 allowBreak 会把可破坏方块当通路并标出要挖的格（breakColor），但只算路与标记，不会替你挖。" +
+            "开了 allowBreak 会把可破坏方块当通路并标出要挖的格（breakColor），但只算路与标记，不会替你挖；" +
+            "挖掘按「每格价 + 每条挖边的固定惩罚」定价，绕行十几格永远比挖 3 格便宜。" +
+            "危险区域默认避开：陷阱、敌对生物、尸体与岩浆/redsludge 所在格加权（倍率可调，1 = 不规避）。" +
             "路径画成折线，节点与目标可单独开关；搜索按「每帧节点预算 + 总节点上限」分帧推进，不卡主线程。",
             "Computes and draws paths only; it never moves you. K (default, rebindable) opens quick nav " +
             "(bottom / top / items / entities / XY / stop / command line); the terminal accepts #goto x y, " +
             "#top, #bottom, #item name, #entity name, #stop, #help. Item/creature goals keep following the " +
             "nearest next match after you arrive (followTargets, can be turned off). With allowBreak, " +
-            "breakable blocks count as passages and are marked (breakColor) - pathing and marking only, it never digs. " +
+            "breakable blocks count as passages and are marked (breakColor) - pathing and marking only, it never digs; " +
+            "digging is priced per cell plus a fixed penalty per dig edge, so a dozen-step detour always beats digging 3. " +
+            "Danger is avoided by default: traps, hostile creatures, corpses and magma/redsludge cells are weighted " +
+            "(multiplier configurable, 1 = off). " +
             "The search is chunked by a per-frame node budget plus a total cap, so it never blocks the main thread.");
 
         public override ModuleCategory Category => ModuleCategory.World;
@@ -327,7 +351,11 @@ namespace Live.Modules.World.Path
         public override void OnEnable()
         {
             Active = true;
-            WorldLog.Info("[Path] Baritone 启用：HUD 注册=" + _hudRegistered + "，navKey=" + _navKey.Value);
+            // 一行带上"这次搜索实际会用到的定价"：挖掘两项 + 危险倍率，用户反馈"还是乱挖/还是往陷阱走"时先看这一行。
+            MoveCosts costs = BuildCosts();
+            WorldLog.Info("[Path] Baritone 启用：HUD 注册=" + _hudRegistered + "，navKey=" + _navKey.Value
+                + "，挖掘=" + costs.BreakCost.ToString("F2") + "/格+" + costs.BreakPenalty.ToString("F2") + "/边"
+                + "，危险倍率=" + costs.DangerPenalty.ToString("F2"));
             // 物品/生物列表要读 EntityCache 的快照（与 ESP / 查找同一份），按引用计数共享。
             EntityCache.Acquire();
             if (!_hudRegistered)
@@ -491,6 +519,12 @@ namespace Live.Modules.World.Path
             // 斜走没有单独滑条：按「走 × 1.5」定价（Baritone 的斜向 ≈ 走 × √2 量级）。
             costs.DiagonalCost = _costWalk.ValueF * 1.5f;
             costs.StepPenalty = _stepPenalty.ValueF;
+            // 挖掘：两项同倍率缩放（理由见设置项上的注释）。
+            float breakScale = _costBreakScale.ValueF;
+            costs.BreakCost = MoveCosts.Default.BreakCost * breakScale;
+            costs.BreakPenalty = MoveCosts.Default.BreakPenalty * breakScale;
+            // 危险：开关优先，关掉时退化成 1（= 改造前行为）。
+            costs.DangerPenalty = _avoidDanger.Value ? _costDanger.ValueF : 1f;
             return costs;
         }
 

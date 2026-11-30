@@ -199,7 +199,21 @@ namespace Live.Modules.World.Path
                 _y.Focus = false;
             }
             cursor += Theme.TextBoxHeight + Theme.Padding;
-            DrawHint(left, inner, cursor);
+            DrawHint(left, inner, cursor, NoPathNote());
+        }
+
+        /// <summary>
+        /// 「有目标但一条路都没画出来」时面板必须说话：渲染层这时只剩一个目标十字（PathRenderer.DrawGoal），
+        /// 目标若在屏幕外就整帧什么都没有 —— 用户看到的是「路径不显示」，却不知道该看日志。
+        /// 判据刻意窄：有目标 + 搜索已收尾 + Cells 为空。搜索中/找到路/没目标各有各的读数，不抢提示行。
+        /// 具体原因已经在日志里（PathService 的「起点诊断」与「摘要」两行），这里只负责把指向交出去。
+        /// </summary>
+        private static string NoPathNote()
+        {
+            if (PathService.Goal == null) return null;
+            if (PathService.Running) return null;
+            if (PathService.Result.Cells.Count > 0) return null;
+            return L.T("无路径（可查看日志摘要）", "no path (see the log summary)");
         }
 
         private void Go(Page page)
@@ -227,16 +241,19 @@ namespace Live.Modules.World.Path
         /// 提示区：命令反馈可能是多行（#help），这里按 \n 拆开最多画 HintRows 行；
         /// 单行过长时用 TextScrolled（悬停可横向滚动），避免把「寻路模块未启用」这类长文案裁掉一半。
         /// </summary>
-        private void DrawHint(float left, float inner, float y)
+        private void DrawHint(float left, float inner, float y, string fallback = null)
         {
-            if (_hint.Length == 0) return;
+            // fallback 是「用户什么都没输入时」的常驻提示（见 NoPathNote）：命令反馈永远优先，
+            // 一旦有 _hint 说明用户刚做过一件事，那句话比常驻提示重要。
+            string source = _hint.Length > 0 ? _hint : fallback;
+            if (string.IsNullOrEmpty(source)) return;
 
             int line = 0;
             int start = 0;
-            while (start <= _hint.Length && line < HintRows)
+            while (start <= source.Length && line < HintRows)
             {
-                int newline = _hint.IndexOf('\n', start);
-                string text = newline < 0 ? _hint.Substring(start) : _hint.Substring(start, newline - start);
+                int newline = source.IndexOf('\n', start);
+                string text = newline < 0 ? source.Substring(start) : source.Substring(start, newline - start);
                 if (line == HintRows - 1 && newline >= 0) text += " …";
 
                 Rect row = new Rect(left, y + line * Theme.OptionRowHeight, inner, Theme.OptionRowHeight);

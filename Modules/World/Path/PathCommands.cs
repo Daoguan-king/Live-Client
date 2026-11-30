@@ -309,49 +309,17 @@ namespace Live.Modules.World.Path
         }
 
         /// <summary>
-        /// 顶部 / 底部：世界的上下缘本身通常是实心岩石，直接拿 maxY-1 当目标会永远「无路径」。
-        /// 这里沿玩家所在列从边缘往里找第一个「放得下且有落脚面」的格，作为真正能站上去的端点；
-        /// 找不到（整列都是岩石）就明确失败，而不是给一个永远到不了的行目标。
+        /// 顶部 / 底部：行选取交给 PathService.TryPickEdgeRow（整行判据，不再要求玩家所在列可站），
+        /// 目标登记成 GoalRow —— 整行都是目标，A* 在行内任意一格「放得下且站得住」就算到达
+        /// （Baritone 的 GoalYLevel 同义）。世界上下缘本身通常是实心岩石，所以行是往里扫出来的。
         /// </summary>
         internal static bool Edge(bool top, out string message)
         {
-            if (!PathWorldSeam.TryBounds(out int minX, out int maxX, out int minY, out int maxY))
-            {
-                message = L.T("世界未就绪", "world not ready");
-                return false;
-            }
-
-            if (!PathWorldSeam.TryPlayerCell(out Vector2Int from))
-            {
-                message = L.T("找不到玩家位置", "player not found");
-                return false;
-            }
-
-            IPathWorld world = PathWorldSeam.World;
-            int x = Mathf.Clamp(from.x, minX, maxX);
-            int y = top ? maxY - 1 : minY + 1;
-            int step = top ? -1 : 1;
-            int guard = 0;
-            int found = int.MinValue;
-            while (y >= minY && y <= maxY && guard++ < 4096)
-            {
-                if (world.KindOf(x, y) != CellKind.Solid && world.Fits(x, y, out _) && world.HasFooting(x, y))
-                {
-                    found = y;
-                    break;
-                }
-                y += step;
-            }
-
-            if (found == int.MinValue)
-            {
-                message = L.T("这一列没有可站立的端点（整列都是岩石？）", "no standable edge cell in this column");
-                return false;
-            }
+            if (!PathService.TryPickEdgeRow(top, out int row, out message)) return false;
 
             Baritone.FollowCancel();
-            PathService.SetGoal(new GoalCell(x, found),
-                (top ? L.T("顶部 ", "top ") : L.T("底部 ", "bottom ")) + x + "," + found);
+            PathService.SetGoal(new GoalRow(row),
+                (top ? L.T("顶部第 ", "top row ") : L.T("底部第 ", "bottom row ")) + row + L.T(" 行", ""));
             message = "";
             return true;
         }

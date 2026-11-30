@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Live.Modules.Render;
 using UnityEngine;
 
 namespace Live.Modules.World.Path
@@ -81,10 +82,41 @@ namespace Live.Modules.World.Path
             private const ushort Air = 0;
             private const ushort IndestructibleAlloy = 42;
 
+            // ---- 危险格评分（寻路的「危险格加价」维度；代价口径见 MoveSet.DangerSurcharge）----
+
+            /// <summary>危险快照节拍 = EntityCache.RefreshInterval（0.5s）：绝不每帧扫场景。</summary>
+            private const float DangerInterval = 0.5f;
+
+            /// <summary>
+            /// 伤害性液体 id：6 = magma，7 = redsludge。
+            /// 依据：LiquidAffect::FixedUpdate IL_0214-021b 对 WaterInfo.Item3 == 6 每帧扣
+            /// skinHealth 33.3/s、muscleHealth 8/s，并加 20 疼痛 + 0.1 体温（岩浆）；
+            /// FluidManager::LiquidName IL_00da-00f3 把 6/7 映射为 magma/redsludge。
+            /// 注意 id 6 同时是 NonWetLiquid（HasWetLiquid 判 v != 6）—— 它"不湿"但仍然烫，
+            /// 所以这里读**未过滤**的原始液体字节（LiquidAt 会把 6 折成 0，那是几何口径，不是危险口径）。
+            /// </summary>
+            private const byte MagmaLiquid = 6;
+            private const byte RedSludgeLiquid = 7;
+
+            private const float TrapDanger = 1f;
+            private const float HostileDanger = 1f;
+
+            /// <summary>尸体要绕，但不必像炮塔那样拼命绕（危险分 0.6 ⇒ 默认倍率下约 1.8 步走路）。</summary>
+            private const float CorpseDanger = 0.6f;
+
+            private const float BurningLiquidDanger = 1f;
+
             /// <summary>OverlapBoxNonAlloc 的复用缓冲：主线程、非重入，可以共用一份，避免每格分配。</summary>
             private static readonly Collider2D[] Hits = new Collider2D[16];
 
             private readonly Dictionary<long, CellInfo> _cells = new Dictionary<long, CellInfo>(4096);
+
+            /// <summary>危险格快照：格 → 危险分（0..1）。每 DangerInterval 从 EntityCache 的三张表重建一次，
+            /// 不存几何判据（那些进 _cells），所以世界重生成清缓存时它一起清。</summary>
+            private readonly Dictionary<long, float> _danger = new Dictionary<long, float>(256);
+            private float _dangerAt = float.NegativeInfinity;
+            private Vector2Int _dangerPlayerCell;
+            private bool _dangerHasPlayerCell;
 
             private readonly HashSet<int> _playerColliders = new HashSet<int>();
 
@@ -102,6 +134,8 @@ namespace Live.Modules.World.Path
             internal void Reset()
             {
                 _cells.Clear();
+                _danger.Clear();
+                _dangerAt = float.NegativeInfinity;
                 _stamp = null;
             }
 
@@ -243,6 +277,117 @@ namespace Live.Modules.World.Path
                 // 呼吸判据不缓存：它随 Body 走（hasGills 是 prefab 字段），缓存会把换角色前的结果带进来。
                 breathable = liquid == WaterLiquid && body != null && body.hasGills;
                 return true;
+            }
+
+            /// <summary>
+            /// 危险分（0 = 安全，1 = 满额）：陷阱层 + 敌对层 + 尸体（Body 且 !alive）+ 岩浆/redsludge。
+            /// 数据源全部是 EntityCache 已有的 0.5s 快照（陷阱/敌对/生物三张表），这里只把它们的
+            /// transform 折算成格坐标，**不做 FindObjectsOfType**；液体按格读数组，O(1)。
+            /// 玩家自己所在格恒 0：站在陷阱/岩浆里时，"走出去"的第一步不该比"待着"更贵。
+            /// </summary>
+            public float DangerAt(int x, int y)
+            {
+                if (!EnsureReady() || !InBounds(x, y)) return 0f;
+                RefreshDanger();
+                if (_dangerHasPlayerCell && x == _dangerPlayerCell.x && y == _dangerPlayerCell.y) return 0f;
+
+                float score = 0f;
+                _danger.TryGetValue(Key(x, y), out score);   // 未命中保持 0：这张表只装陷阱/敌对/尸体
+                float burning = BurningLiquid(x, y);
+                return burning > score ? burning : score;
+            }
+
+            /// <summary>重建危险快照。只遍历 EntityCache 已有的表，异常一律吞掉并记一次：寻路不能因为危险层挂掉而失败。</summary>
+            private void RefreshDanger()
+            {
+                // realtimeSinceStartup 不随场景/读档归零（unscaledTime 会），否则读档后 now < _dangerAt 会让快照永久冻结。
+                float now = Time.realtimeSinceStartup;
+                if (now < _dangerAt) return;
+                _dangerAt = now + DangerInterval;
+
+                _danger.Clear();
+                _dangerHasPlayerCell = false;
+
+                try
+                {
+                    // 只在模块启用时才有数据（引用计数在 Baritone.OnEnable）；未启用时三张表为空，加价为 0。
+                    EntityCache.Ensure();
+
+                    List<Entity> traps = EntityCache.Traps;
+                    for (int i = 0; i < traps.Count; i++) MarkTransform(traps[i].Transform, TrapDanger);
+
+                    List<Entity> hostiles = EntityCache.Hostiles;
+                    for (int i = 0; i < hostiles.Count; i++)
+                        MarkBodyFoot(hostiles[i].Body, hostiles[i].Transform, HostileDanger);
+
+                    List<Entity> bodies = EntityCache.Bodies;
+                    for (int i = 0; i < bodies.Count; i++)
+                    {
+                        Body body = bodies[i].Body;
+                        if (body == null || body.alive) continue;      // 活着的生物不是尸体（敌对层那一路另算）
+                        MarkBodyFoot(body, bodies[i].Transform, CorpseDanger);
+                    }
+
+                    Body player = _boxBody != null ? _boxBody : PathBox.Body();
+                    if (player != null)
+                    {
+                        _dangerPlayerCell = FootCell(player.transform, _box.Height);
+                        _dangerHasPlayerCell = true;
+                        _danger.Remove(Key(_dangerPlayerCell.x, _dangerPlayerCell.y));
+                    }
+                }
+                catch (Exception e)
+                {
+                    WorldLog.Once("GamePathWorld.Danger", e);
+                }
+            }
+
+            /// <summary>陷阱这类装置的 transform 就是它的落点：直接取格。</summary>
+            private void MarkTransform(Transform t, float score)
+            {
+                if (t == null) return;
+                Vector2Int cell = CellOf(t.position);
+                Mark(cell.x, cell.y, score);
+            }
+
+            /// <summary>
+            /// 生物（敌对/尸体）的 transform.position 是碰撞箱**中心**，而节点格是"脚底格"
+            /// （与 PathService.TryGetPlayerCell 同一口径）：不减半个箱高会整体偏高 2~3 格，加价加错地方。
+            /// </summary>
+            private void MarkBodyFoot(Body body, Transform t, float score)
+            {
+                if (body == null)
+                {
+                    // 没有 Body 的敌对（GuardScript / BuildingEntity::animal）：transform 就是落点，按格取。
+                    MarkTransform(t, score);
+                    return;
+                }
+                float height = body.col != null ? body.col.size.y : _box.Height;
+                Vector2Int cell = FootCell(body.transform, height);
+                Mark(cell.x, cell.y, score);
+            }
+
+            private Vector2Int FootCell(Transform tr, float height)
+            {
+                Vector3 p = tr.position;
+                return CellOf(new Vector2(p.x, p.y - height * 0.5f));
+            }
+
+            /// <summary>同格多来源时取最大值（陷阱压过尸体），越界丢弃。</summary>
+            private void Mark(int x, int y, float score)
+            {
+                if (!InBounds(x, y)) return;
+                long key = Key(x, y);
+                float old;
+                if (_danger.TryGetValue(key, out old) && old >= score) return;
+                _danger[key] = score;
+            }
+
+            /// <summary>岩浆/redsludge：读未过滤的原始液体字节（见 MagmaLiquid 上的口径说明）。</summary>
+            private static float BurningLiquid(int x, int y)
+            {
+                byte id = RawLiquidAt(x, y);
+                return id == MagmaLiquid || id == RedSludgeLiquid ? BurningLiquidDanger : 0f;
             }
 
             /// <summary>Body.actualJumpSpeed（getter）已含 hasCargo / legSpeedMult / 液体打滑（Body::get_actualJumpSpeed IL_0000-002d）。</summary>
@@ -396,13 +541,19 @@ namespace Live.Modules.World.Path
             /// IL_0009-0033）。再按**数组自身维度**兜一层：数组可能比世界小（生成早期），越界当无液体。</summary>
             private static byte LiquidAt(int x, int y)
             {
+                byte id = RawLiquidAt(x, y);
+                return id == NonWetLiquid ? (byte)0 : id;   // 6 不湿：既不算水，也不算「在水里」
+            }
+
+            /// <summary>液体字节原值（不做「不湿」过滤）：危险判据要看见 id 6（岩浆）。</summary>
+            private static byte RawLiquidAt(int x, int y)
+            {
                 FluidManager fluids = FluidManager.main;
                 if (fluids == null) return 0;
                 byte[,] grid = fluids.fluid;
                 if (grid == null) return 0;
                 if (x < 0 || y < 0 || x >= grid.GetLength(0) || y >= grid.GetLength(1)) return 0;
-                byte id = grid[x, y];
-                return id == NonWetLiquid ? (byte)0 : id;   // 6 不湿：既不算水，也不算「在水里」
+                return grid[x, y];
             }
 
             /// <summary>攀爬：Climbable 是一维折线（GetGrabInfo IL_0023-00d6 对每段求投影），判据 = 格心到折线
