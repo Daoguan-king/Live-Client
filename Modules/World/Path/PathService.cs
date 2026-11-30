@@ -281,7 +281,8 @@ namespace Live.Modules.World.Path
                     + " best=" + (hasBest ? best.x + "," + best.y : "none")
                     + " dist=" + dist.ToString("F1")
                     + " jumpLevels=" + JumpLevels + " wallJumpLevels=" + search.WallJumpLevels
-                    + search.Blocks.Describe());
+                    + search.Blocks.Describe() + search.Accepted
+                    + (hasBest ? search.Diagnose(best.x, best.y) : ""));
             }
             catch (Exception e) { WorldLog.Once("path.stall", e); }
         }

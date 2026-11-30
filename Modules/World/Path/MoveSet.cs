@@ -143,6 +143,48 @@ namespace Live.Modules.World.Path
         /// <summary>四方向判据计数：只有 partial/failed 的诊断日志读它，不参与任何判定。</summary>
         private readonly BlockStats _blocks = new BlockStats();
 
+        // 实际发出去多少条边、各是什么类型：只有 partial/failed 时用来回答"是生成不到边，还是地形到头了"。
+        // 与 BlockStats（被拒的探测量）互为对照：这里全 0 说明一条边都没生成，那里计数多说明全被筛掉。
+        private static readonly string[] KindNames =
+        {
+            "walk", "off", "jump1", "jump2", "fall", "climb", "swim", "swimup", "diag", "slide", "wjump", "break"
+        };
+
+        private readonly int[] _accepted = new int[KindNames.Length];
+
+        /// <summary>
+        /// 把 (x,y) 四个邻格的判据原样摊开（kind / fits / crouch / footing / breakable）：
+        /// 摘要只告诉我们"哪条判据拦住了"，这一行告诉我们"那一格到底是什么"。
+        /// </summary>
+        internal string DiagnoseAt(int x, int y)
+        {
+            return " at(" + x + "," + y + ")"
+                 + " L" + OneCell(x - 1, y) + " R" + OneCell(x + 1, y)
+                 + " U" + OneCell(x, y + 1) + " D" + OneCell(x, y - 1);
+        }
+
+        private string OneCell(int x, int y)
+        {
+            if (x < _minX || x > _maxX || y < _minY || y > _maxY) return "[oob]";
+            bool crouch;
+            bool fits = _world.Fits(x, y, out crouch);
+            return "[" + _world.KindOf(x, y) + " fit=" + (fits ? 1 : 0)
+                 + (crouch ? "/c" : "") + " foot=" + (_world.HasFooting(x, y) ? 1 : 0)
+                 + " brk=" + (_world.IsBreakable(x, y) ? 1 : 0) + "]";
+        }
+
+        /// <summary>发边统计压成一行（只列非零项）：partial/failed 摘要用。</summary>
+        internal string AcceptedDescribe()
+        {
+            string s = null;
+            for (int i = 0; i < _accepted.Length; i++)
+            {
+                if (_accepted[i] == 0) continue;
+                s = (s == null ? "" : s + " ") + KindNames[i] + "=" + _accepted[i];
+            }
+            return s == null ? " edges=none" : " edges[" + s + "]";
+        }
+
         /// <summary>可呼吸为 false 的液体的代价倍率（1 = 不加权，等价关闭）。</summary>
         private readonly float _suffocateWeight;
 
@@ -575,6 +617,7 @@ namespace Live.Modules.World.Path
         {
             float total = cost + _costs.StepPenalty;
             if (total < 0f) total = 0f;
+            _accepted[(int)kind]++;
             into.Add(new MoveEdge
             {
                 X = x, Y = y, Cost = total, Kind = kind, NeedsCrouch = needsCrouch, Breaks = breaks
