@@ -128,6 +128,12 @@ namespace Live.Modules.World.Path
         /// <summary>四方向判据计数：partial/failed 的诊断摘要读它。</summary>
         internal BlockStats Blocks { get { return _moves.Blocks; } }
 
+        /// <summary>本次搜索真正发出去的边（按 MoveKind 计数）：partial/failed 摘要读它。</summary>
+        internal string Accepted { get { return _moves.AcceptedDescribe(); } }
+
+        /// <summary>某格四邻的判据明细（诊断用，只在摘要里跑一次，不参与搜索）。</summary>
+        internal string Diagnose(int x, int y) { return _moves.DiagnoseAt(x, y); }
+
         /// <summary>best-so-far 的格子（没走到目标时"最远走到哪"）：诊断摘要用。</summary>
         internal bool TryGetBest(out Vector2Int cell)
         {
