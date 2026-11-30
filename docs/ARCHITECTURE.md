@@ -85,7 +85,7 @@ EntityCache 是门面（约 85 行，只转发）。每层一个扫描器，各�
 - GamePathWorld.cs：IPathWorld 的游戏实现。物理采样 Physics2D.OverlapBox/BoxCast 打 Ground 层，按格缓存（键 = (x<<32)|y），换世界/RegenerateWorld/SetBlock 三个失效点；玩家自身 collider 用实例 id 集合排除。
 - PathBox.cs：玩家碰撞箱的运行期取值（origColSize，蹲伏高 = 高 * 0.5；反射失败按 col.size 反解）。
 - PathService.cs：门面（SetGoal/Tick/Stop/Invalidate），起点格 = 脚底格（位置下移 H/2 再换算），终态时写一条 [Path] 结束日志。
-- Baritone.cs / PathNav.cs / PathRenderer.cs / PathCommands.cs：模块设置、快速导航面板（默认 F9，K 与游戏部位轮盘冲突）、折线/节点/目标绘制、终端 # 命令。绘制走 Liang–Barsky 屏幕裁剪，可挖格单独画框。
+- Baritone.cs / PathNav.cs / PathRenderer.cs / PathCommands.cs：模块设置、快速导航面板（默认 F9，K 与游戏部位轮盘冲突）、折线/节点/目标绘制、终端 # 命令。绘制走 Liang–Barsky 屏幕裁剪，可挖格单独画框。挖开（AllowBreak，默认关）有三种边：横穿厚墙（落点须能站住）、向下挖穿地板、以及在已挖出的实心格里继续左右/向下掘进（落点仍是岩石，属乐观边，挖到洞口时再生成一条走出去的走边）。
 
 输入闩：HudLayer.WantsInput 由 PathNav.Open/Close 唯一写入；Plugin.SyncInputLock 把它与 ClickGUI.Visible 一起 OR 进 GameInputBlocker.Blocked 与 HudLayer.EditMode。GameInputBlocker 的每帧自愈也必须认这个标志，否则会在"只有 HUD 要输入"的帧把它判成闩死、每帧阻断→放开抖动。
 
