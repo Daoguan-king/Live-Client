@@ -93,6 +93,13 @@ namespace Live.Modules.World.Path
         /// <summary>该格是否是可挖开的实体方块（有血量、不是空气、不是不可破坏合金）。挖开才能通过。</summary>
         bool IsBreakable(int x, int y);
 
+        /// <summary>
+        /// 该格的危险分（0 = 安全，1 = 满额：陷阱 / 敌对生物 / 尸体 / 岩浆与 redsludge）。
+        /// 只影响代价，不影响通行判据 —— 把"能走但危险"和"不能走"分开，危险才是一个可以绕的选择。
+        /// 玩家自己所在格必须恒为 0（否则站在危险格上时连走出去的第一步都被罚）。
+        /// </summary>
+        float DangerAt(int x, int y);
+
         /// <summary>本局的跳跃能力（由 Body.actualJumpSpeed 与当前重力换算成“能跳几格”的原始参数）。</summary>
         float JumpSpeed { get; }
 
@@ -281,6 +288,14 @@ namespace Live.Modules.World.Path
         public float SwimCost;
         public float DiagonalCost;
         public float BreakCost;
+
+        /// <summary>
+        /// 每条挖边**额外付一次**的固定惩罚（与 BreakCost × 格数叠加）。这一项才是"挖掘本质昂贵"的载体：
+        /// BreakCost 是"每挖一格"的线性价，它挡不住"挖 1 格省 3 步"；固定项让任何一次开挖都先亏一笔，
+        /// 于是"挖 3 格"（3×20+20 = 80）远贵于"绕行十几格"（≈15）。
+        /// </summary>
+        public float BreakPenalty;
+
         public float WallSlideCost;
         public float WallJumpCost;
 
@@ -289,6 +304,12 @@ namespace Live.Modules.World.Path
 
         /// <summary>每格的额外惩罚（越大越倾向于少拐弯/走直线）。</summary>
         public float StepPenalty;
+
+        /// <summary>
+        /// 危险格加价倍率：1 = 不规避（改造前的行为）；&gt;1 时进入危险格额外付
+        /// WalkCost × (倍率 − 1) × 危险分。只加不减，所以不影响启发式的 admissible。
+        /// </summary>
+        public float DangerPenalty;
 
         public static MoveCosts Default => new MoveCosts
         {
@@ -309,11 +330,13 @@ namespace Live.Modules.World.Path
             AllowBreak = false,
             AllowWallSlide = true,
             AllowWallJump = true,
-            BreakCost = 6f,
+            BreakCost = 20f,
+            BreakPenalty = 20f,
             WallSlideCost = 0.9f,
             WallJumpCost = 2.2f,
             MaxWallJumpUp = 2,
             StepPenalty = 0.02f,
+            DangerPenalty = 4f,
         };
     }
 }

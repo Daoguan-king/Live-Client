@@ -301,7 +301,9 @@ namespace Live.Modules.World.Path
             int y = _nodes[index].Y;
             if (!_goal.IsInGoal(x, y)) return false;
 
-            // 成功判据：必须真的能站住（有落脚面 / 液体里 / 挂在可攀物上），仅贴合格心不算成功
+            // 成功判据 = 落在目标内 && 真的能站住（有落脚面 / 液体里 / 挂在可攀物上）&& 放得下碰撞箱，
+            // 仅贴合格心不算成功。GoalRow 由此天然是「整行」目标：行内任何一格满足就算到达（Baritone
+            // GoalYLevel 同义）；GoalCell 只有一个点，端点目标用前者才不会逼玩家精确走到某一列。
             bool crouch;
             return _moves.Standable(x, y) && _moves.TryPass(x, y, out crouch);
         }

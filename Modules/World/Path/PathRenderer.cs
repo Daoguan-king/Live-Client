@@ -28,6 +28,15 @@ namespace Live.Modules.World.Path
     ///     巨大矩形，它在屏幕里的可见部分就完全交给 IMGUI 的裁剪去决定 —— 要么整块丢掉（于是只剩
     ///     近处那一小段），要么白填几万像素。两种情况都不是我们能推理、也不是我们能控制的。
     /// 现在：先裁再画（算法见 ClipToScreen），一段都不丢；投影失败的点用直线接过去（见 DrawPath）。
+    ///
+    /// 断崖/爬升标记（见 EnsureMarks / DrawMarks）：MoveKind 只活在 AStar 的节点里（AStar.cs:58），
+    /// PathResult 里没有逐段动作（PathTypes.cs:232-253），所以绘制层用「相邻两格的竖直位移」反推语义：
+    /// 路径上每一段要么水平（走/游）、要么向上（跳上 1-2 格 / 蹬墙跳 / 攀爬）、要么向下（坠落 / 贴墙下滑）。
+    /// 向上的三种移动在 MoveSet 里都只在 kind 上有差别（MoveSet.cs:403 / 467 / 419），形状与视觉一致；
+    /// 向下的两种同理（MoveSet.cs:488）。唯一要排掉的是「向下挖穿地板」（MoveSet.cs:613，落点仍在实心格里），
+    /// 它不是坠落 —— 落点出现在 Result.BreakCells 里，按这个集合排除。
+    /// 只在「转折点」标一次（水平段之后的第一格 / 方向翻转处），所以一串连续的跳上不会刷屏；
+    /// 水里向上（SwimUp）不标。颜色是 PathColor 的 0.6 透明度，尺寸随 Theme.Scale，数量受 MaxMarks 约束。
     /// </summary>
     internal sealed class PathRenderer : IHudElement
     {
@@ -78,6 +87,16 @@ namespace Live.Modules.World.Path
         /// <summary>挖开方块的可选半透明填充不透明度：设成 0 就只剩边框。</summary>
         private const float BreakFillAlpha = 0.18f;
 
+        /// <summary>每份路径最多画多少个断崖/爬升标记（与 MaxPathPoints 同一套预算思路，纯粹防病态数据刷屏）。</summary>
+        private const int MaxMarks = 256;
+
+        /// <summary>标记三角的底边半宽 / 高（逻辑像素，绘制时乘 Theme.Scale）。</summary>
+        private const float MarkHalfBase = 4f;
+        private const float MarkHeightBase = 7f;
+
+        /// <summary>标记的不透明度：淡色，压不住虚线、橙框与节点。</summary>
+        private const float MarkAlpha = 0.6f;
+
         private Look _look;
 
         /// <summary>本帧画布矩形：Draw 开头取一次（Screen.width/height 是原生属性，不放进逐点循环）。</summary>
@@ -89,6 +108,26 @@ namespace Live.Modules.World.Path
 
         /// <summary>预算截断只记一次日志：超标的那一帧可能每帧都超，日志不能跟着刷。</summary>
         private bool _budgetLogged;
+
+        /// <summary>路径上的一处转折点标记：格下标（那一段的起点格）+ 方向（Down = 要往下落）。</summary>
+        private struct Mark
+        {
+            public int Index;
+            public bool Down;
+        }
+
+        /// <summary>本份路径的标记；只在路径换掉时重建一次（见 EnsureMarks）。</summary>
+        private readonly List<Mark> _marks = new List<Mark>(32);
+
+        /// <summary>Result.BreakCells 的格键集合：用来把「向下挖穿地板」从坠落里排掉。</summary>
+        private readonly HashSet<long> _dugCells = new HashSet<long>();
+
+        // _marks 对应哪一份路径：格数 / Found / 代价 / 首尾格。路径只在新一次搜索收尾时整份换掉（AStar.FillResult）。
+        private int _markCount = -1;
+        private bool _markFound;
+        private float _markCost = float.NaN;
+        private long _markFirst;
+        private long _markLast;
 
         internal void Apply(Look look) { _look = look; }
 
@@ -170,6 +209,9 @@ namespace Live.Modules.World.Path
             }
 
             if (_look.ShowNodes) DrawNodes(count, scale);
+
+            EnsureMarks(result);
+            DrawMarks(count, scale);
         }
 
         /// <summary>
@@ -213,6 +255,152 @@ namespace Live.Modules.World.Path
                 if (!Inside(p, size)) continue;
                 GD.Fill(new Rect(p.x - size * 0.5f, p.y - size * 0.5f, size, size), color);
             }
+        }
+
+        // ───────────────────────── 断崖 / 爬升标记 ─────────────────────────
+
+        /// <summary>
+        /// 按当前 Result.Cells 重建标记表，只在路径真的换了才重算：
+        /// 签名 = 格数 + Found + 代价 + 首尾格。逐帧重扫 2048 格不会错，只会白烧 CPU，而路径本来
+        /// 只在新一次搜索收尾时整份换掉（AStar.FillResult 先 Clear 再逐格 Add）。
+        /// </summary>
+        private void EnsureMarks(PathResult result)
+        {
+            List<Vector2Int> cells = result.Cells;
+            int count = cells.Count;
+            long first = count > 0 ? Key(cells[0]) : 0L;
+            long last = count > 0 ? Key(cells[count - 1]) : 0L;
+            if (count == _markCount && result.Found == _markFound && result.Cost == _markCost
+                && first == _markFirst && last == _markLast) return;
+
+            _markCount = count;
+            _markFound = result.Found;
+            _markCost = result.Cost;
+            _markFirst = first;
+            _markLast = last;
+
+            _marks.Clear();
+            if (count < 2) return;
+
+            // 向下挖穿地板的那一段：落点还在实心格里，结果里如实报在 BreakCells（AStar.cs:222-223）。
+            _dugCells.Clear();
+            for (int i = 0; i < result.BreakCells.Count; i++) _dugCells.Add(Key(result.BreakCells[i]));
+
+            // run = 当前这一段竖直位移的方向：+1 上升 / -1 下降 / 0 没有。
+            // 只在「水平段之后的第一格」与「方向翻转处」画一次：一次落 8 格的边本来就只占两格；
+            // 而一串连续的跳上/攀爬（一格一跳）会给出 N 个同向 step，逐格画就是刷屏，也读不出"转折点"。
+            int run = 0;
+            for (int i = 0; i + 1 < count; i++)
+            {
+                int dy = cells[i + 1].y - cells[i].y;
+                int dir = dy > 0 ? 1 : (dy < 0 ? -1 : 0);
+                if (dir == 0) { run = 0; continue; }   // 走 / 游：没有竖直位移，也不续段
+                if (dir == run) continue;              // 同一段抬升/下降的中段
+                run = dir;
+
+                // 上升段里只有「跳上 / 蹬墙跳 / 攀爬」要标：水里向上是 SwimUp（MoveSet.cs:429），
+                // 一条竖直水道会每格一个三角，所以液体格排除。
+                // 下降段里排除「向下挖穿地板」（MoveSet.cs:613，落点仍在实心格）。
+                if (dir > 0 ? IsLiquid(cells[i + 1]) : _dugCells.Contains(Key(cells[i + 1]))) continue;
+
+                if (_marks.Count >= MaxMarks)
+                {
+                    NoticeBudget("Markers", MaxMarks, MaxMarks);
+                    break;
+                }
+                _marks.Add(new Mark { Index = i, Down = dir < 0 });
+            }
+        }
+
+        /// <summary>该格是不是液体（只用于把 SwimUp 从「向上爬升」里排掉；世界没就绪就返回 false）。</summary>
+        private static bool IsLiquid(Vector2Int cell)
+        {
+            try
+            {
+                IPathWorld world = PathWorldSeam.World;
+                return world != null && world.TryGetLiquid(cell.x, cell.y, out bool _);
+            }
+            catch (Exception e)
+            {
+                WorldLog.Once("PathRenderer.IsLiquid", e);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 标记画在这段路径的**起点格**上（断崖的崖沿、爬升的起跳点），不是落点：
+        /// 一次落 8 格的边在 Cells 里只有首尾两格，画在落点等于把「这里要落下」指到崖底。
+        /// 形状只表达方向，不承诺安全 —— 与 MoveKind 的语义一致（WallSlide 也只是"下滑"）。
+        /// </summary>
+        private void DrawMarks(int count, float scale)
+        {
+            if (_marks.Count == 0) return;
+
+            Color color = Theme.WithAlpha(_look.PathColor, MarkAlpha);
+            float half = Mathf.Max(2f, MarkHalfBase * scale);
+            float height = Mathf.Max(3f, MarkHeightBase * scale);
+            float lift = height * 0.4f;   // 与格心拉开一点：三角不压住折线本身
+
+            for (int m = 0; m < _marks.Count; m++)
+            {
+                int i = _marks[m].Index;
+                if (i < 0 || i >= count) continue;
+                if (!_ok[i]) continue;
+
+                Vector2 p = _screen[i];
+                if (!Inside(p, height * 2f)) continue;
+
+                float sign = _marks[m].Down ? 1f : -1f;   // IMGUI 的 y 向下
+                Vector2 baseCenter = new Vector2(p.x, p.y + sign * lift);
+                Vector2 tip = new Vector2(p.x, p.y + sign * (lift + height));
+                FillTriangle(tip, baseCenter, half, color);
+            }
+        }
+
+        /// <summary>
+        /// 实心三角：按屏幕行切片段落画（与 HudArrow.Triangle 同一手法），每行一次 Fill。
+        /// 行循环夹在本帧画布内，所以单次代价有上界（≤ 三角形高 + 2 行），不需要额外裁剪。
+        /// </summary>
+        private void FillTriangle(Vector2 tip, Vector2 baseCenter, float halfWidth, Color color)
+        {
+            Vector2 left = new Vector2(baseCenter.x - halfWidth, baseCenter.y);
+            Vector2 right = new Vector2(baseCenter.x + halfWidth, baseCenter.y);
+
+            float minY = Mathf.Max(_view.yMin, Mathf.Floor(Mathf.Min(tip.y, baseCenter.y)));
+            float maxY = Mathf.Min(_view.yMax - 1f, Mathf.Ceil(Mathf.Max(tip.y, baseCenter.y)));
+            for (float y = minY; y <= maxY; y += 1f)
+            {
+                float row = y + 0.5f;
+                float lo = float.MaxValue;
+                float hi = float.MinValue;
+                EdgeSpan(row, tip, left, ref lo, ref hi);
+                EdgeSpan(row, left, right, ref lo, ref hi);
+                EdgeSpan(row, right, tip, ref lo, ref hi);
+                if (hi <= lo) continue;
+
+                lo = Mathf.Max(lo, _view.xMin);
+                hi = Mathf.Min(hi, _view.xMax);
+                if (hi <= lo) continue;
+                GD.Fill(new Rect(lo, y, hi - lo, 1f), color);
+            }
+        }
+
+        /// <summary>一条边在给定屏幕行上的 x（区间外的行直接跳过）：FillTriangle 的三条边共用。</summary>
+        private static void EdgeSpan(float y, Vector2 from, Vector2 to, ref float lo, ref float hi)
+        {
+            float dy = to.y - from.y;
+            if (Mathf.Abs(dy) < 1e-5f) return;
+            float t = (y - from.y) / dy;
+            if (t < 0f || t > 1f) return;
+            float x = from.x + (to.x - from.x) * t;
+            if (x < lo) lo = x;
+            if (x > hi) hi = x;
+        }
+
+        /// <summary>格坐标 → 键（与 AStar / GamePathWorld 同一口径：负坐标也唯一）。</summary>
+        private static long Key(Vector2Int cell)
+        {
+            return ((long)cell.x << 32) | (uint)cell.y;
         }
 
         // ───────────────────────── 需要挖开的方块 ─────────────────────────

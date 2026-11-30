@@ -194,6 +194,9 @@ namespace Live.Modules.World.Path
         /// <summary>可呼吸为 false 的液体的代价倍率（1 = 不加权，等价关闭）。</summary>
         private readonly float _suffocateWeight;
 
+        /// <summary>危险格加价倍率（&lt;= 1 = 不规避，等价关闭；设置项在 Baritone）。</summary>
+        private readonly float _dangerWeight;
+
         /// <summary>启发式缩放 = 已开启动作里'每世界单位的最小代价'，保证 h 是真实代价的下界。</summary>
         private readonly float _heuristicScale;
 
@@ -207,6 +210,7 @@ namespace Live.Modules.World.Path
             _minY = minY;
             _maxY = maxY;
             _suffocateWeight = suffocateWeight > 1f ? suffocateWeight : 1f;
+            _dangerWeight = costs.DangerPenalty > 1f ? costs.DangerPenalty : 1f;
 
             // 跳高必须用能量法算：本游戏的跳跃速度是变量（断腿/负重/口渴都改它，PATHFINDING 2.4），
             // 而 MoveCosts.MaxJumpUp 只是'允许的意愿上限'。两者取小才是真的能跳上去的格数。
@@ -258,11 +262,29 @@ namespace Live.Modules.World.Path
                 scale = Mathf.Min(scale, costs.WallJumpCost * InvSqrt2);
                 scale = Mathf.Min(scale, costs.WalkCost / Mathf.Sqrt(1f + wallLevels * wallLevels));
             }
-            // 挖开：挖 broken 格横走 broken+1 格，单位代价 = BreakCost*broken/(broken+1)，最小在 broken=1 处
-            if (costs.AllowBreak) scale = Mathf.Min(scale, costs.BreakCost * 0.5f);
+            // 挖开：横挖 broken 格付 BreakCost*broken + BreakPenalty（距离 broken+1），
+            // 下挖 k 格付 BreakCost*k + BreakPenalty（距离 k）。固定惩罚让"哪种形状最便宜"随参数换边，
+            // 所以按每条实际形状逐条折算再取最小 —— 这才是真正的下界（旧式 *0.5 在 BreakPenalty 很大时会高估）。
+            if (costs.AllowBreak) scale = Mathf.Min(scale, BreakUnitCost(costs));
             // 全关（scale 始终是初值）：启发式恒 0，退化成 Dijkstra —— 此时本来也没有可走的边
             if (scale == float.MaxValue || scale < 0f) return 0f;
             return scale;
+        }
+
+        /// <summary>
+        /// 挖边"每世界单位"的下界：对所有实际会生成的挖边形状取 (代价 / 距离) 的最小值。
+        /// 形状只有两种（见 AddBreak / AddDig），它们的距离口径不同，必须分开折算。
+        /// </summary>
+        private static float BreakUnitCost(MoveCosts costs)
+        {
+            float breakCost = Mathf.Max(0f, costs.BreakCost);
+            float penalty = Mathf.Max(0f, costs.BreakPenalty);
+            float best = float.MaxValue;
+            for (int broken = 1; broken <= MaxBreakRun; broken++)
+                best = Mathf.Min(best, (breakCost * broken + penalty) / (broken + 1));
+            for (int cells = 1; cells <= MaxDigDown; cells++)
+                best = Mathf.Min(best, breakCost + penalty / cells);
+            return best;
         }
 
         /// <summary>把 (x,y) 的全部出边写进 into（先清空）。返回前不清 into 之外的状态。</summary>
@@ -286,6 +308,9 @@ namespace Live.Modules.World.Path
 
                 // 隧道挖到洞口还要能走出去：只接受真能站住的邻格。没有这一段，挖进岩石的节点
                 // 一旦侧面就是空气（KindOf != Solid，挖不动）就成了死胡同，整条搜索在这里断掉。
+                // 但这仍是"走路"：AllowWalk 关掉时必须一起关，否则挖开的隧道里会出现一条恒定
+                // WalkCost 的廉价边 —— 它既逃过了走路开关，也会让启发式下界（按已启用动作取最小）高估。
+                if (!_costs.AllowWalk) return;
                 for (int dir = -1; dir <= 1; dir += 2)
                 {
                     int nx = x + dir;
@@ -490,7 +515,8 @@ namespace Live.Modules.World.Path
 
         /// <summary>
         /// 挖开厚墙穿过去：从 (x,y) 沿同一方向扫描，连续最多 MaxBreakRun 个可挖实心块之后的**第一格**
-        /// 必须是能站住的空地。代价只算破坏量（BreakCost × 挖开格数）—— 走路/坠落那一段已经被隧道吃掉了。
+        /// 必须是能站住的空地。代价 = BreakCost × 挖开格数 + BreakPenalty（每条挖边一次的固定惩罚）——
+        /// 走路/坠落那一段已经被隧道吃掉了，所以再加一份固定惩罚才是"开挖本身很贵"的真实定价。
         /// 只算路：被挖格写进 MoveEdge.Breaks 交给上层，这里不做任何破坏。
         /// </summary>
         private void AddBreak(int x, int y, int dx, ProbeDir dir, List<MoveEdge> into)
@@ -525,7 +551,7 @@ namespace Live.Modules.World.Path
                     return;
                 }
 
-                Add(into, nx, y, _costs.BreakCost * broken, MoveKind.Break, crouch,
+                Add(into, nx, y, _costs.BreakCost * broken + _costs.BreakPenalty, MoveKind.Break, crouch,
                     new BreakRun { Count = broken, X = x + dx, Y = y, Dx = dx });
                 return;
             }
@@ -582,6 +608,7 @@ namespace Live.Modules.World.Path
         /// 与 MoveSet.AddBreak（横挖厚墙）的分工：AddBreak 要求"挖完后面是空地"，是给站着的玩家开路；
         /// 这里允许落点仍在岩石里（挖开后的洞），用于已经站在洞里继续掘进。
         /// 缓存里这些格此刻仍记为 Solid，所以不查 Fits/Standable —— 这是"乐观边"，描述的是挖开之后的几何。
+        /// 代价 = BreakCost × 格数 + BreakPenalty（与横挖同一口径：固定惩罚每条挖边一次）。
         /// 只算路与标记，不会真的替你挖。
         /// </summary>
         private void AddDig(int x, int y, int dx, int dy, ProbeDir dir, List<MoveEdge> into)
@@ -610,7 +637,7 @@ namespace Live.Modules.World.Path
                     if (_world.KindOf(nx, ny - 1) != CellKind.Solid) continue;
                 }
 
-                Add(into, nx, ny, _costs.BreakCost * k, MoveKind.Break, false,
+                Add(into, nx, ny, _costs.BreakCost * k + _costs.BreakPenalty, MoveKind.Break, false,
                     new BreakRun { Count = k, X = x + dx, Y = y + dy, Dx = dx, Dy = dy });
                 return;
             }
@@ -685,9 +712,24 @@ namespace Live.Modules.World.Path
             Add(into, x, y, cost, kind, needsCrouch, new BreakRun());
         }
 
+        /// <summary>
+        /// 进入 (x,y) 的危险加价：WalkCost × (倍率 − 1) × 危险分。
+        /// 用 WalkCost 而不是这条边自己的代价作基数：挖/跳本身已经很贵，再乘危险倍率会让"顺手挖一格"的
+        /// 定价与危险程度纠缠在一起；按走路单位定价，危险就只有一种口径（贵了几步路）。
+        /// 只加不减 ⇒ 启发式仍是下界（admissible）。
+        /// </summary>
+        private float DangerSurcharge(int x, int y)
+        {
+            if (_dangerWeight <= 1f) return 0f;
+            float danger = _world.DangerAt(x, y);
+            if (danger <= 0f) return 0f;
+            if (danger > 1f) danger = 1f;
+            return _costs.WalkCost * (_dangerWeight - 1f) * danger;
+        }
+
         private void Add(List<MoveEdge> into, int x, int y, float cost, MoveKind kind, bool needsCrouch, BreakRun breaks)
         {
-            float total = cost + _costs.StepPenalty;
+            float total = cost + _costs.StepPenalty + DangerSurcharge(x, y);
             if (total < 0f) total = 0f;
             _accepted[(int)kind]++;
             into.Add(new MoveEdge
