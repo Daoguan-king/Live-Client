@@ -5,6 +5,7 @@ using Live.Core;
 using Live.GUI;
 using Live.GUI.Hud;
 using Live.Modules.Render;
+using Live.Utils;
 using UnityEngine;
 
 namespace Live.Modules.World.Path
@@ -53,6 +54,12 @@ namespace Live.Modules.World.Path
         private readonly SliderSetting _costWater;
         private readonly SliderSetting _stepPenalty;
 
+        /// <summary>玩家离开已规划路径时是否自动按同一目标重算（Baritone 的 recalculate 行为）。</summary>
+        private readonly BoolSetting _autoReplan;
+
+        private static float _lastPlanAt;
+        private static string _lastStatus = "";
+
         private readonly PathNav _nav = new PathNav();
         private readonly PathRenderer _renderer = new PathRenderer();
         private bool _hudRegistered;
@@ -92,6 +99,7 @@ namespace Live.Modules.World.Path
             _allowClimb = Add(new BoolSetting("allowClimb", L.T("允许攀爬", "Allow climb"), true));
             _allowWater = Add(new BoolSetting("allowWater", L.T("允许涉水", "Allow water"), true));
             _allowDiagonal = Add(new BoolSetting("allowDiagonal", L.T("允许斜走", "Allow diagonal"), false));
+            _autoReplan = Add(new BoolSetting("autoReplan", L.T("移动后自动重算", "Auto-replan when you move"), true));
             _maxFall = Add(new SliderSetting("maxFall", L.T("最大下落格数（0 = 不限）", "Max fall (0 = no limit)"),
                 12.0, 0.0, 64.0, 0));
             _maxJumpUp = Add(new SliderSetting("maxJumpUp", L.T("最大跳上格数", "Max jump up"), 2.0, 0.0, 4.0, 0));
@@ -162,6 +170,8 @@ namespace Live.Modules.World.Path
                 ApplyTuning();
                 TickTimer();
                 PathService.Tick();
+                AutoReplan();
+                StatusToast();
                 _renderer.Apply(BuildLook());
             }
             catch (Exception e)
@@ -185,7 +195,65 @@ namespace Live.Modules.World.Path
             if (!NavPressed()) return;
 
             if (_nav.IsOpen) _nav.Close();
-            else if (inGame) _nav.Open();
+            else if (inGame)
+            {
+                _nav.Open();
+                // 一行、只在真正打开时记：用户报「默认中键没反应」时，这条日志能区分
+                // 「按键没被读到」和「面板开了又立刻被别的路径关掉」。
+                WorldLog.Info("[Path] 快速导航已打开（键 " + KeybindSetting.KeyName(_navKey.Value) + "）");
+            }
+        }
+
+        /// <summary>
+        /// 玩家离开已规划路径时用同一目标自动重算（Baritone 的 recalculate）。判据只有两条：
+        ///   · 当前格是否仍落在 Result.Cells 上（在路上就不重算，避免边走边每帧重搜）；
+        ///   · 冷却：普通 0.4s；上一次结论是「无路径」时 3s（不可达目标不该被反复全量搜索）。
+        /// 只在 Running == false（上一次已结束）时动手，不会打断进行中的搜索。
+        /// </summary>
+        private void AutoReplan()
+        {
+            if (!_autoReplan.Value) return;
+            if (PathService.Goal == null || PathService.Running) return;
+
+            float now = Time.realtimeSinceStartup;
+            float cooldown = PathService.Status == "failed" ? 3f : 0.4f;
+            if (now - _lastPlanAt < cooldown) return;
+            if (!PathWorldSeam.TryPlayerCell(out Vector2Int here)) return;
+
+            if (OnPath(here))
+            {
+                _lastPlanAt = now;
+                return;
+            }
+
+            PathGoal goal = PathService.Goal;
+            string label = PathService.GoalLabel;
+            PathService.SetGoal(goal, label);
+            _lastPlanAt = now;
+        }
+
+        private static bool OnPath(Vector2Int cell)
+        {
+            IList<Vector2Int> cells = PathService.Result.Cells;
+            for (int i = 0; i < cells.Count; i++)
+                if (cells[i].x == cell.x && cells[i].y == cell.y) return true;
+            return false;
+        }
+
+        /// <summary>搜索进入终态时弹一次提示：路径在画布之外时，用户至少知道「算出来了 / 不可达」。</summary>
+        private void StatusToast()
+        {
+            string status = PathService.Status;
+            if (status == _lastStatus) return;
+            _lastStatus = status;
+            _lastPlanAt = Time.realtimeSinceStartup;
+
+            if (status == "found")
+                Notifications.ShowInfo(L.T("寻路完成：", "path found: ") + PathService.Result.Cells.Count + L.T(" 格", " cells"));
+            else if (status == "partial")
+                Notifications.ShowInfo(L.T("只找到部分路径：", "partial path: ") + PathService.Result.Cells.Count + L.T(" 格", " cells"));
+            else if (status == "failed")
+                Notifications.ShowInfo(L.T("没有可行路径", "no path found"));
         }
 
         // ───────────────────────── 设置 → 算法 ─────────────────────────
@@ -243,7 +311,9 @@ namespace Live.Modules.World.Path
         private bool NavPressed()
         {
             KeyCode key = _navKey.Value;
-            if (key == KeyCode.None) return false;
+            // 没有绑定任何键时退化成中键：默认值是 Mouse2，但旧配置/误绑成 None 的用户
+            // 会以为「默认中键坏了」，这里给一条兜底路径。
+            if (key == KeyCode.None) key = KeyCode.Mouse2;
 
             int mouse = key >= KeyCode.Mouse0 && key <= KeyCode.Mouse6 ? key - KeyCode.Mouse0 : -1;
             return mouse >= 0 ? Input.GetMouseButtonDown(mouse) : Input.GetKeyDown(key);

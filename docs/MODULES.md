@@ -91,7 +91,7 @@
 
 | 大扫除 | `BigCleanup` | 按半径（1–100m，默认 20）清理指定 id 的物品（默认 `casing` 弹壳），目标用分类/条目选择器挑（分类走 wiki 物品库）；两步确认（解锁 → 立即清理），点击时只做一次 `Item::allItems` 快照 + 距离判定，跳过玩家携带物（parent 上溯命中玩家即跳过），销毁走 `Object.Destroy` 而不是容器破裂（后者会把内容撒到地上）。 |
 
-| 寻路 | Baritone | 2D 网格 A*：中键呼出快速导航（底部 / 顶部 / 物品 / 生物 / XY / 停止），终端也接受 #goto x y、#top、#bottom、#item 名字、#entity 名字、#stop、#help。只算路与绘制，不替你移动。世界侧用物理采样（Physics2D.OverlapBox 打 Ground 层，按格缓存）判断放得下 / 站得住 / 有藤蔓 / 有水；玩家碰撞箱取运行期 col.size（蹲伏高 = 高 × 0.5），起点格是脚底所在格。跳跃上限用能量法 v²/(2g)×0.9 从 actualJumpSpeed 与 rb.gravityScale 反推，不信设置里的格数。搜索按每帧节点预算 2500 + 总节点 300000 + 2ms 时间片分帧推进，找不到完整路径时给 best-so-far 的部分路径（虚线）。 |
+| 寻路 | Baritone | 2D 网格 A*：中键呼出快速导航（底部 / 顶部 / 物品 / 生物 / XY / 停止），终端也接受 #goto x y、#top、#bottom、#item 名字、#entity 名字、#stop、#help。只算路与绘制，不替你移动。世界侧用物理采样（Physics2D.OverlapBox 打 Ground 层，按格缓存）判断放得下 / 站得住 / 有藤蔓 / 有水；玩家碰撞箱取运行期 col.size（蹲伏高 = 高 × 0.5），起点格是脚底所在格。跳跃上限用能量法 v²/(2g)×0.9 从 actualJumpSpeed 与 rb.gravityScale 反推，不信设置里的格数。搜索按每帧节点预算 2500 + 总节点 300000 + 2ms 时间片分帧推进，找不到完整路径时给 best-so-far 的部分路径（虚线）。玩家离开已规划路径后会自动按同一目标重算（默认开：普通 0.4s 冷却，上次无解则 3s），搜索进入终态时弹一条「找到 / 部分 / 无路径」提示；中键热键默认 Mouse2，键位被误绑成 None 时也会退化成 Mouse2。 |
 
 
 
