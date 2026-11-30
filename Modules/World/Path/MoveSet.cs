@@ -36,10 +36,13 @@ namespace Live.Modules.World.Path
         public int Y;
         public int Dx;
 
+        /// <summary>纵向下挖时用 -1：第 i 格 = (X, Y - i)。横挖保持 0。</summary>
+        public int Dy;
+
         internal void CellAt(int i, out int x, out int y)
         {
             x = X + i * Dx;
-            y = Y;
+            y = Y + i * Dy;
         }
     }
 
@@ -126,6 +129,9 @@ namespace Live.Modules.World.Path
         /// 再厚就不如绕路（每格的 BreakCost 本来就已经很贵，条数再放开只会让 A* 在墙里乱钻）。
         /// </summary>
         private const int MaxBreakRun = 3;
+
+        /// <summary>一条下挖边最多连挖几格（与横挖同口径：再多就拆成两条边，父链照常串联）。</summary>
+        private const int MaxDigDown = 3;
 
         private readonly IPathWorld _world;
         private readonly MoveCosts _costs;
@@ -267,6 +273,30 @@ namespace Live.Modules.World.Path
             CellKind here = _world.KindOf(x, y);
             bool hereLiquid = here == CellKind.Liquid;
 
+            // 只有"下挖边"会把人送进实心格（那是挖开后的洞底）。这种节点只允许继续往下挖，
+            // 不再生成走/跳/落：缓存里它还是实心，别的判据全都会给出错误的答案。
+            if (here == CellKind.Solid)
+            {
+                if (_costs.AllowBreak && _world.IsBreakable(x, y))
+                {
+                    AddDig(x, y, -1, 0, ProbeDir.Left, into);
+                    AddDig(x, y, 1, 0, ProbeDir.Right, into);
+                    AddDig(x, y, 0, -1, ProbeDir.Down, into);
+                }
+
+                // 隧道挖到洞口还要能走出去：只接受真能站住的邻格。没有这一段，挖进岩石的节点
+                // 一旦侧面就是空气（KindOf != Solid，挖不动）就成了死胡同，整条搜索在这里断掉。
+                for (int dir = -1; dir <= 1; dir += 2)
+                {
+                    int nx = x + dir;
+                    ProbeDir side = dir < 0 ? ProbeDir.Left : ProbeDir.Right;
+                    if (!Probe(nx, y, side, out bool walkCrouch)) continue;
+                    if (!Standable(nx, y)) continue;
+                    Add(into, nx, y, _costs.WalkCost, MoveKind.Walk, walkCrouch);
+                }
+                return;
+            }
+
             float bottom = 0f;
             float top = 0f;
             bool hereClimb = here == CellKind.Climbable && _world.TryGetClimb(x, y, out bottom, out top);
@@ -291,6 +321,9 @@ namespace Live.Modules.World.Path
             // 所以这条判据从站立格出发一定落空；真正生效的是"贴着墙悬在半空"的格
             // （起点在空中、可攀物上、液面以上等）。
             if (_costs.AllowWallSlide && !hereLiquid) AddFallOrSlide(x, y, 0, false, into);
+
+            // 向下挖穿地板：站得住才有东西可挖
+            if (_costs.AllowBreak && !hereLiquid && hereFooting) AddDig(x, y, 0, -1, ProbeDir.Down, into);
 
             // 攀爬：上下各一格，攀爬途中不要求落脚（PATHFINDING 2.5：可攀物是一维折线）
             if (hereClimb && _costs.AllowClimb)
@@ -542,6 +575,45 @@ namespace Live.Modules.World.Path
                 return false;
             }
             return true;
+        }
+
+        /// <summary>
+        /// 沿一个轴向（down / left / right）挖穿连续的实心可破坏块：一条边最多 MaxDigDown 格，落点是最深那格。
+        /// 与 MoveSet.AddBreak（横挖厚墙）的分工：AddBreak 要求"挖完后面是空地"，是给站着的玩家开路；
+        /// 这里允许落点仍在岩石里（挖开后的洞），用于已经站在洞里继续掘进。
+        /// 缓存里这些格此刻仍记为 Solid，所以不查 Fits/Standable —— 这是"乐观边"，描述的是挖开之后的几何。
+        /// 只算路与标记，不会真的替你挖。
+        /// </summary>
+        private void AddDig(int x, int y, int dx, int dy, ProbeDir dir, List<MoveEdge> into)
+        {
+            for (int k = 1; k <= MaxDigDown; k++)
+            {
+                int nx = x + dx * k;
+                int ny = y + dy * k;
+                if (nx < _minX || nx > _maxX || ny < _minY || ny > _maxY)
+                {
+                    _blocks.Note(dir, BlockReason.OutOfBounds);
+                    return;
+                }
+
+                // 只挖实心且可破坏的格：水/空气/合金都不在这里开洞
+                if (_world.KindOf(nx, ny) != CellKind.Solid || !_world.IsBreakable(nx, ny))
+                {
+                    if (k == 1) _blocks.Note(dir, BlockReason.Solid);
+                    return;
+                }
+
+                // 竖着往下挖时，洞底还得有实心方块撑着；下面是空的说明要接着落，交给 Fall 边（这里不越权规划）
+                if (dy < 0)
+                {
+                    if (ny - 1 < _minY) return;
+                    if (_world.KindOf(nx, ny - 1) != CellKind.Solid) continue;
+                }
+
+                Add(into, nx, ny, _costs.BreakCost * k, MoveKind.Break, false,
+                    new BreakRun { Count = k, X = x + dx, Y = y + dy, Dx = dx, Dy = dy });
+                return;
+            }
         }
 
         /// <summary>该格能不能放得下碰撞箱：边界当墙 + 非 Solid + Fits。供 AStar 复核终点用，不计数。</summary>

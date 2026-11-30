@@ -287,7 +287,7 @@ namespace Live.Modules.World.Path
             _allowWater = Add(new BoolSetting("allowWater", L.T("允许涉水", "Allow water"), true));
             _allowDiagonal = Add(new BoolSetting("allowDiagonal", L.T("允许斜走", "Allow diagonal"), false));
             // 默认关闭 = 等价 Baritone 关闭 mining；开了也只是「路径上标出要挖的格」，不会真的挖。
-            _allowBreak = Add(new BoolSetting("allowBreak", L.T("允许挖开方块（只算路与标记）", "Allow breaking (path & marker only)"), false));
+            _allowBreak = Add(new BoolSetting("allowBreak", L.T("允许挖开方块（含下挖，只算路与标记）", "Allow breaking (incl. digging down; path & marker only)"), false));
             _autoReplan = Add(new BoolSetting("autoReplan", L.T("移动后自动重算", "Auto-replan when you move"), true));
             _followTargets = Add(new BoolSetting("followTargets",
                 L.T("到达后跟随下一个同类目标", "Follow the next matching target after arriving"), true));
