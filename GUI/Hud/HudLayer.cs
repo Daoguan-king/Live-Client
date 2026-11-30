@@ -29,6 +29,12 @@ namespace Live.GUI.Hud
         public static bool EditMode;
 
         /// <summary>
+        /// 某个 HUD 元素自己需要鼠标（例如寻路的快速导航面板）：置真时 Plugin 会把游戏输入一并阻断，
+        /// 并把 EditMode 打开，元素的点击才拿得到。元素关闭时必须复位，否则游戏键鼠会被一直吃掉。
+        /// </summary>
+        public static bool WantsInput;
+
+        /// <summary>
         /// 由 ClickGUI 的「界面设置」写入（默认隐藏）。为 true 时 HUD 元素在非游戏状态
         /// （主菜单 / 暂停菜单 / 世界生成中）不绘制；为 false 时照常显示。
         /// 元素自己决定是否遵守（雷达原本就只在游戏内画，它可选忽略本开关）。

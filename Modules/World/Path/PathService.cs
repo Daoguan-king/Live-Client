@@ -1,0 +1,272 @@
+using System;
+using System.Diagnostics;
+using UnityEngine;
+
+namespace Live.Modules.World.Path
+{
+    /// <summary>
+    /// 寻路门面：UI（Baritone 模块 / 快速导航 / 终端命令）只与这里交互，算法实现放在 AStar / MoveSet。
+    ///
+    /// 生命周期：SetGoal 登记目标 → 模块 OnUpdate 每帧 Tick()（内部按节点预算 + 时间片增量搜索）→
+    /// 外部每帧读 Result / Status 做绘制与读数。Stop 取消并清空；Invalidate 在世界重生成后丢弃缓存。
+    /// 线程：全部在主线程调用。
+    ///
+    /// 预算与代价都是'开始一次搜索时快照'：搜索途中改 Costs / HeuristicWeight 不会让同一张搜索表
+    /// 中途换规则（规则漂移比"改完立刻生效"更贵——一次找到的路径会自相矛盾）。
+    /// </summary>
+    internal static class PathService
+    {
+        // 对外状态码。文案由 UI 本地化，这里只保证码稳定（承诺给 C 端的六个值）。
+        internal const string StatusPending = "pending";
+        internal const string StatusSearching = "searching";
+        internal const string StatusFound = "found";
+        internal const string StatusPartial = "partial";
+        internal const string StatusFailed = "failed";
+        internal const string StatusStopped = "stopped";
+
+        /// <summary>单帧时间片（毫秒）。60fps 的 16.6ms 里割一小块给寻路，超时就下帧继续。</summary>
+        internal static float TimeBudgetMs { get; set; } = 2f;
+
+        /// <summary>单次 Tick 最多展开的节点数（预算耗尽就交还主线程）。</summary>
+        internal static int MaxNodesPerTick { get; set; } = 2500;
+
+        /// <summary>一次搜索的节点总上限：到了就收尾（有 best-so-far 就交 partial）。</summary>
+        internal static int MaxNodesTotal { get; set; } = 300000;
+
+        /// <summary>启发式权重。1.0 = 标准 A*（最优）；&gt;1 = 加权 A*，次优但更快，界面上要提示。</summary>
+        internal static float HeuristicWeight { get; set; } = 1f;
+
+        /// <summary>不可呼吸液体的额外代价倍率（1 = 不加权）。不进 MoveCosts：它是世界属性，不是动作开关。</summary>
+        internal static float UnbreathableWeight { get; set; } = 1f;
+
+        /// <summary>动作开关与代价。每次 BeginSearch 快照一份，算法层不再回读这里。</summary>
+        internal static MoveCosts Costs { get; set; } = MoveCosts.Default;
+
+        internal static bool Running { get; private set; }
+
+        internal static PathGoal Goal { get; private set; }
+
+        internal static string GoalLabel { get; private set; } = "";
+
+        internal static PathResult Result { get; } = new PathResult();
+
+        internal static string Status { get; private set; } = "";
+
+        /// <summary>上一次 Tick 的实测耗时（毫秒）：HUD 读数，也是"时间预算怎么测的"的现场证据。</summary>
+        internal static float LastTickMs { get; private set; }
+
+        /// <summary>上一次 Tick 实际展开的节点数。</summary>
+        internal static int LastTickNodes { get; private set; }
+
+        /// <summary>当前搜索实际能跳上去的格数（由 JumpSpeed/Gravity 算出，不是设置值）。</summary>
+        internal static int JumpLevels { get; private set; }
+
+        private static readonly Stopwatch Clock = new Stopwatch();
+        private static AStar _search;
+        private static int _lastExpanded;
+        private static Vector2Int _startCell;
+
+        /// <summary>登记新目标并立即开始搜索（旧目标与旧路径被丢弃）。</summary>
+        internal static void SetGoal(PathGoal goal, string label)
+        {
+            _search = null;
+            Goal = goal;
+            GoalLabel = label ?? "";
+            Result.Clear();
+            Running = goal != null;
+            Status = goal == null ? "" : StatusPending;
+            _lastExpanded = 0;
+            LastTickMs = 0f;
+            LastTickNodes = 0;
+        }
+
+        internal static void Stop()
+        {
+            _search = null;
+            Running = false;
+            Goal = null;
+            GoalLabel = "";
+            Result.Clear();
+            // 保留"被叫停"这一态：UI 才能区分"从没设过目标"（""）和"刚被停掉"
+            Status = StatusStopped;
+            _lastExpanded = 0;
+            LastTickMs = 0f;
+            LastTickNodes = 0;
+        }
+
+        /// <summary>每帧调用：按节点预算 + 时间片推进搜索；到达终态后 Running 置 false，Result 保留给执行器绘制。</summary>
+        internal static void Tick()
+        {
+            if (!Running || Goal == null) return;
+
+            Clock.Restart();
+            try
+            {
+                if (_search == null && !BeginSearch()) return;   // 世界/玩家还没就绪：保持 pending，下帧再试
+
+                double budget = TimeBudgetMs > 0f ? TimeBudgetMs : double.MaxValue;
+                int nodeBudget = MaxNodesPerTick > 0 ? MaxNodesPerTick : 1;
+
+                SearchPhase phase = _search.Step(nodeBudget, MaxNodesTotal, budget);
+
+                LastTickNodes = _search.NodesExpanded - _lastExpanded;
+                _lastExpanded = _search.NodesExpanded;
+                JumpLevels = _search.JumpLevels;
+
+                if (phase == SearchPhase.Searching)
+                {
+                    Status = StatusSearching;
+                    return;
+                }
+
+                _search.FillResult(Result);
+                Status = Code(phase);
+                WorldLog.Info("[Path] 搜索结束 status=" + Status + " nodes=" + Result.NodesExpanded
+                    + " cost=" + Result.Cost.ToString("F1") + " cells=" + Result.Cells.Count
+                    + " goal=" + (GoalLabel ?? ""));
+                Running = false;   // 终态：搜索不再推进；Goal / GoalLabel / Result 留到 Stop() 或下一次 SetGoal
+
+                // 一次都没展开邻居就失败，几乎总是"起点或它的邻居全被判为不可站立/放不下"，
+                // 只报 failed 会让使用者不知道是箱子高度、物理层还是落脚判据出的问题。这里把判据摊开记一次。
+                if (phase == SearchPhase.Failed && Result.NodesExpanded <= 2) LogStartDiagnostics(_startCell);
+            }
+            catch (Exception e)
+            {
+                WorldLog.Once("path.tick", e);
+                Status = StatusFailed;
+                Running = false;
+                _search = null;
+            }
+            finally
+            {
+                LastTickMs = (float)Clock.Elapsed.TotalMilliseconds;
+            }
+        }
+
+        /// <summary>世界重生成 / 拆方块后丢弃所有按格缓存；当前搜索作废，下次 Tick 用同一 Goal 重开。</summary>
+        internal static void Invalidate()
+        {
+            try
+            {
+                GamePathWorld.Invalidate();
+            }
+            catch (Exception e)
+            {
+                WorldLog.Once("path.invalidate", e);
+            }
+
+            _search = null;
+            _lastExpanded = 0;
+            Result.Clear();
+            LastTickMs = 0f;
+            LastTickNodes = 0;
+            if (Goal != null)
+            {
+                Running = true;
+                Status = StatusPending;
+            }
+            else
+            {
+                Running = false;
+            }
+        }
+
+        private static bool BeginSearch()
+        {
+            IPathWorld world = GamePathWorld.Instance;
+            if (world == null) return false;
+
+            int minX;
+            int maxX;
+            int minY;
+            int maxY;
+            if (!world.TryGetBounds(out minX, out maxX, out minY, out maxY)) return false;
+
+            Vector2Int start;
+            if (!TryGetPlayerCell(world, out start)) return false;
+            if (start.x < minX || start.x > maxX || start.y < minY || start.y > maxY) return false;
+
+            _startCell = start;
+            _search = new AStar(world, Goal, Costs, HeuristicWeight, UnbreathableWeight, start, minX, maxX, minY, maxY);
+            _lastExpanded = 0;
+            JumpLevels = _search.JumpLevels;
+            Status = StatusSearching;
+            return true;
+        }
+
+        private static bool TryGetPlayerCell(IPathWorld world, out Vector2Int cell)
+        {
+            cell = default(Vector2Int);
+            PlayerCamera cam = PlayerCamera.main;
+            if (cam == null || cam.body == null) return false;
+            // 节点格是「脚底所在格」（格心 ≈ 脚底高度，见 GamePathWorld 的坐标口径）：
+            // 直接用碰撞箱中心的 transform.position 会高出 H/2（5.2 高时约 2 格），
+            // 起点就会以「先掉两格」开局，目标格同样偏高。这里先把位置下移到脚底再换算。
+            float halfHeight = GamePathWorld.CurrentBox.Height * 0.5f;
+            Vector3 foot = cam.body.transform.position - new Vector3(0f, halfHeight, 0f);
+            cell = world.CellOf(foot);
+            return true;
+        }
+
+        /// <summary>失败诊断：只在"展开 ≤2 节点就失败"时记一次，正常寻路不产生任何日志。</summary>
+        private static void LogStartDiagnostics(Vector2Int start)
+        {
+            try
+            {
+                IPathWorld world = GamePathWorld.Instance;
+                if (world == null) return;
+                PlayerBox box = GamePathWorld.CurrentBox;
+                CellKind kind = world.KindOf(start.x, start.y);
+                world.Fits(start.x, start.y, out bool crouch);
+                bool footing = world.HasFooting(start.x, start.y);
+                Vector2 center = world.CellCenter(start.x, start.y);
+
+                string neighbours = "";
+                for (int dx = -1; dx <= 1; dx += 2)
+                {
+                    int nx = start.x + dx;
+                    bool nf = world.Fits(nx, start.y, out bool nc);
+                    neighbours += " [" + nx + "," + start.y + " fits=" + nf + (nc ? "(crouch)" : "") +
+                                  " foot=" + world.HasFooting(nx, start.y) + "]";
+                }
+
+                Body body = PlayerCamera.main != null ? PlayerCamera.main.body : null;
+                string geom = " n/a";
+                if (body != null && body.col != null)
+                {
+                    Bounds b = body.col.bounds;
+                    geom = " pos=" + body.transform.position.y.ToString("F2")
+                         + " offset=" + body.col.offset.y.ToString("F2")
+                         + " colSize=" + body.col.size.y.ToString("F2")
+                         + " boundsMinY=" + b.min.y.ToString("F2")
+                         + " boundsMaxY=" + b.max.y.ToString("F2");
+                }
+
+                WorldLog.Info("[Path] 起点诊断 cell=" + start.x + "," + start.y
+                    + " kind=" + kind + " fits=" + world.Fits(start.x, start.y, out bool c2)
+                    + (c2 ? "(crouch)" : "") + " foot=" + footing
+                    + " centerY=" + center.y.ToString("F2")
+                    + " box=" + box.Width.ToString("F2") + "x" + box.Height.ToString("F2")
+                    + " crouchH=" + box.CrouchHeight.ToString("F2")
+                    + " jump=" + world.JumpSpeed.ToString("F2") + " g=" + world.Gravity.ToString("F2")
+                    + " jumpLevels=" + JumpLevels + geom + " neighbours:" + neighbours);
+            }
+            catch (Exception e) { WorldLog.Once("path.diag", e); }
+        }
+
+        private static string Code(SearchPhase phase)
+        {
+            switch (phase)
+            {
+                case SearchPhase.Found:
+                    return StatusFound;
+                case SearchPhase.Partial:
+                    return StatusPartial;
+                case SearchPhase.Failed:
+                    return StatusFailed;
+                default:
+                    return StatusSearching;
+            }
+        }
+    }
+}

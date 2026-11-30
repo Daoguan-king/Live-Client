@@ -1,6 +1,6 @@
 # Live 模块总表
 
-共 **66** 个模块，按 GUI 分类排列。GUI 用 `R-SHIFT` 开关；模块行右侧方块点击即开关。
+共 **67** 个模块，按 GUI 分类排列。GUI 用 `R-SHIFT` 开关；模块行右侧方块点击即开关。
 
 生成方式：从 Live/Modules/**/*.cs 的 Name/DisplayName/Description 反射元数据抽取。
 
@@ -77,7 +77,7 @@
 | 注射剂量 HUD | `InjectionHud` | 第一行「{剩余}/{总量}mL」（总量 = 这支注射器注射前的液体总量，剩余 = 总量 − 本次已注入），第二行「已注射：」，之后每种药剂一行「药剂名：XXmL」。注射小游戏一打开就显示（`MinigameBase.main.currentMinigame is SyringeMinigame`），没注射时是 `0.0/总量mL`；鼠标靠近时整体淡出到 0.25。观察点是 `WaterContainerItem::Inject` 的 Prefix（Postfix 太晚——`Drain` 已清空栈），用游戏自己的 `CalculateDrain(amount)` 读分摊结果：满速小游戏是 `mult * 80`（80 ml/s），`Liquids.Registry[liquidId].injectable` 为真才计入。药剂名走 `Locale` 本地化，取不到才退回 liquidId。 |
 | 轨迹预测 | `Trajectories` | 拿枪时与真实弹道同源：起点 = `GunScript.barrel.transform.position`（游戏 `Fire` 里的 `pos`），方向 = `(transform.right + transform.up * Random.Range(-1,1) * verticalSpread) * sign`，终点 = 沿该方向第一处 Ground 命中；霰弹枪按 `atan(verticalSpread)` 画半圆散射扇形（两条边线就是 rand=∓1 的那两颗弹丸），颜色可配。手持可投掷物时用游戏自己的 `Body.ThrowVelocity` + `Physics2D.gravity` 做欧拉积分（步长取 `Time.fixedDeltaTime`，限制 0.0001–0.05s）——弧线随按住时间变远、落点画圈，可继续 1–4 段反弹（每段衰减）。起点用手持物品自身的 `transform.position`（槽锚点在身体中心偏下，用它会让整条弧线看起来偏上），碰撞层含 Ground/Wall/BlockGround/BuildingHit；枪械与空手仍是直线射线。 |
 
-## 世界（8）
+## 世界（9）
 
 | 显示名 | 类 | 说明 |
 | --- | --- | --- |
@@ -90,6 +90,10 @@
 | 超级矿工 | `SuperMiner` | 近战挖方块时放大结构伤害（只对玩家自己出手生效；最低结构伤害 >0 时徒手也能破方块）。 |
 
 | 大扫除 | `BigCleanup` | 按半径（1–100m，默认 20）清理指定 id 的物品（默认 `casing` 弹壳），目标用分类/条目选择器挑（分类走 wiki 物品库）；两步确认（解锁 → 立即清理），点击时只做一次 `Item::allItems` 快照 + 距离判定，跳过玩家携带物（parent 上溯命中玩家即跳过），销毁走 `Object.Destroy` 而不是容器破裂（后者会把内容撒到地上）。 |
+
+| 寻路 | Baritone | 2D 网格 A*：中键呼出快速导航（底部 / 顶部 / 物品 / 生物 / XY / 停止），终端也接受 #goto x y、#top、#bottom、#item 名字、#entity 名字、#stop、#help。只算路与绘制，不替你移动。世界侧用物理采样（Physics2D.OverlapBox 打 Ground 层，按格缓存）判断放得下 / 站得住 / 有藤蔓 / 有水；玩家碰撞箱取运行期 col.size（蹲伏高 = 高 × 0.5），起点格是脚底所在格。跳跃上限用能量法 v²/(2g)×0.9 从 actualJumpSpeed 与 rb.gravityScale 反推，不信设置里的格数。搜索按每帧节点预算 2500 + 总节点 300000 + 2ms 时间片分帧推进，找不到完整路径时给 best-so-far 的部分路径（虚线）。 |
+
+
 
 ## 杂项（6）
 
@@ -147,6 +151,7 @@
 | 注射剂量 HUD | 显示的是「这一支注射器本次注射的消耗」；量纲是 ml（满速小游戏 80 ml/s，单次注射另有两处 50 / 33.334）；多种药剂按栈内比例分摊，所以「合计」等于本次实际消耗，各行相加可能有浮点误差。只在注射界面打开且 `WaterContainerItem::Inject` 被调用时记录。 |
 | 脆皮生物 | 只钳 `BuildingEntity.health` 且只往下钳；未激活/远处的实体最迟 0.5s 才被钳，之前那一小段是正常血量。名单里的 id 是 prefab 键（`BuildingEntity.id`），显示名是 `Locale.GetBuilding(id)`。 |
 | 万灵药 | 默认路径不写饥饿/口渴/体温/体重/精力/心情，也不 Destroy 药物组件；骨折由游戏自己的 `Limb::MendBone` 收尾时会 `happiness += 5` 并解锁成就 `GOODASNEW`，这是游戏逻辑不是本模块写的。 |
+| 寻路 | ① 不自动移动，只画路径（用户明确要求）。② 顶部 / 底部不是世界边界那一行——边界通常是实心岩石，取 maxY-1 会永远无路径；实现改为沿玩家所在列找第一个放得下且有落脚面的格。③ 游戏没有浮力/游泳物理（buoyancy/swim/density 全程序集 0 处），涉水只是按液体格加价。④ 没有梯子（str ladder 零命中），可攀爬物只有藤蔓/绳索（Climbable 组件）。⑤ 未移植 Baritone 的 Parkour/斜跳组合与执行器；对角走默认关。⑥ 物理接触间隙实测 0.12（脚底比格底高 0.12），Fits 必须抬起这个间隙，否则所有落脚点都会被判成放不下。
 | 跳层 | 90 秒超时只在「世界没在生成」时释放 `doingRegen`；若 `generatingWorld` 仍为真说明游戏侧真卡住，模块只能提示退主菜单，强行放行会让物理拿空世界跑。 |
 | 自瞄门禁 | 现在的判据是「这一枪在玩家自己的 `GunScript::Fire` 调用栈里」，不再看枪口到手心的距离；每弹种首次开火会打一条 `[Combat]` 日志（枪口→瞄准枢轴的距离、弹丸数、散布），实机一次即可核对。射线只终止于 Ground 层（`TurretScript::Shoot` IL_0302-0317），Body/Limb/Descriptor 命中只扣血不挡弹。 |
 | 暗影爬行者 | 它整只在 Ground 层（6），身体就是自己的遮挡物：视线检查会跳过属于目标自身层级的命中，并保留 0.35m 安装面豁免。同一判定对其它「Ground 层生物」通用。 |

@@ -153,7 +153,8 @@ namespace Live
         /// <summary>GUI 可见 ⇒ 游戏侧输入整体失效（鼠标不穿透、键盘不操控角色/相机）；HUD 也只在此时接管鼠标。</summary>
         private void SyncInputLock()
         {
-            bool guiVisible = ClickGui != null && ClickGui.Visible;
+            // HUD 元素（如寻路的快速导航）也可能自己需要鼠标：它与 ClickGUI 共用同一套输入闩。
+            bool guiVisible = (ClickGui != null && ClickGui.Visible) || HudLayer.WantsInput;
             GameInputBlocker.Blocked = guiVisible;
             HudLayer.EditMode = guiVisible;
         }

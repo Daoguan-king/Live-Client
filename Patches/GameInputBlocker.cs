@@ -334,10 +334,14 @@ namespace Live.Patches
         {
             if (!GameInputBlocker.Blocked) return;
 
-            // 自愈：Blocked 只有在 ClickGUI 真的可见时才允许生效。若某一帧刷新被异常跳过导致
-            // 它闩死在 true，这里立刻放开，避免"GUI 能开关但游戏键鼠全哑"。
+            // 自愈：Blocked 只在"确实有界面要鼠标"时允许生效（ClickGUI 可见，或有 HUD 元素自己
+            // 声明要输入，例如寻路的快速导航面板）。若某一帧刷新被异常跳过导致它闩死在 true，
+            // 这里立刻放开，避免"GUI 能开关但游戏键鼠全哑"。
+            // 注意：只认 ClickGUI.Visible 会让「只有 HUD 要输入」的帧被判成闩死，于是每帧
+            // 阻断→放开→阻断地抖动（日志里会看到成对的"已阻断/已恢复"），HUD 按钮也点不中。
             Live.GUI.ClickGuiManager gui = LivePlugin.Instance == null ? null : LivePlugin.Instance.ClickGui;
-            if (gui == null || !gui.Visible)
+            bool clickGuiVisible = gui != null && gui.Visible;
+            if (!clickGuiVisible && !Live.GUI.Hud.HudLayer.WantsInput)
             {
                 GameInputBlocker.Blocked = false;
                 return;

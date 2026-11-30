@@ -1,0 +1,456 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Live.Modules.World.Path
+{
+    /// <summary>
+    /// IPathWorld 的游戏侧实现：把「能不能站 / 能不能过 / 能不能爬 / 是不是水」变成可缓存的物理查询。
+    ///
+    /// 坐标口径（AsmScan 复核，取证见 Live/docs/PATHFINDING.md 2.1）：
+    ///   · 1 世界单位 = 1 格，世界原点在网格中心（WorldGeneration::get_halfWidth IL_0001-000d = width * 0.5）。
+    ///   · 格心直接调游戏自己的 WorldGeneration::BlockToWorldPos(x, y)：IL_0000-0033 展开就是
+    ///     (x - halfWidth + 0.5, y - halfHeight + 0.5)，与 WorldToBlockPos 的 (int)(pos + half) 互为逆运算。
+    ///     自己再算一遍只会多一处偏移错误，所以一律调游戏函数。
+    ///   · 节点格 =「玩家脚底所在的那一格」（格心 = 脚底高度）：HasFooting 从格心往下探脚底附近有没有地，
+    ///     Fits 把玩家箱的**箱底放在格底边界**上。若按「格心 = 碰撞箱中心」放，5.2 高的箱会向下探两格半，
+    ///     与 HasFooting 的 0.5 格口径自相矛盾。
+    ///
+    /// 边界：GetBlock 越界静默 clamp（IL_0006-003d）⇒ 越界格必须在这里判死（KindOf → Solid、Fits → false），
+    /// 否则 A* 会以为世界外面是通的（PATHFINDING.md 1.6 第 7 条）。线程：只允许主线程调用。
+    /// </summary>
+    internal static class GamePathWorld
+    {
+        private static readonly Impl Backend = new Impl();
+
+        /// <summary>算法层拿到的唯一实例：同一个对象，缓存与静态缓冲都在它身上。</summary>
+        internal static IPathWorld Instance => Backend;
+
+        /// <summary>玩家碰撞箱的运行期取值（宽高 = Body.origColSize，蹲伏高 = 高 × 0.5），见 PathBox.cs。</summary>
+        internal static PlayerBox CurrentBox => PathBox.Current();
+
+        /// <summary>丢弃全部按格缓存：世界重生成/换层后的公开入口。</summary>
+        internal static void Invalidate() => Backend.Reset();
+
+        /// <summary>只丢一格及其 8 邻域：改一个方块最多影响周围一格的站立/通过判据。</summary>
+        internal static void DropAround(int cx, int cy) => Backend.DropAround(cx, cy);
+
+        /// <summary>
+        /// 实现体。地形查询一律走 LayerMask.GetMask("Ground")：游戏自己的地形查询
+        /// （Body::HandleGroundedState IL_009d-00a8、Body::HandlePhysics、Body::Attack）全是这个掩码，
+        /// chunk 的 TilemapCollider2D 在 layer 6 且 tag = BlockGround（PATHFINDING.md 2.2）。
+        /// </summary>
+        private sealed class Impl : IPathWorld
+        {
+            // ---- 常量：每个都写清楚为什么是这个数 ----
+
+            /// <summary>缓存条数上限。512×512 的世界铺满也才 262144 格，超过它说明世界比预期大或键泄漏 ⇒ 整体清空。</summary>
+            private const int CacheCap = 1 << 18;
+
+            /// <summary>格心探针 0.2×0.2：远小于 1 格，不会蹭到邻居，又能覆盖瓦片 collider 的 extrusionFactor = 0.0005。</summary>
+            private static readonly Vector2 ProbeSize = new Vector2(0.2f, 0.2f);
+
+            /// <summary>落脚探针是一张薄片（照 Body::HandleGroundedState 的 size 形状，只把整箱高换成薄片）。</summary>
+            private const float FootingThickness = 0.05f;
+
+            /// <summary>落脚探测距离 = 0.5 + 0.05 容差：格心到格底正好 0.5，整格地形的顶面就在那条线上；
+            /// 用 0.25 只到格心下方半格，永远够不到下一格顶面（1 格 = 1 世界单位，没有半格地形）。</summary>
+            private const float FootingReach = 0.55f;
+
+            /// <summary>攀爬判定半径 0.6。抓取阈值 1.0 是给手的（Body::StartClimbing IL_005e-0063 判
+            /// distanceToPlayer &lt; 1.0），规划用更紧的 0.6，避免把「隔着一格够得着」当成「这格能爬」。</summary>
+            private const float ClimbReach = 0.6f;
+
+            /// <summary>Fits 的箱体容差 0.02：Unity 对「刚好贴合」的浮点判定不稳，两边各让 1cm 才可复现。</summary>
+            private const float BoxTolerance = 0.02f;
+
+            /// <summary>
+            /// 站立时的物理接触间隙（实测）：玩家 bounds.min.y = -109.88，所在格底边界 = -110.00，
+            /// 也就是说脚底比格底高 0.12（BoxCollider2D 的 skin/contact offset，不是浮点误差）。
+            /// Fits 若把箱底贴在格底边界上，就会与地板互相重叠 0.12 而把任何落脚点都判成「放不下」。
+            /// 因此箱底从格底抬起这个间隙，同时把高度相应减小，箱顶与原来持平（不会因为整体上移而误判天花板）。
+            /// </summary>
+            private const float GroundGap = 0.12f;
+
+            private const byte WaterLiquid = 0;
+
+            /// <summary>液体 id 6 是唯一「不湿」的液体（FluidManager::HasWetLiquid IL_000f-0031 判据 v &gt; 0 &amp;&amp; v != 6）。</summary>
+            private const byte NonWetLiquid = 6;
+
+            /// <summary>OverlapBoxNonAlloc 的复用缓冲：主线程、非重入，可以共用一份，避免每格分配。</summary>
+            private static readonly Collider2D[] Hits = new Collider2D[16];
+
+            private readonly Dictionary<long, CellInfo> _cells = new Dictionary<long, CellInfo>(4096);
+
+            private readonly HashSet<int> _playerColliders = new HashSet<int>();
+
+            private WorldGeneration _stamp;
+            private Body _boxBody;
+            private Body _playerOwner;
+            private PlayerBox _box;
+            private int _width;
+            private int _height;
+            private int _groundMask = -1;
+            private bool _maskLogged;
+
+            // ---- 失效 / 闸门 ----
+
+            internal void Reset()
+            {
+                _cells.Clear();
+                _stamp = null;
+            }
+
+            internal void DropAround(int cx, int cy)
+            {
+                for (int x = cx - 1; x <= cx + 1; x++)
+                    for (int y = cy - 1; y <= cy + 1; y++)
+                        _cells.Remove(Key(x, y));
+            }
+
+            /// <summary>闸门：世界没准备好直接判失败（寻路必须立刻失败，不许瞎猜）。换世界 ⇒ 清缓存：键里只有
+            /// 格坐标、没有世界身份，实例比对是唯一可靠的作废信号。但 RegenerateWorld 是**实例方法**、重生成时
+            /// WorldGeneration 实例并不换，所以另有 GamePathWorldPatches.RegenerateWorldPostfix（见 PathBox.cs）。</summary>
+            private bool EnsureReady()
+            {
+                WorldGeneration world = WorldGeneration.world;
+                if (world == null || !world.worldExists || world.generatingWorld) return false;
+
+                if (!ReferenceEquals(world, _stamp))
+                {
+                    _cells.Clear();
+                    _stamp = world;
+                }
+
+                int width = (int)world.width;
+                int height = (int)world.height;
+                if (width <= 0 || height <= 0) return false;
+                _width = width;
+                _height = height;
+
+                if (GroundMask() == 0) return false;   // 层名读不到 ⇒ 所有物理查询都会漏判，宁可整体失败
+                RefreshBox();
+                return true;
+            }
+
+            /// <summary>LayerMask.GetMask 每次都创建 string[]，缓存一次；读不到返回 0（由 EnsureReady 判死）。</summary>
+            private int GroundMask()
+            {
+                if (_groundMask >= 0) return _groundMask;
+                _groundMask = LayerMask.GetMask("Ground");
+                if (_groundMask == 0 && !_maskLogged)
+                {
+                    _maskLogged = true;
+                    LivePlugin.Log?.LogError("[World] Path: LayerMask 里没有 Ground 层，物理查询全部失效（寻路会一直失败）");
+                }
+                return _groundMask;
+            }
+
+            /// <summary>玩家箱变了（换角色/换 prefab）⇒ 旧的 Fits 结果不再可信，整表清空；同一 Body 下不重复算。</summary>
+            private void RefreshBox()
+            {
+                Body body = PathBox.Body();
+                if (ReferenceEquals(body, _boxBody) && _box.Height > 0f) return;
+                _boxBody = body;
+                _box = PathBox.Current();
+                _cells.Clear();
+            }
+
+            // ---- IPathWorld ----
+
+            public bool TryGetBounds(out int minX, out int maxX, out int minY, out int maxY)
+            {
+                minX = 0;
+                minY = 0;
+                maxX = -1;
+                maxY = -1;
+                if (!EnsureReady()) return false;
+                maxX = _width - 1;
+                maxY = _height - 1;
+                return true;
+            }
+
+            public Vector2 CellCenter(int x, int y)
+            {
+                WorldGeneration world = WorldGeneration.world;
+                if (world != null && world.worldExists) return world.BlockToWorldPos(new Vector2Int(x, y));
+                // 世界不在时只给「原点在格角」的占位值：调用方必须先过 TryGetBounds，这里不装作知道 halfWidth。
+                return new Vector2(x + 0.5f, y + 0.5f);
+            }
+
+            public Vector2Int CellOf(Vector2 world)
+            {
+                WorldGeneration instance = WorldGeneration.world;
+                if (instance != null && instance.worldExists) return instance.WorldToBlockPos(world);
+                return new Vector2Int(Mathf.FloorToInt(world.x), Mathf.FloorToInt(world.y));
+            }
+
+            public CellKind KindOf(int x, int y)
+            {
+                if (!EnsureReady() || !InBounds(x, y)) return CellKind.Solid;
+                return (CellKind)GetCell(x, y).Kind;
+            }
+
+            public bool HasFooting(int x, int y)
+            {
+                if (!EnsureReady() || !InBounds(x, y)) return false;
+                return GetCell(x, y).Footing;
+            }
+
+            public bool Fits(int x, int y, out bool needsCrouch)
+            {
+                needsCrouch = false;
+                if (!EnsureReady() || !InBounds(x, y)) return false;
+                CellInfo info = GetCell(x, y);
+                needsCrouch = info.NeedsCrouch;
+                return info.Fits;
+            }
+
+            public bool TryGetClimb(int x, int y, out float bottomY, out float topY)
+            {
+                bottomY = 0f;
+                topY = 0f;
+                if (!EnsureReady() || !InBounds(x, y)) return false;
+                CellInfo info = GetCell(x, y);
+                if (!info.HasClimb) return false;
+                bottomY = info.ClimbBottom;
+                topY = info.ClimbTop;
+                return true;
+            }
+
+            public bool TryGetLiquid(int x, int y, out bool breathable)
+            {
+                breathable = false;
+                if (!EnsureReady() || !InBounds(x, y)) return false;
+                byte liquid = GetCell(x, y).Liquid;
+                if (liquid == 0) return false;
+                Body body = PathBox.Body();
+                // 呼吸判据不缓存：它随 Body 走（hasGills 是 prefab 字段），缓存会把换角色前的结果带进来。
+                breathable = liquid == WaterLiquid && body != null && body.hasGills;
+                return true;
+            }
+
+            /// <summary>Body.actualJumpSpeed（getter）已含 hasCargo / legSpeedMult / 液体打滑（Body::get_actualJumpSpeed IL_0000-002d）。</summary>
+            public float JumpSpeed
+            {
+                get
+                {
+                    Body body = PathBox.Body();
+                    if (body == null) return 0f;
+                    try
+                    {
+                        return body.actualJumpSpeed;
+                    }
+                    catch (Exception e)
+                    {
+                        WorldLog.Once("GamePathWorld.JumpSpeed", e);
+                        return body.jumpSpeed;
+                    }
+                }
+            }
+
+            /// <summary>g = |Physics2D.gravity.y| * rb.gravityScale（PATHFINDING.md 2.4）。Body::FixedUpdate
+            /// IL_0073-008c 在「跳起后松手」时把 gravityScale 写成 2.5，采到那一刻 g 偏大 ⇒ 请站立时采样。</summary>
+            public float Gravity
+            {
+                get
+                {
+                    float g = Mathf.Abs(Physics2D.gravity.y);
+                    Body body = PathBox.Body();
+                    if (body != null && body.rb != null) g *= body.rb.gravityScale;
+                    return g > 0.01f ? g : Mathf.Abs(Physics2D.gravity.y);
+                }
+            }
+
+            // ---- 缓存 ----
+
+            private CellInfo GetCell(int x, int y)
+            {
+                long key = Key(x, y);
+                CellInfo info;
+                if (_cells.TryGetValue(key, out info)) return info;
+
+                info = Evaluate(x, y);
+                if (_cells.Count >= CacheCap) _cells.Clear();   // 淘汰策略：整体清空（理由见 CellInfo 上的估算注释）
+                _cells[key] = info;
+                return info;
+            }
+
+            /// <summary>键 = (x &lt;&lt; 32) | y，负坐标也唯一；不用字符串/元组，避免每格分配。</summary>
+            private static long Key(int x, int y)
+            {
+                return ((long)x << 32) | (long)(uint)y;
+            }
+
+            private bool InBounds(int x, int y)
+            {
+                return x >= 0 && y >= 0 && x < _width && y < _height;
+            }
+
+            // ---- 单格评估（只在缓存未命中时跑）----
+
+            private CellInfo Evaluate(int x, int y)
+            {
+                CellInfo info = default(CellInfo);
+                Vector2 center = CellCenter(x, y);
+
+                info.Liquid = LiquidAt(x, y);
+                info.HasClimb = TryFindClimb(center, out info.ClimbBottom, out info.ClimbTop);
+
+                bool solid = OverlapsTerrain(center, ProbeSize);
+                if (solid) info.Kind = (byte)CellKind.Solid;
+                else if (info.Liquid != 0) info.Kind = (byte)CellKind.Liquid;       // 水优先于藤蔓：代价由水决定
+                else if (info.HasClimb) info.Kind = (byte)CellKind.Climbable;
+                else info.Kind = (byte)CellKind.Air;
+
+                if (!solid)
+                {
+                    if (PlaceFits(center, _box.Width, _box.Height))
+                    {
+                        info.Fits = true;
+                    }
+                    else if (PlaceFits(center, _box.Width, _box.CrouchHeight))
+                    {
+                        info.Fits = true;
+                        info.NeedsCrouch = true;
+                    }
+                }
+
+                // 实心格里谈不上落脚；水格下面照样可能是地，所以只排除 Solid。
+                info.Footing = !solid && FootingAt(center, _box.Width);
+                return info;
+            }
+
+            /// <summary>站位是否放得下：玩家箱（宽 × 高）的箱底从格底抬起 GroundGap（物理接触间隙），
+            /// 高度相应减掉同一值，箱顶与「贴格底放」持平。站立放不下就试蹲伏高（H × 0.5），都放不下返回 false。</summary>
+            private bool PlaceFits(Vector2 center, float width, float height)
+            {
+                float w = width - BoxTolerance;
+                float h = height - BoxTolerance - GroundGap;
+                if (w <= 0f || h <= 0f) return false;
+                float bottom = center.y - 0.5f + GroundGap;
+                Vector2 boxCenter = new Vector2(center.x, bottom + h * 0.5f);
+                return !OverlapsTerrain(boxCenter, new Vector2(w, h));
+            }
+
+            /// <summary>
+            /// 落脚检测：姿势照抄 Body::HandleGroundedState（IL_0002-00a8）——origin = 箱中心、size = 宽 × 薄片、
+            /// 方向 Vector2.down、掩码 GetMask("Ground")，只把整箱高换成薄片、把距离换成 0.5 + 容差（见 FootingReach）。
+            /// </summary>
+            private bool FootingAt(Vector2 center, float width)
+            {
+                Vector2 size = new Vector2(width * 0.9f, FootingThickness);
+                RaycastHit2D hit = Physics2D.BoxCast(center, size, 0f, Vector2.down, FootingReach, GroundMask());
+                return hit.collider != null && !IsPlayerCollider(hit.collider);
+            }
+
+            private bool OverlapsTerrain(Vector2 center, Vector2 size)
+            {
+                int n = Physics2D.OverlapBoxNonAlloc(center, size, 0f, Hits, GroundMask());
+                for (int i = 0; i < n; i++)
+                {
+                    Collider2D hit = Hits[i];
+                    if (hit == null || IsPlayerCollider(hit)) continue;
+                    return true;
+                }
+                return false;
+            }
+
+            /// <summary>排除玩家自身：掩码只取 Ground、玩家在 Player/Body 层，正常不会命中；仍然过滤是因为
+            /// （a）掩码以后若放宽，（b）挂玩家身上又在 Ground 层的随身物不该把脚下判成「放不下」。
+            /// 按 Body 实例重建一次 id 集合，之后只做 HashSet 查。</summary>
+            private bool IsPlayerCollider(Collider2D collider)
+            {
+                Body body = _boxBody;
+                if (body == null) return false;
+                if (!ReferenceEquals(body, _playerOwner))
+                {
+                    _playerOwner = body;
+                    _playerColliders.Clear();
+                    Collider2D[] own = body.GetComponentsInChildren<Collider2D>(true);
+                    for (int i = 0; i < own.Length; i++)
+                        if (own[i] != null) _playerColliders.Add(own[i].GetInstanceID());
+                }
+                return _playerColliders.Contains(collider.GetInstanceID());
+            }
+
+            // ---- 游戏侧原始值 ----
+
+            /// <summary>液体：[x, y] 索引（FluidManager::GetLiquid IL_004c 就是 fluid[x, y]，游戏按世界宽高 clamp，
+            /// IL_0009-0033）。再按**数组自身维度**兜一层：数组可能比世界小（生成早期），越界当无液体。</summary>
+            private static byte LiquidAt(int x, int y)
+            {
+                FluidManager fluids = FluidManager.main;
+                if (fluids == null) return 0;
+                byte[,] grid = fluids.fluid;
+                if (grid == null) return 0;
+                if (x < 0 || y < 0 || x >= grid.GetLength(0) || y >= grid.GetLength(1)) return 0;
+                byte id = grid[x, y];
+                return id == NonWetLiquid ? (byte)0 : id;   // 6 不湿：既不算水，也不算「在水里」
+            }
+
+            /// <summary>攀爬：Climbable 是一维折线（GetGrabInfo IL_0023-00d6 对每段求投影），判据 = 格心到折线
+            /// 距离 ≤ 0.6。bounds 先预筛：CalculateTotalLength IL_0077-00c6 把每个折线点 Encapsulate 进去。</summary>
+            private static bool TryFindClimb(Vector2 center, out float bottomY, out float topY)
+            {
+                bottomY = 0f;
+                topY = 0f;
+                List<Climbable> all = Climbable.allClimbables;
+                if (all == null || all.Count == 0) return false;
+
+                float best = ClimbReach * ClimbReach;
+                bool found = false;
+                for (int i = 0; i < all.Count; i++)
+                {
+                    Climbable climbable = all[i];
+                    if (climbable == null) continue;
+                    List<Vector2> points = climbable.points;
+                    if (points == null || points.Count < 2) continue;
+
+                    Bounds bounds = climbable.bounds;
+                    if (center.x < bounds.min.x - ClimbReach || center.x > bounds.max.x + ClimbReach) continue;
+                    if (center.y < bounds.min.y - ClimbReach || center.y > bounds.max.y + ClimbReach) continue;
+
+                    for (int s = 0; s < points.Count - 1; s++)
+                    {
+                        Vector2 a = points[s];
+                        Vector2 b = points[s + 1];
+                        float sqr = (ClosestOnSegment(center, a, b) - center).sqrMagnitude;
+                        if (sqr > best) continue;
+                        best = sqr;
+                        bottomY = Mathf.Min(a.y, b.y);
+                        topY = Mathf.Max(a.y, b.y);
+                        found = true;
+                    }
+                }
+                return found;
+            }
+
+            private static Vector2 ClosestOnSegment(Vector2 point, Vector2 a, Vector2 b)
+            {
+                Vector2 ab = b - a;
+                float length = ab.sqrMagnitude;
+                if (length < 1e-6f) return a;
+                float t = Mathf.Clamp01(Vector2.Dot(point - a, ab) / length);
+                return a + ab * t;
+            }
+        }
+
+        /// <summary>一格的判据集合：KindOf / HasFooting / Fits / TryGetClimb / TryGetLiquid 共用同一条缓存。
+        /// 冷格 = 1 次 OverlapBox（种类）+ 1 次 BoxCast（落脚）+ 1~2 次 OverlapBox（站立/蹲伏）≈ 3~4 次物理查询，
+        /// 命中 = 1 次字典查。估算：A* 展开 1 万节点 × 8 邻居 = 8 万次邻居判定，邻居高度重叠，去重后冷格约
+        /// 1.5~2.5 万 ⇒ 首次进图一次寻路约 5~9 万次物理查询；同区域反复寻路命中率 95%+。
+        /// 上限 262144 超出整体清空：不做 LRU —— 访问局部性强，清空重填比维护淘汰链便宜。</summary>
+        private struct CellInfo
+        {
+            public byte Kind;          // CellKind 的字节形态，装进结构体省一点空间
+            public byte Liquid;        // 0 = 无液体（id 6 也归 0）
+            public bool Footing;
+            public bool Fits;
+            public bool NeedsCrouch;
+            public bool HasClimb;
+            public float ClimbBottom;
+            public float ClimbTop;
+        }
+    }
+}

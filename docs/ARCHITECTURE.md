@@ -74,3 +74,20 @@ EntityCache 是门面（约 85 行，只转发）。每层一个扫描器，各�
 - Body::alive 就是 brainHealth > 0；把脑健康写回 100 会把尸体重判成活人。
 - WorldGeneration 的生成状态有四个闩（generatingWorld / doingRegen / instantiatingWorld / loadingObject），doingRegen 会在 InstantiateWorld 之前被清 false；判据统一走 WorldGenState.Phase（三态，Unknown 即保守不动）。
 - 反屏幕特效的 GlobalDark 不能只写 darkProgress：darkening 不复位会让 RegenerateWorld 的 WaitUntil 永挂、ScrollableText 不销毁、timeScale 卡在 0.16。
+
+## 8. 寻路（Baritone 移植，只算路不操控）
+
+移植自 MeteorDevelopment/baritone 的 A*/Goal/Movement 契约，**没有**移植执行器（不替你按键）。
+
+- PathTypes.cs：冻结契约 —— IPathWorld（网格/TryGetBounds/CellCenter/CellOf/KindOf/HasFooting/Fits/TryGetClimb/TryGetLiquid/JumpSpeed/Gravity）、PathGoal（GoalCell/GoalNear/GoalColumn/GoalRow）、MoveCosts。
+- AStar.cs：二叉堆 open set（heapPos 做 decrease-key）、出堆即关闭（无独立 closed 集合）、best-so-far 部分路径、每帧节点预算 + 2ms 时间片 + 总节点上限。
+- MoveSet.cs：走 / 跳上 1..N / 走下边缘坠落 / 攀爬 / 涉水 / 对角。跳跃上限用能量法 v^2/(2g)*0.9 从 actualJumpSpeed 与 rb.gravityScale 反推，不信设置值。
+- GamePathWorld.cs：IPathWorld 的游戏实现。物理采样 Physics2D.OverlapBox/BoxCast 打 Ground 层，按格缓存（键 = (x<<32)|y），换世界/RegenerateWorld/SetBlock 三个失效点；玩家自身 collider 用实例 id 集合排除。
+- PathBox.cs：玩家碰撞箱的运行期取值（origColSize，蹲伏高 = 高 * 0.5；反射失败按 col.size 反解）。
+- PathService.cs：门面（SetGoal/Tick/Stop/Invalidate），起点格 = 脚底格（位置下移 H/2 再换算），终态时写一条 [Path] 结束日志。
+- Baritone.cs / PathNav.cs / PathRenderer.cs / PathCommands.cs：模块设置、中键快速导航面板、折线/节点/目标绘制、终端 # 命令。
+
+输入闩：HudLayer.WantsInput 由 PathNav.Open/Close 唯一写入；Plugin.SyncInputLock 把它与 ClickGUI.Visible 一起 OR 进 GameInputBlocker.Blocked 与 HudLayer.EditMode。GameInputBlocker 的每帧自愈也必须认这个标志，否则会在"只有 HUD 要输入"的帧把它判成闩死、每帧阻断→放开抖动。
+
+几何常量（实测，不是猜）：1 世界单位 = 1 格；玩家脚底比所在格底边界高 0.12（物理接触间隙），所以 Fits 的箱底要抬起 0.12 并把高度相应减掉，否则所有落脚点都会被判成放不下。
+
