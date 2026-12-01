@@ -292,7 +292,7 @@ namespace Live.Modules.World.Path
             // 加权 A*：> 1 允许次优换速度（GoalXZ 的 costHeuristic 在 Baritone 里就是同一个旋钮）。
             _heuristicWeight = Add(new SliderSetting("heuristicWeight",
                 L.T("启发权重（>1 更快但可能不是最短路）", "Heuristic weight (>1 = faster, maybe suboptimal)"),
-                1.0, 1.0, 3.0, 2));
+                0.95, 0.1, 4.0, 2));
             _maxNodesPerTick = Add(new SliderSetting("maxNodesPerTick",
                 L.T("每帧节点预算", "Nodes per tick"), 2500.0, 32.0, 20000.0, 0));
             _maxNodesTotal = Add(new SliderSetting("maxNodesTotal",
@@ -313,10 +313,10 @@ namespace Live.Modules.World.Path
                 L.T("跟随到达半径（格）", "Follow arrive radius (cells)"), 1.0, 1.0, 3.0, 0));
             _maxFall = Add(new SliderSetting("maxFall", L.T("最大下落格数（0 = 不限）", "Max fall (0 = no limit)"),
                 12.0, 0.0, 64.0, 0));
-            _maxJumpUp = Add(new SliderSetting("maxJumpUp", L.T("最大跳上格数", "Max jump up"), 2.0, 0.0, 4.0, 0));
+            _maxJumpUp = Add(new SliderSetting("maxJumpUp", L.T("最大跳上格数", "Max jump up"), 10.0, 0.0, 30.0, 0));
             _jumpGap = Add(new SliderSetting("jumpGap",
                 L.T("最大横向跳跃距离（格，1 = 不跨空隙）", "Max horizontal jump distance (cells, 1 = none)"),
-                3.0, 1.0, 8.0, 0));
+                10.0, 1.0, 20.0, 0));
 
             _costWalk = Add(new SliderSetting("costWalk", L.T("行走代价", "Walk cost"), 1.0, 0.1, 10.0, 2));
             _costJump = Add(new SliderSetting("costJump", L.T("跳跃代价", "Jump cost"), 2.5, 0.1, 10.0, 2));
@@ -331,7 +331,7 @@ namespace Live.Modules.World.Path
                 L.T("挖掘代价倍率", "Break cost scale"), 1.0, 0.5, 5.0, 2));
             // 耐久：BlockInfo.health 越高的方块挖得越慢，代价按 health/基准 折算；滑条 0 = 回到"每格同价"。
             _maxDig = Add(new SliderSetting("maxDig",
-                L.T("最多挖开格数（0 = 不限）", "Max dug cells (0 = unlimited)"), 12.0, 0.0, 200.0, 0));
+                L.T("最多挖开格数（0 = 不限）", "Max dug cells (0 = unlimited)"), 128.0, 0.0, 256.0, 0));
             _hardnessWeight = Add(new SliderSetting("hardnessWeight",
                 L.T("挖掘代价按方块耐久折算（0 = 同价）", "Dig cost follows block hardness (0 = flat)"),
                 1.0, 0.0, 1.0, 2));
@@ -347,24 +347,8 @@ namespace Live.Modules.World.Path
         public override string DisplayName => L.T("寻路", "Pathfinder");
 
         public override string Description => L.T(
-            "只算路与可视化，不自动移动：K 键（默认，可改）呼出快速导航（底部 / 顶部 / 物品 / 生物 / XY / 停止 / 命令行），" +
-            "也可在终端用 #goto x y、#top、#bottom、#item 名字、#entity 名字、#stop、#help。" +
-            "物品与生物目标到达后会自动切到同类里最近的下一个（followTargets，可关）。" +
-            "开了 allowBreak 会把可破坏方块当通路并标出要挖的格（breakColor），但只算路与标记，不会替你挖；" +
-            "挖掘按「每格价 + 每条挖边的固定惩罚」定价，绕行十几格永远比挖 3 格便宜；每格价还随方块耐久（BlockInfo.health）折算，硬岩更贵。" +
-            "「最大横向跳跃距离」允许跳过空隙（默认 3 格，跳不跳得过另说）。" +
-            "危险区域默认避开：陷阱、敌对生物、尸体与岩浆/redsludge 所在格加权（倍率可调，1 = 不规避）。" +
-            "路径画成折线，节点与目标可单独开关；搜索按「每帧节点预算 + 总节点上限」分帧推进，不卡主线程。",
-            "Computes and draws paths only; it never moves you. K (default, rebindable) opens quick nav " +
-            "(bottom / top / items / entities / XY / stop / command line); the terminal accepts #goto x y, " +
-            "#top, #bottom, #item name, #entity name, #stop, #help. Item/creature goals keep following the " +
-            "nearest next match after you arrive (followTargets, can be turned off). With allowBreak, " +
-            "breakable blocks count as passages and are marked (breakColor) - pathing and marking only, it never digs; " +
-            "digging is priced per cell plus a fixed penalty per dig edge, so a dozen-step detour always beats digging 3. " +
-            "Danger is avoided by default: traps, hostile creatures, corpses and magma/redsludge cells are weighted " +
-            "(multiplier configurable, 1 = off). " +
-            "The search is chunked by a per-frame node budget plus a total cap, so it never blocks the main thread.");
-
+            "男高音听过吗？一个《我的世界》的寻路模组，现在移植到这里了，不过不稳定",
+            "Ever heard of Baritone? It's a pathfinding mod for 'Minecraft', and now it's been ported here, but it's unstable.");
         public override ModuleCategory Category => ModuleCategory.World;
 
         public override void OnEnable()
