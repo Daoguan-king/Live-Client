@@ -700,12 +700,25 @@ namespace Live.Modules.World.Path
                     return;
                 }
 
-                // 竖着往下挖时，洞底还得有实心方块撑着；下面是空的说明要接着落，交给 Fall 边（这里不越权规划）
-                if (dy < 0)
+                if (dy < 0 && ny - 1 >= _minY && _world.KindOf(nx, ny - 1) != CellKind.Solid)
                 {
-                    if (ny - 1 < _minY) return;
-                    if (_world.KindOf(nx, ny - 1) != CellKind.Solid) continue;
+                    // 挖穿地板下面是空的：这一边就是「挖一格就掉进下层空洞、然后接着走路」。
+                    // 以前这里 continue/return 掉，结果只能继续横着挖 —— 用户实机看到的"盾构机"就是这个缺口：
+                    // 一旦进了挖掘，就再也回不到走路状态。
+                    if (TryFall(nx, ny, ProbeDir.Down, out int landingY, out int fallCells, out bool fallCrouch))
+                    {
+                        if (Probe(nx, landingY, ProbeDir.Down, out bool landCrouch))
+                        {
+                            Add(into, nx, landingY,
+                                DigSum(x, y, dx, dy, k) + _costs.BreakPenalty + _costs.FallCost * fallCells,
+                                MoveKind.Break, fallCrouch || landCrouch,
+                                new BreakRun { Count = k, X = x + dx, Y = y + dy, Dx = dx, Dy = dy });
+                            return;
+                        }
+                    }
+                    continue;
                 }
+                if (dy < 0 && ny - 1 < _minY) return;
 
                 Add(into, nx, ny, DigSum(x, y, dx, dy, k) + _costs.BreakPenalty, MoveKind.Break, false,
                     new BreakRun { Count = k, X = x + dx, Y = y + dy, Dx = dx, Dy = dy });

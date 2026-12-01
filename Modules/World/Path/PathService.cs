@@ -136,6 +136,8 @@ namespace Live.Modules.World.Path
                 LimitNote = null;
                 if (MaxDigCells > 0 && Result.BreakCells.Count > MaxDigCells)
                 {
+                    // 只提示、不吞路径：用户明确要求"开了允许挖之后仍然要能看到路径"。
+                    // 状态降成 partial（虚线显示 + 弹提示），橙框照常画出来。
                     LimitNote = L.T("需要挖开 ", "needs digging ") + Result.BreakCells.Count
                         + L.T(" 格，超过上限 " + MaxDigCells + "（可在设置里调大或关掉挖掘）",
                              " cells, above the limit " + MaxDigCells + " (raise it in settings or turn digging off)");
@@ -144,13 +146,11 @@ namespace Live.Modules.World.Path
                         _limitLogged = LimitNote;
                         WorldLog.Info("[Path] " + LimitNote);
                     }
-                    Result.Cells.Clear();
-                    Result.BreakCells.Clear();
-                    Result.Cost = 0f;
-                    Result.Found = false;
-                    Status = StatusFailed;
-                    Running = false;
-                    return;
+                    if (phase == SearchPhase.Found)
+                    {
+                        Result.Found = false;
+                        phase = SearchPhase.Partial;
+                    }
                 }
 
                 _limitLogged = null;
