@@ -456,8 +456,11 @@ namespace Live.Modules.World.Path
             // （起点在空中、可攀物上、液面以上等）。
             if (_costs.AllowWallSlide && !hereLiquid) AddFallOrSlide(x, y, 0, false, into);
 
-            // 向下挖穿地板：站得住才有东西可挖
-            if (_costs.AllowBreak && !hereLiquid && hereFooting) AddDig(x, y, 0, -1, ProbeDir.Down, into);
+            // 向下挖穿地板：站得住才有东西可挖。自己就是"挖开的洞"时也算站得住——
+            // 洞底脚下可能是空气（已经挖穿但下面放不下碰撞箱），这时按 has-footing 判会刚好卡在
+            // "离空气还差一格"的地方停住（用户实机报过），所以已挖开的格不再要求落脚。
+            if (_costs.AllowBreak && !hereLiquid && (hereFooting || IsDug(x, y)))
+                AddDig(x, y, 0, -1, ProbeDir.Down, into);
 
             // 攀爬：上下各一格，攀爬途中不要求落脚（PATHFINDING 2.5：可攀物是一维折线）
             if (hereClimb && _costs.AllowClimb)
@@ -470,6 +473,14 @@ namespace Live.Modules.World.Path
             {
                 AddSwim(x, y, 1, into);
                 AddSwim(x, y, -1, into);
+
+                // 出水：水面那一格是空气时给一条"游上去再爬上岸"的边。没有它水池就是死路 ——
+                // 水里 canJump 是关的（MovementParkour 口径），游泳边又只连液体，玩家会被困在水里，
+                // 表现就是"一进流体就寻不到路"。代价按游泳 1.5 倍：出水总要蹬一下。
+                int outY = y + 1;
+                if (outY <= _maxY && KindAt(x, outY) != CellKind.Liquid
+                    && FitsAt(x, outY, out bool outCrouch) && StandableAt(x, outY))
+                    Add(into, x, outY, _costs.SwimCost * 1.5f, MoveKind.SwimUp, outCrouch);
             }
 
             // 水里不做对角：游泳没有独立的斜向速度，方向由 moveDir 归一化，斜着游并不更快
