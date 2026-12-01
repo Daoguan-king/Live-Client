@@ -56,6 +56,9 @@ namespace Live.Modules.World.Path
         /// <summary>挖掘代价是否按方块耐久折算：0 = 每格同价，1 = 完全按 health/基准。</summary>
         private readonly SliderSetting _hardnessWeight;
 
+        /// <summary>一条路径最多允许挖开多少格（0 = 不限）：防止"盾构机式"一条隧道挖到底。</summary>
+        private readonly SliderSetting _maxDig;
+
         private readonly SliderSetting _costWalk;
         private readonly SliderSetting _costJump;
         private readonly SliderSetting _costFall;
@@ -327,6 +330,8 @@ namespace Live.Modules.World.Path
             _costBreakScale = Add(new SliderSetting("breakCostScale",
                 L.T("挖掘代价倍率", "Break cost scale"), 1.0, 0.5, 5.0, 2));
             // 耐久：BlockInfo.health 越高的方块挖得越慢，代价按 health/基准 折算；滑条 0 = 回到"每格同价"。
+            _maxDig = Add(new SliderSetting("maxDig",
+                L.T("最多挖开格数（0 = 不限）", "Max dug cells (0 = unlimited)"), 12.0, 0.0, 200.0, 0));
             _hardnessWeight = Add(new SliderSetting("hardnessWeight",
                 L.T("挖掘代价按方块耐久折算（0 = 同价）", "Dig cost follows block hardness (0 = flat)"),
                 1.0, 0.0, 1.0, 2));
@@ -498,7 +503,7 @@ namespace Live.Modules.World.Path
             else if (status == "partial")
                 Notifications.ShowInfo(L.T("只找到部分路径：", "partial path: ") + PathService.Result.Cells.Count + L.T(" 格", " cells"));
             else if (status == "failed")
-                Notifications.ShowInfo(L.T("没有可行路径", "no path found"));
+                Notifications.ShowInfo(PathService.LimitNote ?? L.T("没有可行路径", "no path found"));
         }
 
         // ───────────────────────── 设置 → 算法 ─────────────────────────
@@ -513,6 +518,7 @@ namespace Live.Modules.World.Path
             PathService.MaxNodesPerTick = (int)_maxNodesPerTick.Value;
             PathService.MaxNodesTotal = (int)_maxNodesTotal.Value;
             PathService.HeuristicWeight = _heuristicWeight.ValueF;
+            PathService.MaxDigCells = Mathf.Clamp((int)_maxDig.Value, 0, 200);
         }
 
         private MoveCosts BuildCosts()
