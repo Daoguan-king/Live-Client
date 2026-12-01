@@ -50,6 +50,12 @@ namespace Live.Modules.World.Path
         private readonly SliderSetting _maxFall;
         private readonly SliderSetting _maxJumpUp;
 
+        /// <summary>最大横向跳跃距离（格）：模拟玩家跳过空隙，1 = 只走相邻格，不跨空隙。</summary>
+        private readonly SliderSetting _jumpGap;
+
+        /// <summary>挖掘代价是否按方块耐久折算：0 = 每格同价，1 = 完全按 health/基准。</summary>
+        private readonly SliderSetting _hardnessWeight;
+
         private readonly SliderSetting _costWalk;
         private readonly SliderSetting _costJump;
         private readonly SliderSetting _costFall;
@@ -305,6 +311,9 @@ namespace Live.Modules.World.Path
             _maxFall = Add(new SliderSetting("maxFall", L.T("最大下落格数（0 = 不限）", "Max fall (0 = no limit)"),
                 12.0, 0.0, 64.0, 0));
             _maxJumpUp = Add(new SliderSetting("maxJumpUp", L.T("最大跳上格数", "Max jump up"), 2.0, 0.0, 4.0, 0));
+            _jumpGap = Add(new SliderSetting("jumpGap",
+                L.T("最大横向跳跃距离（格，1 = 不跨空隙）", "Max horizontal jump distance (cells, 1 = none)"),
+                3.0, 1.0, 8.0, 0));
 
             _costWalk = Add(new SliderSetting("costWalk", L.T("行走代价", "Walk cost"), 1.0, 0.1, 10.0, 2));
             _costJump = Add(new SliderSetting("costJump", L.T("跳跃代价", "Jump cost"), 2.5, 0.1, 10.0, 2));
@@ -317,6 +326,10 @@ namespace Live.Modules.World.Path
             // 绕行十几格（≈15）永远优先。倍率同时缩放两项，否则调低时"每格价"降了、固定惩罚还在，定价会失真。
             _costBreakScale = Add(new SliderSetting("breakCostScale",
                 L.T("挖掘代价倍率", "Break cost scale"), 1.0, 0.5, 5.0, 2));
+            // 耐久：BlockInfo.health 越高的方块挖得越慢，代价按 health/基准 折算；滑条 0 = 回到"每格同价"。
+            _hardnessWeight = Add(new SliderSetting("hardnessWeight",
+                L.T("挖掘代价按方块耐久折算（0 = 同价）", "Dig cost follows block hardness (0 = flat)"),
+                1.0, 0.0, 1.0, 2));
             // 危险规避：默认开。倍率 1.0 = 不规避（加价为 0），也就是改造前的行为。
             _avoidDanger = Add(new BoolSetting("avoidDanger",
                 L.T("避开危险区域（陷阱 / 敌对 / 尸体 / 岩浆）", "Avoid danger (traps / hostiles / corpses / magma)"), true));
@@ -333,7 +346,8 @@ namespace Live.Modules.World.Path
             "也可在终端用 #goto x y、#top、#bottom、#item 名字、#entity 名字、#stop、#help。" +
             "物品与生物目标到达后会自动切到同类里最近的下一个（followTargets，可关）。" +
             "开了 allowBreak 会把可破坏方块当通路并标出要挖的格（breakColor），但只算路与标记，不会替你挖；" +
-            "挖掘按「每格价 + 每条挖边的固定惩罚」定价，绕行十几格永远比挖 3 格便宜。" +
+            "挖掘按「每格价 + 每条挖边的固定惩罚」定价，绕行十几格永远比挖 3 格便宜；每格价还随方块耐久（BlockInfo.health）折算，硬岩更贵。" +
+            "「最大横向跳跃距离」允许跳过空隙（默认 3 格，跳不跳得过另说）。" +
             "危险区域默认避开：陷阱、敌对生物、尸体与岩浆/redsludge 所在格加权（倍率可调，1 = 不规避）。" +
             "路径画成折线，节点与目标可单独开关；搜索按「每帧节点预算 + 总节点上限」分帧推进，不卡主线程。",
             "Computes and draws paths only; it never moves you. K (default, rebindable) opens quick nav " +
@@ -355,6 +369,8 @@ namespace Live.Modules.World.Path
             MoveCosts costs = BuildCosts();
             WorldLog.Info("[Path] Baritone 启用：HUD 注册=" + _hudRegistered + "，navKey=" + _navKey.Value
                 + "，挖掘=" + costs.BreakCost.ToString("F2") + "/格+" + costs.BreakPenalty.ToString("F2") + "/边"
+                + "，硬度权重=" + costs.HardnessWeight.ToString("F2") + "(基准" + costs.HealthReference.ToString("F0") + ")"
+                + "，跳距=" + costs.MaxJumpGap + "格"
                 + "，危险倍率=" + costs.DangerPenalty.ToString("F2"));
             // 物品/生物列表要读 EntityCache 的快照（与 ESP / 查找同一份），按引用计数共享。
             EntityCache.Acquire();
@@ -511,6 +527,8 @@ namespace Live.Modules.World.Path
             costs.AllowBreak = _allowBreak.Value;
             costs.MaxFall = (int)_maxFall.Value;
             costs.MaxJumpUp = (int)_maxJumpUp.Value;
+            costs.MaxJumpGap = Mathf.Clamp((int)_jumpGap.Value, 1, 8);
+            costs.HardnessWeight = _hardnessWeight.ValueF;
             costs.WalkCost = _costWalk.ValueF;
             costs.JumpCost = _costJump.ValueF;
             costs.FallCost = _costFall.ValueF;

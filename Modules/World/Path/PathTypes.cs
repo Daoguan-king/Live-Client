@@ -48,6 +48,9 @@ namespace Live.Modules.World.Path
 
         /// <summary>挖开一格可破坏方块通过（只算路与标记，不会真的替你挖）。</summary>
         Break = 11,
+
+        /// <summary>横向跳过一段空隙（起跳与落点都要站得住，空中不过墙）。MaxJumpGap 控制能跨几格。</summary>
+        JumpGap = 12,
     }
 
     /// <summary>玩家碰撞箱（世界单位）。宽高按角色类型与蹲伏状态取值，由 GamePathWorld 提供。</summary>
@@ -99,6 +102,12 @@ namespace Live.Modules.World.Path
         /// 玩家自己所在格必须恒为 0（否则站在危险格上时连走出去的第一步都被罚）。
         /// </summary>
         float DangerAt(int x, int y);
+
+        /// <summary>
+        /// 该格方块的耐久（BlockInfo.health）。空气/取不到时返回 0。挖掘定价用：
+        /// 硬的方块挖得慢，代价就该更高（见 MoveCosts.HardnessWeight）。
+        /// </summary>
+        float BlockHealth(int x, int y);
 
         /// <summary>本局的跳跃能力（由 Body.actualJumpSpeed 与当前重力换算成“能跳几格”的原始参数）。</summary>
         float JumpSpeed { get; }
@@ -299,6 +308,21 @@ namespace Live.Modules.World.Path
         public float WallSlideCost;
         public float WallJumpCost;
 
+        /// <summary>
+        /// 横向跳跃能跨过的空隙格数（1 = 只走相邻格，不跨空隙）。这是「意愿上限」，模拟玩家的跳跃；
+        /// 真跳不跳得过取决于脚下、滞空与落点，算法只保证起跳与落点站得住、空中不过墙。
+        /// </summary>
+        public int MaxJumpGap;
+
+        /// <summary>
+        /// 硬度对挖掘代价的影响权重：0 = 所有方块同价（只看 BreakCost），1 = 完全按方块耐久折算。
+        /// 每个待挖格的实际单价 = BreakCost × Lerp(1, health / HealthReference, 权重)。
+        /// </summary>
+        public float HardnessWeight;
+
+        /// <summary>耐久基准：health 等于它的方块按 1 倍 BreakCost 计价，比它硬的更贵、更软的更便宜。</summary>
+        public float HealthReference;
+
         /// <summary>蹬墙跳允许上升的格数（实际仍受能量法校验）。</summary>
         public int MaxWallJumpUp;
 
@@ -334,6 +358,9 @@ namespace Live.Modules.World.Path
             BreakPenalty = 20f,
             WallSlideCost = 0.9f,
             WallJumpCost = 2.2f,
+            MaxJumpGap = 3,
+            HardnessWeight = 1f,
+            HealthReference = 60f,
             MaxWallJumpUp = 2,
             StepPenalty = 0.02f,
             DangerPenalty = 4f,

@@ -120,6 +120,7 @@ namespace Live.Modules.World.Path
                 case "entity": return Entity(args, output);
                 case "stop": return Stop(output);
                 case "help": return Help(output);
+                case "cells": return Cells(args, output);
                 default:
                     output.Add(L.T("未知命令 #", "unknown command #") + name + "，" + L.T("输入 #help 查看列表", "type #help"));
                     return false;
@@ -195,6 +196,57 @@ namespace Live.Modules.World.Path
             return true;
         }
 
+        /// <summary>
+        /// #cells [半径]：把玩家周围 (2r+1)² 格的判据摊成一张 ASCII 图打进日志（默认 r=12）。
+        /// 这是给"明明能走却算不出来/还在挖"用的现场取证：一眼能看出挡住的是实心墙、放不下的碰撞箱、
+        /// 还是悬空无落脚。图例：@ 你 / # 可挖实心 / X 不可挖实心 / ! 危险 / x 放不下 / . 站得住 / 空格 可通过但悬空。
+        /// </summary>
+        private static bool Cells(string[] args, List<string> output)
+        {
+            int radius = 12;
+            if (args.Length > 1 && int.TryParse(args[1], out int parsed)) radius = parsed;
+            radius = Mathf.Clamp(radius, 4, 40);
+
+            IPathWorld world = PathWorldSeam.World;
+            if (world == null) { output.Add(L.T("世界未就绪", "world not ready")); return false; }
+            if (!PathWorldSeam.TryPlayerCell(out Vector2Int from))
+            {
+                output.Add(L.T("找不到玩家位置", "player not found"));
+                return false;
+            }
+
+            DumpCells(from, radius);
+            output.Add(L.T("已把半径 ", "dumped radius ") + radius + L.T(" 格的判据图写进日志（图例见 #help）",
+                " cells to the log (legend in #help)"));
+            return true;
+        }
+
+        /// <summary>判据图的真正实现：调用方给起点格与半径，逐行写进日志。诊断与 #cells 共用同一份。</summary>
+        internal static void DumpCells(Vector2Int from, int radius)
+        {
+            IPathWorld world = PathWorldSeam.World;
+            if (world == null) return;
+
+            for (int y = from.y + radius; y >= from.y - radius; y--)
+            {
+                var line = new System.Text.StringBuilder(radius * 2 + 8);
+                line.Append("[Path] cells y=").Append(y).Append(' ');
+                for (int x = from.x - radius; x <= from.x + radius; x++)
+                {
+                    if (x == from.x && y == from.y) { line.Append('@'); continue; }
+                    if (world.KindOf(x, y) == CellKind.Solid)
+                    {
+                        line.Append(world.IsBreakable(x, y) ? '#' : 'X');
+                        continue;
+                    }
+                    if (world.DangerAt(x, y) > 0.01f) { line.Append('!'); continue; }
+                    if (!world.Fits(x, y, out _)) { line.Append('x'); continue; }
+                    line.Append(world.HasFooting(x, y) ? '.' : ' ');
+                }
+                WorldLog.Info(line.ToString());
+            }
+        }
+
         private static bool Help(List<string> output)
         {
             output.Add(L.T("寻路命令（名字不区分大小写）：", "pathfinding commands (case-insensitive):"));
@@ -205,6 +257,8 @@ namespace Live.Modules.World.Path
             output.Add("  #entity 名字片段 " + L.T("走到最近的匹配生物旁（到达后跟随下一个）", "go next to the nearest matching creature (then follow)"));
             output.Add("  #stop           " + L.T("停止当前寻路 / 跟随", "stop the current search / follow"));
             output.Add("  #help           " + L.T("显示这份列表", "show this list"));
+            output.Add("  #cells [半径]   " + L.T("把周围判据图打进日志（@ 你 / # 可挖 / X 不可挖 / ! 危险 / x 放不下 / . 可站 / 空格 悬空）",
+                "dump nearby cell criteria to the log (@ you / # breakable / X not / ! danger / x no-fit / . standable / blank airborne)"));
             return true;
         }
 
