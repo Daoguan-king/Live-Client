@@ -106,6 +106,12 @@ namespace Live.Modules.World.Path
 
             private const float BurningLiquidDanger = 1f;
 
+            /// <summary>
+            /// 无限岩（BlockTable Row Id=14, Key=infinirock）：BlockInfo.health 非 0，但玩家挖不动。
+            /// 把它当可挖会让路径规划出一条"挖穿无限岩"的假路线（实机确认的假标记），所以单独排除。
+            /// </summary>
+            private const ushort InfiniRock = 14;
+
             /// <summary>OverlapBoxNonAlloc 的复用缓冲：主线程、非重入，可以共用一份，避免每格分配。</summary>
             private static readonly Collider2D[] Hits = new Collider2D[16];
 
@@ -235,6 +241,12 @@ namespace Live.Modules.World.Path
                 return GetCell(x, y).Footing;
             }
 
+            public float BlockHealth(int x, int y)
+            {
+                if (!EnsureReady() || !InBounds(x, y)) return 0f;
+                return GetCell(x, y).Health;
+            }
+
             public bool Fits(int x, int y, out bool needsCrouch)
             {
                 needsCrouch = false;
@@ -294,7 +306,11 @@ namespace Live.Modules.World.Path
                 float score = 0f;
                 _danger.TryGetValue(Key(x, y), out score);   // 未命中保持 0：这张表只装陷阱/敌对/尸体
                 float burning = BurningLiquid(x, y);
-                return burning > score ? burning : score;
+                if (burning > score) score = burning;
+                // 方块自身的危险属性：辐蚀岩（BlockInfo.toxicity>0）、炽热方块（hot）。
+                // 这两类是"地形自带"的伤害源，不在实体快照里，必须从方块表读。
+                float block = BlockDanger(x, y);
+                return block > score ? block : score;
             }
 
             /// <summary>重建危险快照。只遍历 EntityCache 已有的表，异常一律吞掉并记一次：寻路不能因为危险层挂掉而失败。</summary>
@@ -364,7 +380,9 @@ namespace Live.Modules.World.Path
                 }
                 float height = body.col != null ? body.col.size.y : _box.Height;
                 Vector2Int cell = FootCell(body.transform, height);
-                Mark(cell.x, cell.y, score);
+                // 整个身体占的竖列都算：尸体有 5 格高，只标脚底那一格的话，走它头顶或身侧都不会加价。
+                int cells = Mathf.Clamp(Mathf.CeilToInt(height), 1, 8);
+                for (int i = 0; i < cells; i++) Mark(cell.x, cell.y + i, score);
             }
 
             private Vector2Int FootCell(Transform tr, float height)
@@ -381,6 +399,31 @@ namespace Live.Modules.World.Path
                 float old;
                 if (_danger.TryGetValue(key, out old) && old >= score) return;
                 _danger[key] = score;
+            }
+
+            /// <summary>
+            /// 方块危险分：hot（炽热/岩浆类方块）= 满额；toxicity &gt; 0（辐蚀岩一类）= 0.6 起，
+            /// 随 toxicity 线性加到 1。读的是游戏自己的 BlockInfo，不抄表。
+            /// </summary>
+            private static float BlockDanger(int x, int y)
+            {
+                WorldGeneration world = WorldGeneration.world;
+                if (world == null) return 0f;
+                try
+                {
+                    ushort id = world.GetBlock(new Vector2Int(x, y));
+                    if (id == 0) return 0f;
+                    BlockInfo info = world.GetBlockInfo(id);
+                    if (info == null) return 0f;
+                    if (info.hot) return 1f;
+                    if (info.toxicity > 0f) return Mathf.Clamp01(0.6f + 0.4f * info.toxicity);
+                    return 0f;
+                }
+                catch (Exception e)
+                {
+                    WorldLog.Once("GamePathWorld.BlockDanger", e);
+                    return 0f;
+                }
             }
 
             /// <summary>岩浆/redsludge：读未过滤的原始液体字节（见 MagmaLiquid 上的口径说明）。</summary>
@@ -455,6 +498,7 @@ namespace Live.Modules.World.Path
                 Vector2 center = CellCenter(x, y);
 
                 info.Breakable = BreakableAt(x, y);
+                info.Health = BlockHealthAt(x, y);
                 info.Liquid = LiquidAt(x, y);
                 info.HasClimb = TryFindClimb(center, out info.ClimbBottom, out info.ClimbTop);
 
@@ -594,6 +638,25 @@ namespace Live.Modules.World.Path
             }
 
             /// <summary>可挖判据（id 与 BlockInfo 都从游戏自己的表读，不抄表）。</summary>
+            /// <summary>方块耐久（BlockInfo.health）。空气/取不到 = 0：不参与挖掘定价。</summary>
+            private static float BlockHealthAt(int x, int y)
+            {
+                WorldGeneration world = WorldGeneration.world;
+                if (world == null) return 0f;
+                try
+                {
+                    ushort id = world.GetBlock(new Vector2Int(x, y));
+                    if (id == 0) return 0f;
+                    BlockInfo info = world.GetBlockInfo(id);
+                    return info != null && info.health > 0f ? info.health : 0f;
+                }
+                catch (Exception e)
+                {
+                    WorldLog.Once("GamePathWorld.BlockHealth", e);
+                    return 0f;
+                }
+            }
+
             private static bool BreakableAt(int x, int y)
             {
                 WorldGeneration world = WorldGeneration.world;
@@ -601,7 +664,7 @@ namespace Live.Modules.World.Path
                 try
                 {
                     ushort id = world.GetBlock(new Vector2Int(x, y));
-                    if (id == 0 || id == IndestructibleAlloy) return false;
+                    if (id == 0 || id == IndestructibleAlloy || id == InfiniRock) return false;
                     BlockInfo info = world.GetBlockInfo(id);
                     return info != null && info.health > 0f;
                 }
@@ -636,6 +699,7 @@ namespace Live.Modules.World.Path
             public bool NeedsCrouch;
             public bool HasClimb;
             public bool Breakable;
+            public float Health;       // BlockInfo.health（挖掘定价用；空气/不可挖 = 0）
             public float ClimbBottom;
             public float ClimbTop;
         }

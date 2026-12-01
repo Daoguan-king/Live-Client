@@ -455,10 +455,42 @@ namespace Live.Modules.World.Path
                     + " dist=" + dist.ToString("F1")
                     + " jumpLevels=" + JumpLevels + " wallJumpLevels=" + search.WallJumpLevels
                     + search.Blocks.Describe() + search.Accepted
+                    + DumpOnce(hasBest, best)
                     + (hasBest ? search.Diagnose(best.x, best.y) : ""));
             }
             catch (Exception e) { WorldLog.Once("path.stall", e); }
         }
+
+        /// <summary>
+        /// 终态时顺手把起点周围 8 格的判据图打进日志（15 秒一次，避免连续重算刷屏）。
+        /// 这是"明明能绕却还在挖 / 走不过去"的现场取证：谁挡住了、是实心、放不下、还是悬空，一眼能看出来。
+        /// </summary>
+        private static string DumpOnce(bool hasBest, Vector2Int best)
+        {
+            float now = Time.realtimeSinceStartup;
+            if (now < _dumpAt) return "";
+            _dumpAt = now + 15f;
+            try
+            {
+                // 起点格永远打一份（这才是玩家真正站的地方）；最佳格不同就再打一份。
+                WorldLog.Info("[Path] start=" + _startCell.x + "," + _startCell.y
+                    + " best=" + (hasBest ? best.x + "," + best.y : "none"));
+                PathCommands.DumpCells(_startCell, 8);
+                if (hasBest && (best.x != _startCell.x || best.y != _startCell.y))
+                {
+                    WorldLog.Info("[Path] cells@best " + best.x + "," + best.y);
+                    PathCommands.DumpCells(best, 6);
+                }
+                return " dump=1";
+            }
+            catch (Exception e)
+            {
+                WorldLog.Once("path.dump", e);
+                return "";
+            }
+        }
+
+        private static float _dumpAt;
 
         private static string Code(SearchPhase phase)
         {

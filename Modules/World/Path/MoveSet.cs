@@ -153,7 +153,7 @@ namespace Live.Modules.World.Path
         // 与 BlockStats（被拒的探测量）互为对照：这里全 0 说明一条边都没生成，那里计数多说明全被筛掉。
         private static readonly string[] KindNames =
         {
-            "walk", "off", "jump1", "jump2", "fall", "climb", "swim", "swimup", "diag", "slide", "wjump", "break"
+            "walk", "off", "jump1", "jump2", "fall", "climb", "swim", "swimup", "diag", "slide", "wjump", "break", "gap"
         };
 
         private readonly int[] _accepted = new int[KindNames.Length];
@@ -200,6 +200,13 @@ namespace Live.Modules.World.Path
         /// <summary>启发式缩放 = 已开启动作里'每世界单位的最小代价'，保证 h 是真实代价的下界。</summary>
         private readonly float _heuristicScale;
 
+        /// <summary>硬度权重（0 = 所有方块同价）与耐久基准：挖掘单价 = BreakCost × Lerp(1, health/基准, 权重)。</summary>
+        private readonly float _hardnessWeight;
+        private readonly float _healthRef;
+
+        /// <summary>每格挖掘的最低价（硬度系数取下限 0.25）：启发式下界用。</summary>
+        private readonly float _digUnitMin;
+
         internal MoveSet(IPathWorld world, MoveCosts costs, float suffocateWeight,
             int minX, int maxX, int minY, int maxY)
         {
@@ -231,6 +238,10 @@ namespace Live.Modules.World.Path
                 ? Mathf.Clamp(_jumpLevels + 1, 0, wallCap)
                 : 0;
 
+            _hardnessWeight = Mathf.Clamp01(costs.HardnessWeight);
+            _healthRef = Mathf.Max(1f, costs.HealthReference);
+            _digUnitMin = Mathf.Max(0f, costs.BreakCost) * Mathf.Lerp(1f, 0.25f, _hardnessWeight);
+
             _heuristicScale = BuildHeuristicScale(costs, _wallJumpLevels);
         }
 
@@ -243,7 +254,7 @@ namespace Live.Modules.World.Path
 
         internal BlockStats Blocks { get { return _blocks; } }
 
-        private static float BuildHeuristicScale(MoveCosts costs, int wallLevels)
+        private float BuildHeuristicScale(MoveCosts costs, int wallLevels)
         {
             float scale = float.MaxValue;
             if (costs.AllowWalk) scale = Mathf.Min(scale, costs.WalkCost);
@@ -275,9 +286,9 @@ namespace Live.Modules.World.Path
         /// 挖边"每世界单位"的下界：对所有实际会生成的挖边形状取 (代价 / 距离) 的最小值。
         /// 形状只有两种（见 AddBreak / AddDig），它们的距离口径不同，必须分开折算。
         /// </summary>
-        private static float BreakUnitCost(MoveCosts costs)
+        private float BreakUnitCost(MoveCosts costs)
         {
-            float breakCost = Mathf.Max(0f, costs.BreakCost);
+            float breakCost = _digUnitMin;   // 最软的那一档方块：任何一格都不会比它更便宜
             float penalty = Mathf.Max(0f, costs.BreakPenalty);
             float best = float.MaxValue;
             for (int broken = 1; broken <= MaxBreakRun; broken++)
@@ -337,6 +348,8 @@ namespace Live.Modules.World.Path
             {
                 AddStep(x, y, dir, hereLiquid, into);
                 if (canJump) AddJumpUp(x, y, dir, into);
+                // 横向跳空隙：只有站得住才起跳（canJump 已含这个门禁），能跨几格由设置决定
+                if (canJump && _costs.MaxJumpGap > 1) AddJumpGap(x, y, dir, into);
                 // x+dir 是墙（贴墙）时，人往**反方向**蹬出去：Body::Jump IL_034c-0360 先取 Vector2.left，
                 // canWalljumpLeft 成立才换成 Vector2.right —— 也就是蹬离墙的那一侧。
                 if (canWallJump && IsWall(x + dir, y)) AddWallJump(x, y, -dir, into);
@@ -426,6 +439,42 @@ namespace Live.Modules.World.Path
                 // 代价形状照 MovementAscend.java:127 的 max(跳, 走)，多上升一格再加一份跳成本
                 float cost = Mathf.Max(_costs.JumpCost * up, _costs.WalkCost);
                 Add(into, nx, ny, cost, up == 1 ? MoveKind.JumpUp1 : MoveKind.JumpUp2, crouch);
+            }
+        }
+
+        /// <summary>
+        /// 横向跳过空隙：从站得住的格起跳，跨过 k−1 格空气落到**同高**的对岸（k = 2..MaxJumpGap）。
+        /// 与 Baritone 的 MovementParkour 同义，但只做同高对岸这一种：中间格必须放得下（空气、不穿墙），
+        /// 落点必须站得住。跳不跳得过取决于真实速度与滞空，这里只保证几何上说得通。
+        /// </summary>
+        private void AddJumpGap(int x, int y, int dx, List<MoveEdge> into)
+        {
+            ProbeDir dir = dx < 0 ? ProbeDir.Left : ProbeDir.Right;
+            for (int k = 2; k <= _costs.MaxJumpGap; k++)
+            {
+                bool blocked = false;
+                for (int i = 1; i < k; i++)
+                {
+                    int gx = x + dx * i;
+                    if (gx < _minX || gx > _maxX)
+                    {
+                        _blocks.Note(dir, BlockReason.OutOfBounds);
+                        return;
+                    }
+
+                    // 空中经过的格：实心或放不下 = 撞墙/撞天花板，更远的距离也不可能过
+                    if (_world.KindOf(gx, y) == CellKind.Solid || !_world.Fits(gx, y, out _))
+                    {
+                        blocked = true;
+                        break;
+                    }
+                }
+                if (blocked) return;
+
+                int nx = x + dx * k;
+                if (!Probe(nx, y, dir, out bool crouch)) continue;
+                if (!Standable(nx, y)) continue;
+                Add(into, nx, y, _costs.JumpCost + _costs.WalkCost * k, MoveKind.JumpGap, crouch);
             }
         }
 
@@ -551,10 +600,31 @@ namespace Live.Modules.World.Path
                     return;
                 }
 
-                Add(into, nx, y, _costs.BreakCost * broken + _costs.BreakPenalty, MoveKind.Break, crouch,
+                Add(into, nx, y, DigSum(x, y, dx, 0, broken) + _costs.BreakPenalty, MoveKind.Break, crouch,
                     new BreakRun { Count = broken, X = x + dx, Y = y, Dx = dx });
                 return;
             }
+        }
+
+        /// <summary>
+        /// 挖掉一格的实际单价：耐久越高越贵（BlockInfo.health 相对 HealthReference，夹在 0.25~20 倍之间）。
+        /// HardnessWeight = 0 时退化成旧的"每格同价"，滑条能连续调。
+        /// </summary>
+        private float DigUnit(int x, int y)
+        {
+            float baseCost = Mathf.Max(0f, _costs.BreakCost);
+            if (_hardnessWeight <= 0f) return baseCost;
+            float health = _world.BlockHealth(x, y);
+            float factor = Mathf.Clamp(health / _healthRef, 0.25f, 20f);
+            return baseCost * Mathf.Lerp(1f, factor, _hardnessWeight);
+        }
+
+        /// <summary>一条挖边要挖的几格总价：从 (x,y) 起沿 (dx,dy) 逐格累加。</summary>
+        private float DigSum(int x, int y, int dx, int dy, int count)
+        {
+            float sum = 0f;
+            for (int i = 1; i <= count; i++) sum += DigUnit(x + dx * i, y + dy * i);
+            return sum;
         }
 
         /// <summary>该格是不是实心地形。越界**不算**墙：世界外沿不该被当成可以蹬/可以贴的面。</summary>
@@ -637,7 +707,7 @@ namespace Live.Modules.World.Path
                     if (_world.KindOf(nx, ny - 1) != CellKind.Solid) continue;
                 }
 
-                Add(into, nx, ny, _costs.BreakCost * k + _costs.BreakPenalty, MoveKind.Break, false,
+                Add(into, nx, ny, DigSum(x, y, dx, dy, k) + _costs.BreakPenalty, MoveKind.Break, false,
                     new BreakRun { Count = k, X = x + dx, Y = y + dy, Dx = dx, Dy = dy });
                 return;
             }
