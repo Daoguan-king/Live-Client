@@ -96,6 +96,15 @@ namespace Live.Modules.World.Path
         }
 
         /// <summary>每帧调用：按节点预算 + 时间片推进搜索；到达终态后 Running 置 false，Result 保留给执行器绘制。</summary>
+        /// <summary>一条路径最多允许挖开多少格（0 = 不限）。超了就整条作废，并在 LimitNote 里说明。</summary>
+        internal static int MaxDigCells = 12;
+
+        /// <summary>上一次搜索被"挖掘总量"拦下时的说明文字；没有触发时为 null。</summary>
+        internal static string LimitNote;
+
+        /// <summary>已经打过日志的那条限制说明：自动重算会反复触发同一条，别刷屏。</summary>
+        private static string _limitLogged;
+
         internal static void Tick()
         {
             if (!Running || Goal == null) return;
@@ -121,6 +130,30 @@ namespace Live.Modules.World.Path
                 }
 
                 _search.FillResult(Result);
+
+                // 挖掘总量闸门：算路允许挖，但"一路挖成隧道"没有意义（用户实机反馈过）。
+                // 判据放在结果层而不是搜索层：BreakCells 是精确的，超预算就整条作废并说明原因。
+                LimitNote = null;
+                if (MaxDigCells > 0 && Result.BreakCells.Count > MaxDigCells)
+                {
+                    LimitNote = L.T("需要挖开 ", "needs digging ") + Result.BreakCells.Count
+                        + L.T(" 格，超过上限 " + MaxDigCells + "（可在设置里调大或关掉挖掘）",
+                             " cells, above the limit " + MaxDigCells + " (raise it in settings or turn digging off)");
+                    if (LimitNote != _limitLogged)
+                    {
+                        _limitLogged = LimitNote;
+                        WorldLog.Info("[Path] " + LimitNote);
+                    }
+                    Result.Cells.Clear();
+                    Result.BreakCells.Clear();
+                    Result.Cost = 0f;
+                    Result.Found = false;
+                    Status = StatusFailed;
+                    Running = false;
+                    return;
+                }
+
+                _limitLogged = null;
                 Status = Code(phase);
                 WorldLog.Info("[Path] 搜索结束 status=" + Status + " nodes=" + Result.NodesExpanded
                     + " cost=" + Result.Cost.ToString("F1") + " cells=" + Result.Cells.Count
