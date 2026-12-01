@@ -358,12 +358,34 @@ namespace Live.Modules.World.Path
                 }
             }
 
-            /// <summary>陷阱这类装置的 transform 就是它的落点：直接取格。</summary>
+            /// <summary>
+            /// 危险半径（格）：只标"危险源所在的那一格"不够——炮塔打得远、地雷炸一片、辐射会扩散，
+            /// 贴着危险源走一样会死。这里按曼哈顿距离两圈标：本格满额，相邻一圈半额。
+            /// </summary>
+            private const int DangerRadius = 2;
+
+            /// <summary>陷阱这类装置的 transform 就是它的落点。</summary>
             private void MarkTransform(Transform t, float score)
             {
                 if (t == null) return;
                 Vector2Int cell = CellOf(t.position);
-                Mark(cell.x, cell.y, score);
+                MarkDisc(cell.x, cell.y, score);
+            }
+
+            /// <summary>以 (cx,cy) 为中心按曼哈顿距离标注危险：0 距满额，1~DangerRadius 半额。</summary>
+            private void MarkDisc(int cx, int cy, float score)
+            {
+                Mark(cx, cy, score);
+                float edge = score * 0.5f;
+                for (int dx = -DangerRadius; dx <= DangerRadius; dx++)
+                {
+                    int span = DangerRadius - Mathf.Abs(dx);
+                    for (int dy = -span; dy <= span; dy++)
+                    {
+                        if (dx == 0 && dy == 0) continue;
+                        Mark(cx + dx, cy + dy, edge);
+                    }
+                }
             }
 
             /// <summary>
@@ -382,7 +404,7 @@ namespace Live.Modules.World.Path
                 Vector2Int cell = FootCell(body.transform, height);
                 // 整个身体占的竖列都算：尸体有 5 格高，只标脚底那一格的话，走它头顶或身侧都不会加价。
                 int cells = Mathf.Clamp(Mathf.CeilToInt(height), 1, 8);
-                for (int i = 0; i < cells; i++) Mark(cell.x, cell.y + i, score);
+                for (int i = 0; i < cells; i++) MarkDisc(cell.x, cell.y + i, score);
             }
 
             private Vector2Int FootCell(Transform tr, float height)
