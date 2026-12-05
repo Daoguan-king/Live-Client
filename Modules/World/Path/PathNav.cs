@@ -173,7 +173,7 @@ namespace Live.Modules.World.Path
             GD.Fill(status, Theme.WithAlpha(Color.black, 0.35f));
             GD.Border(status, Theme.WithAlpha(Theme.TextDim, 0.5f), Theme.OutlineWidth);
             GD.Text(new Rect(status.x + Theme.Padding, status.y, status.width - Theme.Padding * 2f, row),
-                Baritone.ReadingLine(), GuiStyles.Left, Theme.Text);
+                ReadingLine(), GuiStyles.Left, Theme.Text);
             GD.Text(new Rect(status.x + Theme.Padding, status.y + row, status.width - Theme.Padding * 2f, row),
                 Baritone.DistanceLine(), GuiStyles.Left, Theme.TextDim);
             cursor += status.height + Theme.Padding * 2f;
@@ -200,6 +200,37 @@ namespace Live.Modules.World.Path
             }
             cursor += Theme.TextBoxHeight + Theme.Padding;
             DrawHint(left, inner, cursor, NoPathNote());
+        }
+
+        // ───────────────────────── 耗时读数 ─────────────────────────
+        // 这一行以前直接用 Baritone.ReadingLine()，读的是 Baritone.SearchSeconds / TickTimer：那个计时器只在
+        // 「PathService.Goal 的对象引用变了」时重置起点，而 AutoReplan（Baritone.cs:475-477）与
+        // PathService.Invalidate（PathService.cs:220-224）都是用**同一个** goal 实例重开搜索 ——
+        // 起点不重置、_searching 又是 false，
+        // 于是「耗时」在每一轮重搜里都停在上一轮的总耗时上（状态已经回到「搜索中」，读数却不动）。
+        // Stop() 又把 Goal 置 null → SearchSeconds = 0。现在改由 PathClock 采样（见文件末尾的 PathClockPatch）：
+        // 搜索中每帧增长，终态锁存本次总耗时，Stop 后显示上一次终态的总耗时。
+        private string _readingLine = "";
+        private int _readingKey = int.MinValue;
+
+        /// <summary>主页面第一行：状态 + 节点 + 代价 + 耗时（耗时口径见 PathClock）。</summary>
+        private string ReadingLine()
+        {
+            int nodes = PathService.Result.NodesExpanded;
+            float cost = PathService.Result.Cost;
+            int key = (int)(PathClock.Elapsed * 100f);
+            key = key * 31 + nodes;
+            key = key * 31 + Mathf.RoundToInt(cost * 10f);
+            key = key * 31 + (PathService.Status == null ? 0 : PathService.Status.GetHashCode());
+            key = key * 31 + (int)L.Language;   // 切换语言后立即重拼（面板不一定被重建）
+            if (key == _readingKey && _readingLine.Length > 0) return _readingLine;
+
+            _readingKey = key;
+            _readingLine = L.T("状态：", "status: ") + Baritone.StatusText()
+                         + "   " + L.T("节点 ", "nodes ") + nodes
+                         + "   " + L.T("代价 ", "cost ") + cost.ToString("F1")
+                         + "   " + L.T("耗时 ", "time ") + PathClock.Elapsed.ToString("F2") + "s";
+            return _readingLine;
         }
 
         /// <summary>
@@ -635,6 +666,88 @@ namespace Live.Modules.World.Path
             if (!Clicked(area)) return false;
             _cmd.Focus = true;   // 点框才拿得到键盘（HandleKeys 里靠 Focus 分流）
             return true;
+        }
+    }
+
+    /// <summary>
+    /// 面板「耗时」的唯一时钟。采样点是 PathService.Tick 的 postfix（PathClockPatch），
+    /// 因此与面板开没开、OnGUI 这一帧跑了几趟无关：搜索中每帧都在走。
+    ///
+    /// 一次新搜索的判据是「目标对象换了」或「Running 由假转真」——第二条必须有：
+    /// AutoReplan（Baritone.cs:475-477，PathService.Invalidate 也是同一形态：PathService.cs:220-224）
+    /// 拿同一个 goal 实例重开搜索，只换运行状态不换对象引用（旧 TickTimer 正是拿
+    /// ReferenceEquals(goal, _timedGoal) 当唯一判据，重搜时既不重启起点、也不再进入累加分支，
+    /// 读数就冻结在上一轮的总耗时上）。
+    ///
+    /// 终态（Running 变假）把这一拍的时间锁存成总耗时；Stop 之后 Goal 为 null，
+    /// 显示的是上一次终态的总耗时——不是搜索被打断那一刻的中间值。
+    /// </summary>
+    internal static class PathClock
+    {
+        /// <summary>面板要显示的耗时（秒）：搜索中每帧增大，终态/停止后是某一次搜索的完整墙钟时间。</summary>
+        internal static float Elapsed { get; private set; }
+
+        private static PathGoal _goal;
+        private static float _start;
+        private static bool _wasRunning;
+        private static float _lastTotal;
+
+        internal static void Observe()
+        {
+            float now = Time.realtimeSinceStartup;
+            PathGoal goal = PathService.Goal;
+            bool running = PathService.Running;
+
+            if (goal == null)
+            {
+                // Stop / 从未设过目标：保留最近一次终态的总耗时（还没完成过一次搜索时就是 0）。
+                _goal = null;
+                _wasRunning = false;
+                Elapsed = _lastTotal;
+                return;
+            }
+
+            bool restarted = !ReferenceEquals(goal, _goal) || (running && !_wasRunning);
+            if (restarted)
+            {
+                _goal = goal;
+                // 起点回拨「这一拍 Tick 的实测耗时」（PathService.cs:199 的 LastTickMs）：
+                // 采样点是 Tick 的 postfix，首拍里的 BeginSearch / 首次展开已经跑过了；
+                // 不回拨的话，一次极快的搜索会漏掉它自己全部的工作量。
+                _start = now - PathService.LastTickMs * 0.001f;
+                Elapsed = 0f;
+            }
+
+            bool wasRunning = _wasRunning;
+            _wasRunning = running;
+
+            if (running)
+            {
+                Elapsed = now - _start;   // 搜索中：每帧跟随
+                return;
+            }
+
+            if (restarted || wasRunning)
+            {
+                // 这一拍就是终态：锁存总耗时（首拍内就结束的极小搜索也记成 ~0，而不是沿用上一轮的数）。
+                Elapsed = now - _start;
+                _lastTotal = Elapsed;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 耗时采样点：挂在**本程序集自己的** PathService.Tick（Baritone.OnUpdate 每帧调一次，Baritone.cs:408）上，
+    /// 不碰任何游戏方法，也不改游戏行为；模块没启用时 Tick 本来就不会被调用。
+    /// </summary>
+    [HarmonyLib.HarmonyPatch(typeof(PathService), "Tick")]
+    internal static class PathClockPatch
+    {
+        [HarmonyLib.HarmonyPostfix]
+        private static void Postfix()
+        {
+            if (!Baritone.Active) return;
+            PathClock.Observe();
         }
     }
 }

@@ -10,29 +10,29 @@ using UGUI = UnityEngine.GUI;
 namespace Live.Modules.Render
 {
     /// <summary>
-    /// 灵魂出窍 / 自由相机。AsmScan 已核实游戏自带的自由相机链路：
-    ///   PlayerCamera::HandleCameraPosition 的 IL：若 PlayerCamera.isFreecam 为真，
-    ///     target = ConsoleScript.instance.freecamPos（Vector2 隐式转 Vector3），lookOffset = 0，speed /= 4，
-    ///     之后仍用 Vector2.Lerp 把 transform.position 拉向 target，并按 WorldGeneration.world 宽高
-    ///     与 Camera.main.orthographicSize 钳制到地图范围内。
-    ///   ConsoleScript::Update 的 IL：isFreecam 为真时读方向键（273/274/275/276，Shift 加速）累加到 freecamPos。
-    ///   ⇒ 本模块只做两件事：置 PlayerCamera.isFreecam = true，并用 WASD + 两个速度滑条直接写 freecamPos。
-    ///     方向键仍由游戏处理，两者可同时用。
+    /// 灵魂出窍 / 自由相机。AsmScan 取证（全为游戏原始 IL，不是猜测）：
     ///
-    /// 出窍期间本体静止（原实现的漏洞：只有勾了「冻结角色」才压，默认没压，所以 WASD 还在带着本体跑）：
-    ///   · 输入源取证：Body::moveDir（public Vector2）是唯一的移动输入源——PlayerCamera::HandleInput 的 IL
-    ///     开头就是 body.moveDir.x = 0f; body.moveDir.y = 0f;，随后才读 Input.GetAxisRaw/GetKey 写入 moveDir，
-    ///     并且在同一方法里 `if (craftingPanel.activeSelf || tradeMenu.activeSelf || body.forceNoMovement) return;`
-    ///     就发生在读键之前（Body::FixedUpdate 只用 moveDir.x 决定左右推力，另见其 IL_00a9-0117）。
-    ///   · 所以压制手段用游戏自己的机制而不是自造：Body::forceNoMovement = true（游戏过场/剧情动画用的就是它，
-    ///     写点见 BlueHeart::Update、EndLabScript/<EscapeCoroutine>、WorldGeneration/<SurfaceBreachCutscene> 等）
-    ///     ＋每帧把 moveDir 清零（防上一帧残留）。两者都在 PlayerCamera::HandleInput 的 Harmony postfix 里补一次，
-    ///     保证是「游戏写完 WASD → 我们清零」的顺序；模块 Update 里也清一次，覆盖 GUI 打开时
-    ///     Live/Patches/PlayerCameraPatches.cs 把 Update/LateUpdate 整体跳过（Body.HandleInput 根本没跑）的情形。
-    ///   · 进入时记下 forceNoMovement / moveDir 的原始值，退出（含换图、被禁用的情形）完整还原。
+    /// 相机是怎么被从 body 上摘下来的：
+    ///   · PlayerCamera::HandleCameraPosition 的 IL_019c-01c1：PlayerCamera.isFreecam 为真时
+    ///     target = ConsoleScript.instance.freecamPos（Vector2 隐式转 Vector3）、lookOffset = 0、speed /= 4；
+    ///     IL_022a-0234 再用 Vector2.Lerp 把 transform.position 拉向 target，并按 WorldGeneration 宽高
+    ///     与 Camera.main.orthographicSize 钳制到地图内。⇒ isFreecam 一置真，相机就不再跟随本体。
+    ///   · ConsoleScript::Update 的 IL_0090-0176：isFreecam 为真时读方向键（273/274/275/276，Shift=304 加速）
+    ///     累加到 freecamPos。⇒ 本模块只做两件事：置 PlayerCamera.isFreecam = true，并用 WASD 直接写 freecamPos。
     ///
-    /// 关闭时：isFreecam 还原为进入前的值，freecamPos 还原为进入前的位置，forceNoMovement 与 moveDir 还原为进入前的值。
-    /// 轨迹用 Draw.White 画的旋转四边形（与飞行轨迹同一手法），按时间淡出，不使用任何新纹理。
+    /// 移动被谁挡住（唯一一根闩）：
+    ///   · PlayerCamera::HandleInput 是唯一的移动输入源：IL_00f8-011d 先 body.moveDir = 0，
+    ///     IL_01cb-01d8 读 body.forceNoMovement，为真就 ret —— 在按键读取之前。
+    ///     于是 moveDir 恒为 0，Body::FixedUpdate 的 IL_00a9-0117 / IL_010c-0117 永远不会 AddForce。
+    ///   · 所以冻结本体只需 Body.forceNoMovement = true（游戏自己的过场冻结机制，唯一写点是
+    ///     BlueHeart / EndLabScript / WorldGeneration 等过场协程）；同时每帧清 moveDir 兜底。
+    ///   · 本模块从不写 rb.velocity / gravityScale / Time.timeScale，这三项没有需要还原的状态。
+    ///
+    /// 已修的 Bug：旧版 SuppressAfterInput 只要 Active 就冻结（不看是否已 Engage），而 Engage 又无条件调
+    ///   CaptureBody 重新采样 forceNoMovement。OnEnable 到第一次 Tick 之间只要 HandleInput 跑过一次，
+    ///   快照就被采成 true（我们自己刚写进去的值），Release 时把 true 写回去 ⇒ 关掉模块后输入闩永久闩死，
+    ///   连回体也动不了。现在：快照只在「这个 body 从未被本模块冻结过」时采一次（Freeze 里的 _frozen 守卫），
+    ///   Engage 不再重采；未 Engage 时 postfix 不冻结；Release 无条件 Thaw（幂等）；OnEnable 先 Thaw 收残留。
     /// </summary>
     public sealed class Freecam : ModuleBase
     {
@@ -61,11 +61,12 @@ namespace Live.Modules.Render
         private bool _engaged;
         private bool _restoreFreecam;
         private Vector2 _restorePosition;
+        private bool _hasRestorePosition;
 
-        private Body _body;
-        private bool _suppressed;
-        private bool _restoreForceNoMovement;
-        private Vector2 _restoreMoveDir;
+        // 被冻结的本体与它的原始 forceNoMovement。_frozen 为真期间绝不再采样（否则会把我们写的 true 当原值）。
+        private Body _frozenBody;
+        private bool _frozen;
+        private bool _frozenWasNoMovement;
 
         public Freecam()
         {
@@ -83,13 +84,15 @@ namespace Live.Modules.Render
         public override string DisplayName => L.T("灵魂出窍", "Freecam");
 
         public override string Description => L.T(
-            "接管游戏自己的自由相机（PlayerCamera.isFreecam + ConsoleScript.freecamPos），WASD 按滑条速度移动，本体在出窍期间静止不动，带渐隐轨迹。关闭即把相机还给角色并还原本体的移动状态。",
-            "Takes over the game's own free camera (PlayerCamera.isFreecam + ConsoleScript.freecamPos); WASD moves the camera at the slider speeds while your body stands still, with a fading trail. Disabling hands the camera back and restores the body's movement state.");
+            "接管游戏自己的自由相机（PlayerCamera.isFreecam + ConsoleScript.freecamPos），WASD 按滑条速度移动，本体在出窍期间静止不动，带渐隐轨迹。关闭即把相机还给角色、释放本体的移动闩。",
+            "Takes over the game's own free camera (PlayerCamera.isFreecam + ConsoleScript.freecamPos); WASD moves the camera at the slider speeds while your body stands still, with a fading trail. Disabling hands the camera back and releases the body's movement latch.");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 
         public override void OnEnable()
         {
+            // 幂等收尾：上一次禁用路径若被异常打断，先把残留的冻结/release 掉。
+            Release();
             Active = true;
             Instance = this;
         }
@@ -97,8 +100,8 @@ namespace Live.Modules.Render
         public override void OnDisable()
         {
             Active = false;
-            Instance = null;
             Release();
+            Instance = null;
         }
 
         public override void OnUpdate()
@@ -116,14 +119,18 @@ namespace Live.Modules.Render
         private void Tick()
         {
             PlayerCamera camera = PlayerCamera.main;
-            if (camera == null) return;
+            if (camera == null)
+            {
+                // 换图/进菜单期间相机消失：立刻松手，别把上一张图的冻结留在身上。
+                if (_engaged) Release();
+                return;
+            }
 
-            // 换图/重载会换掉 PlayerCamera.main；先归还旧相机再把新相机接管，否则关闭时新相机会一直停在 isFreecam。
+            // 换图/重载会换掉 PlayerCamera.main；先归还旧相机再把新相机接管。
             if (_engaged && _camera != camera) Release();
 
             if (!_engaged) Engage(camera);
-
-            camera.isFreecam = true;
+            else camera.isFreecam = true;
 
             ConsoleScript console = ConsoleScript.instance;
             if (console != null)
@@ -142,7 +149,7 @@ namespace Live.Modules.Render
                 }
             }
 
-            Suppress(camera.body);
+            Freeze(camera.body);
             RecordTrail(camera.transform.position);
         }
 
@@ -156,43 +163,39 @@ namespace Live.Modules.Render
             if (console != null)
             {
                 _restorePosition = console.freecamPos;
+                _hasRestorePosition = true;
                 console.freecamPos = camera.transform.position;
             }
             else
             {
                 _restorePosition = camera.transform.position;
+                _hasRestorePosition = true;
             }
 
             camera.isFreecam = true;
-            CaptureBody(camera.body);
-            Suppress(camera.body);
+            // 注意：这里只 Freeze，绝不重新采样快照 —— 若 postfix 已在同一帧先冻过，采样就会把 true 当原值。
+            Freeze(camera.body);
             _points.Clear();
             LivePlugin.Log?.LogInfo("[Render] Freecam engaged");
         }
 
-        /// <summary>按名字取样而不是只认一个实例：出窍期间角色可能重生，换 Body 时先还原旧的再接管新的。</summary>
-        private void CaptureBody(Body body)
-        {
-            if (body == null)
-            {
-                _body = null;
-                _suppressed = false;
-                return;
-            }
-
-            if (_suppressed && !ReferenceEquals(body, _body)) RestoreBody();
-
-            _body = body;
-            _restoreForceNoMovement = body.forceNoMovement;
-            _restoreMoveDir = body.moveDir;
-            _suppressed = true;
-        }
-
-        /// <summary>出窍期间的每帧压制：forceNoMovement 走游戏的过场冻结机制，moveDir 清零兜底。</summary>
-        private void Suppress(Body body)
+        /// <summary>
+        /// 冻结本体：只有「这个 body 还没被本模块冻结过」时才记录原始 forceNoMovement。
+        /// 这样无论 Tick / postfix / 重复 Engage 谁先跑，快照都只可能是真正的原值。
+        /// </summary>
+        private void Freeze(Body body)
         {
             if (body == null) return;
-            if (!_suppressed || !ReferenceEquals(body, _body)) CaptureBody(body);
+
+            // 角色换了（重生 / 过场换 body）：先把旧的放开，再接管新的。
+            if (_frozen && !ReferenceEquals(body, _frozenBody)) Thaw();
+
+            if (!_frozen)
+            {
+                _frozenBody = body;
+                _frozenWasNoMovement = body.forceNoMovement;
+                _frozen = true;
+            }
 
             try
             {
@@ -201,7 +204,34 @@ namespace Live.Modules.Render
             }
             catch (Exception e)
             {
-                RenderLog.Once("Freecam.Suppress", e);
+                RenderLog.Once("Freecam.Freeze", e);
+            }
+        }
+
+        /// <summary>
+        /// 释放输入闩：forceNoMovement 回到被冻结前的值，并清掉冻结标记（幂等，重复调用无副作用）。
+        /// moveDir 不回填旧值 —— PlayerCamera::HandleInput 每帧都会重写它，0 才是中性值。
+        /// </summary>
+        private void Thaw()
+        {
+            Body body = _frozenBody;
+            bool wasFrozen = _frozen;
+            bool baseline = _frozenWasNoMovement;
+            _frozenBody = null;
+            _frozen = false;
+            _frozenWasNoMovement = false;
+
+            if (!wasFrozen || body == null) return;
+
+            try
+            {
+                // moveDir 不回填也不清零：PlayerCamera::HandleInput 的 IL_00f8-011d 每帧开头都会重写它，
+                // 否则回体这一帧的按键会被我们抹掉。
+                body.forceNoMovement = baseline;
+            }
+            catch (Exception e)
+            {
+                RenderLog.Once("Freecam.Thaw", e);
             }
         }
 
@@ -215,13 +245,14 @@ namespace Live.Modules.Render
 
             try
             {
-                PlayerCamera camera = PlayerCamera.main;
-                Body body = instance._body != null ? instance._body : (camera != null ? camera.body : null);
-                if (body == null) return;
+                // 未接管（还没 Engage / 已在 Release）时一律不动 —— 旧版在这里抢先冻结，污染了快照。
+                if (!instance._engaged) return;
 
-                if (!instance._suppressed) instance.CaptureBody(body);
-                body.forceNoMovement = true;
-                body.moveDir = Vector2.zero;
+                PlayerCamera camera = PlayerCamera.main;
+                Body body = instance._frozenBody != null
+                    ? instance._frozenBody
+                    : (camera != null ? camera.body : null);
+                instance.Freeze(body);
             }
             catch (Exception e)
             {
@@ -229,50 +260,40 @@ namespace Live.Modules.Render
             }
         }
 
+        /// <summary>关模块 / 换图 / 相机消失 / OnEnable 收尾都走这一条：先还相机，再无条件下闩。</summary>
         private void Release()
         {
             _points.Clear();
-            if (!_engaged) return;
+
+            PlayerCamera camera = _camera;
+            bool engaged = _engaged;
+            bool restoreFreecam = _restoreFreecam;
+            Vector2 restorePosition = _restorePosition;
+            bool hasRestorePosition = _hasRestorePosition;
+
             _engaged = false;
-
-            // 相机可能在 Engage 之后被销毁（换图/重载），先取 Body 再清空 _camera，否则冻结永远还原不回来。
-            Body body = _body != null ? _body : (_camera != null ? _camera.body : null);
-
-            try
-            {
-                if (_camera != null) _camera.isFreecam = _restoreFreecam;
-                ConsoleScript console = ConsoleScript.instance;
-                if (console != null) console.freecamPos = _restorePosition;
-            }
-            catch (Exception e)
-            {
-                RenderLog.Once("Freecam.Release", e);
-            }
-
-            if (_suppressed && !ReferenceEquals(body, _body)) CaptureBody(body);
-            RestoreBody();
             _camera = null;
-            LivePlugin.Log?.LogInfo("[Render] Freecam released");
-        }
+            _hasRestorePosition = false;
 
-        /// <summary>完整还原本体：forceNoMovement 与 moveDir 都回到进入出窍前的值。</summary>
-        private void RestoreBody()
-        {
-            Body body = _body;
-            bool suppressed = _suppressed;
-            _body = null;
-            _suppressed = false;
-            if (!suppressed || body == null) return;
+            if (engaged)
+            {
+                try
+                {
+                    if (camera != null) camera.isFreecam = restoreFreecam;
 
-            try
-            {
-                body.forceNoMovement = _restoreForceNoMovement;
-                body.moveDir = _restoreMoveDir;
+                    ConsoleScript console = ConsoleScript.instance;
+                    if (console != null && hasRestorePosition) console.freecamPos = restorePosition;
+                }
+                catch (Exception e)
+                {
+                    RenderLog.Once("Freecam.Release", e);
+                }
+
+                LivePlugin.Log?.LogInfo("[Render] Freecam released");
             }
-            catch (Exception e)
-            {
-                RenderLog.Once("Freecam.RestoreBody", e);
-            }
+
+            // 无论 _engaged 与否都要尝试释放：这是「回体后能立刻移动」的唯一保证，且天然幂等。
+            Thaw();
         }
 
         private void RecordTrail(Vector3 position)
@@ -380,11 +401,15 @@ namespace Live.Modules.Render
         }
     }
 
-    /// <summary>在游戏把 WASD 写进 Body.moveDir 之后立刻清零并冻结（顺序由 postfix 保证）。</summary>
+    /// <summary>在游戏把 WASD 写进 Body.moveDir 之后立刻冻结（顺序由 postfix 保证）。</summary>
     [HarmonyLib.HarmonyPatch(typeof(PlayerCamera), "HandleInput")]
     internal static class FreecamInputPatch
     {
         [HarmonyLib.HarmonyPostfix]
-        private static void Postfix() => Freecam.SuppressAfterInput();
+        private static void Postfix()
+        {
+            if (!Freecam.Active) return;
+            Freecam.SuppressAfterInput();
+        }
     }
 }

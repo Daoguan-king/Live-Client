@@ -52,6 +52,13 @@ namespace Live.Modules.Combat
         internal static float Range = 20f;
         internal static float Fov = 30f;
 
+        /// <summary>
+        /// 最终瞄点的纵向偏移（世界单位/格，正数抬高、负数压低）：AimTargets 在算出
+        /// bounds.center / ClosestPoint 之后统一叠加，生物 / 非 Body 敌对 / 陷阱三类全部生效。
+        /// 细长或低矮目标（捕兽夹、尖刺条）的 collider 中心常高于实际要打的那一截，正是「擦头而过」的来源。
+        /// </summary>
+        internal static float AimOffsetY;
+
         /// <summary>0 = 最近，1 = 最靠近准星。</summary>
         internal static int Priority;
 
@@ -71,6 +78,7 @@ namespace Live.Modules.Combat
         private readonly EnumSetting _priority;
         private readonly EnumSetting _targets;
         private readonly BoolSetting _traps;
+        private readonly SliderSetting _offsetY;
 
         public Aim()
         {
@@ -89,6 +97,9 @@ namespace Live.Modules.Combat
             // key 从 "traps" 改成 "aimTraps"：旧配置里残留的 traps=0（老默认值）会把新默认值盖掉，
             // 正是「用户以为自瞄坏了」的来源。换 key 让新默认值对已存在的配置文件也生效（一次性重置）。
             _traps = Add(new BoolSetting("aimTraps", L.T("瞄准陷阱", "Aim at traps"), true));
+            // 默认 0 = 与旧版逐字节一致（没有实机样本前不改默认行为）；打细长/低矮目标擦头时往下拉。
+            _offsetY = Add(new SliderSetting("aimOffsetY",
+                L.T("瞄点纵向偏移（格）", "Aim point vertical offset (tiles)"), 0.0, -0.5, 0.5, 2));
         }
 
         public override string Name => "Aim";
@@ -96,8 +107,8 @@ namespace Live.Modules.Combat
         public override string DisplayName => L.T("自瞄", "Aim Assist");
 
         public override string Description => L.T(
-            "玩家开火瞬间把弹丸方向改向视野锥内最近/最贴近准星的敌人（含不是 Body 的守卫与「显现体」这类生物）。门禁：ignoreBody 为真且这一枪来自玩家自己的 GunScript::Fire，炮塔/地雷/守卫的射击不受影响。「瞄准陷阱」默认开，候选是整层危险装置（尖刺、碎颅者、炮塔、地雷、锯片…），只挑射线打得到的 collider。",
-            "Redirects the player's own shots to the best target inside the cone (guards and non-Body creatures such as Manifestations included). Gated on ignoreBody plus the shot being fired from the player's own GunScript::Fire, so turrets, mines and guards' own shots are untouched. 'Aim at traps' is on by default and covers the whole hazard layer (spikes, skull crushers, turrets, mines, sawblades…), restricted to colliders the shot ray can actually hit.");
+            "玩家开火瞬间把弹丸方向改向视野锥内最近/最贴近准星的敌人（含不是 Body 的守卫与「显现体」这类生物）。门禁：ignoreBody 为真且这一枪来自玩家自己的 GunScript::Fire，炮塔/地雷/守卫的射击不受影响。「瞄准陷阱」默认开，候选是整层危险装置（尖刺、碎颅者、炮塔、地雷、锯片…），只挑射线打得到的 collider。瞄点可整体上下偏移，用于修掉对细长/低矮目标的擦头而过。",
+            "Redirects the player's own shots to the best target inside the cone (guards and non-Body creatures such as Manifestations included). Gated on ignoreBody plus the shot being fired from the player's own GunScript::Fire, so turrets, mines and guards' own shots are untouched. 'Aim at traps' is on by default and covers the whole hazard layer (spikes, skull crushers, turrets, mines, sawblades…), restricted to colliders the shot ray can actually hit. The aim point can be shifted vertically to fix grazing shots on thin or low targets.");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 
@@ -133,6 +144,7 @@ namespace Live.Modules.Combat
             Priority = _priority.Index;
             HostileOnly = _targets.Index == 0;
             AimTraps = _traps.Value;
+            AimOffsetY = _offsetY.ValueF;
         }
 
         // ── 门禁 v2：玩家这一枪的来源 ────────────────────────────────────

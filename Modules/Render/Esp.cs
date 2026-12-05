@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using Live.Core;
 using Live.GUI;
@@ -197,6 +198,8 @@ namespace Live.Modules.Render
         private readonly ColorSetting _bodyColor;
         private readonly BoolSetting _traps;
         private readonly ColorSetting _trapColor;
+        /// <summary>陷阱冷却时间（默认关）：标签后追加「发动 / 重置」倒计时，字段证据见 TrapTimer。</summary>
+        private readonly BoolSetting _trapCooldown;
         private readonly BoolSetting _players;
         private readonly ColorSetting _playerColor;
         private readonly BoolSetting _containers;
@@ -220,6 +223,10 @@ namespace Live.Modules.Render
         private readonly List<ItemRow> _itemRows = new List<ItemRow>();
         private float _nextItemRows = float.NegativeInfinity;
 
+        /// <summary>实例 id → 冷却读数（0.5s 重建一次，与 EntityCache.Traps 同节拍；只有真有计时字段的陷阱才入表）。</summary>
+        private readonly Dictionary<int, TrapTimer> _trapTimers = new Dictionary<int, TrapTimer>();
+        private float _nextTrapTimers = float.NegativeInfinity;
+
         private Camera _cam;
         private Vector2 _origin;
         private float _rangeSqr;
@@ -241,6 +248,8 @@ namespace Live.Modules.Render
 
             _traps = Add(new BoolSetting("traps", L.T("陷阱", "Traps"), true));
             _trapColor = Add(new ColorSetting("trapColor", L.T("陷阱颜色", "Trap color"), Theme.Hex("#FF9F43")));
+            // 默认关：多一列读数会挤掉 170px 标签里的陷阱名，只有想看冷却的玩家才打开。
+            _trapCooldown = Add(new BoolSetting("trapCooldown", L.T("陷阱冷却时间", "Trap cooldown"), false));
 
             _players = Add(new BoolSetting("players", L.T("玩家（本体标记）", "Players (self marker)"), false));
             _playerColor = Add(new ColorSetting("playerColor", L.T("玩家颜色", "Player color"), Theme.Hex("#00D9FF")));
@@ -281,6 +290,8 @@ namespace Live.Modules.Render
             ItemNames.ResetCarried();
             _itemRows.Clear();
             _nextItemRows = float.NegativeInfinity;
+            _trapTimers.Clear();
+            _nextTrapTimers = float.NegativeInfinity;
         }
 
         public override void OnUpdate()
@@ -290,6 +301,8 @@ namespace Live.Modules.Render
                 EntityCache.Ensure();
                 ItemNames.RefreshCarried();
                 RefreshItemRows();
+                RefreshTrapTimers();
+                RefreshTrapTexts();
             }
             catch (Exception e) { RenderLog.Once("Esp.OnUpdate", e); }
         }
@@ -352,7 +365,7 @@ namespace Live.Modules.Render
                 // 守卫与「暗影爬行者」这类生物都不是 Body，统一由 EntityCache.Hostiles 提供（同一 0.5s 缓存）。
                 DrawList(EntityCache.Hostiles, _bodyColor.Value, true, player);
             }
-            if (_traps.Value) DrawList(EntityCache.Traps, _trapColor.Value, false, null);
+            if (_traps.Value) DrawTraps();
             if (_containers.Value) DrawList(EntityCache.Containers, _containerColor.Value, false, null);
             if (_crystals.Value) DrawList(EntityCache.Crystals, _crystalColor.Value, false, null, _crystalThroughWall.Value);
 
@@ -383,6 +396,33 @@ namespace Live.Modules.Render
                 if (row.Carried && !showCarried) continue;
                 DrawAt(row.Transform.position, row.Name, _itemColor.Value, false, new Entity());
             }
+        }
+
+        /// <summary>
+        /// 陷阱层：与 DrawList 同一条绘制路径，只在标签尾部追加冷却读数（见 TrapTimer）。
+        /// 开关关闭、或该陷阱没有「多久后发动」的计时字段时 text 为空，标签原样 —— 不显示 0.00s。
+        /// </summary>
+        private void DrawTraps()
+        {
+            bool cooldown = _trapCooldown.Value;
+            List<Entity> traps = EntityCache.Traps;
+            for (int i = 0; i < traps.Count; i++)
+            {
+                Entity e = traps[i];
+                Transform t = e.Transform;
+                if (t == null) continue;
+
+                string text = cooldown ? TrapText(t) : null;
+                // 每帧一次小拼接（与 DrawLabel 的「名字 + 距离」同一做法）；整份标签不重建。
+                string label = string.IsNullOrEmpty(text) ? e.Label : e.Label + "  " + text;
+                DrawAt(t.position, label, _trapColor.Value, false, e);
+            }
+        }
+
+        private string TrapText(Transform t)
+        {
+            TrapTimer row;
+            return _trapTimers.TryGetValue(t.GetInstanceID(), out row) ? row.Text : null;
         }
 
         private void DrawList(List<Entity> list, Color color, bool health, Body exclude, bool throughWall = true)
@@ -525,6 +565,176 @@ namespace Live.Modules.Render
                 Rect row = new Rect(first.x, first.y + i * _labelHeight, first.width, _labelHeight);
                 Draw.Text(row, text, _labelStyle, color);
             }
+        }
+
+        // ───────────────────── 陷阱冷却时间（默认关）─────────────────────
+        // 读的是「游戏自己用来决定多久后发动/重置」的那个字段，逐条 AsmScan IL 取证：
+        //   · MineScript::timeSincePressed —— Update IL_0000-002d：pressed 后每帧 += deltaTime，
+        //     > 0.8f 就 CreateExplosion（IL_0028）。⇒ 0 &lt; t ≤ 0.8 时剩余引信 = 0.8 − t（发动）。
+        //   · GunmineScript::cooldown —— OnWillRenderObject IL_004e-005b：射线没打到 Body/Limb 时
+        //     -= deltaTime；IL_00a6-00b3 只有 &lt;= 0 才开火，开火后 IL_0158 置 6f。⇒ 剩余 = cooldown（重置）。
+        //   · CoilScript::cooldown —— Shock IL_0127 置 30f，OnWillRenderObject IL_0000-000d 每帧递减，
+        //     OnCollisionEnter2D IL_0000-000b 只有 &lt;= 0 才会电人。⇒ 剩余 = cooldown（重置）。
+        //   · TurretScript::timeSinceFired —— Update IL_0026-0033 每帧 += deltaTime；IL_008c-0097 在
+        //     &gt; 15f 且 didShoot 时清 didShoot（装填完成，IL_0092 = 15）。发现玩家后 didBeep 置真、
+        //     beepTime 累计到 0.5f（IL_0107）才 Shoot 并把 timeSinceFired 归零（IL_0119-0129）。
+        //     ⇒ didShoot：剩余装填 = 15 − timeSinceFired（重置）；didBeep 未开火：剩余 = 0.5 − beepTime（发动）。
+        //     beepTime / didShoot 是 private，反射读（EntityNames.CrystalEffects 同款做法）。
+        // CeilingTurret::timeSinceShot **不是**冷却：OnWillRenderObject 只拿它喂 barrelAnimCurve（后坐动画），
+        // 开火闸门是 timeSawMovement &gt; 0.7（IL_0361）；它没有「多少秒后可再开火」的字段，故不显示。
+        // 捕兽夹 / 风扇 / 尖刺 / 锯片 / 激光无人机 / 音波炮 / 活塞 / 弹跳板 / 间歇泉 / 辐射源等同样没有
+        // 这个语义的计时字段 —— 一律不入表，标签保持空白；有字段但当前待机的显示「就绪」。
+
+        private enum TrapClock { None, Mine, Gunmine, Coil, Turret }
+
+        private const float MineFuse = 0.8f;        // MineScript::Update IL_0028
+        private const float TurretReload = 15f;     // TurretScript::Update IL_0092
+        private const float TurretCharge = 0.5f;    // TurretScript::Update IL_0107
+
+        private static readonly FieldInfo TurretDidShootField =
+            typeof(TurretScript).GetField("didShoot", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo TurretBeepTimeField =
+            typeof(TurretScript).GetField("beepTime", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private sealed class TrapTimer
+        {
+            internal Transform Transform;
+            internal TrapClock Clock;
+            internal MineScript Mine;
+            internal GunmineScript Gunmine;
+            internal CoilScript Coil;
+            internal TurretScript Turret;
+
+            /// <summary>要拼到标签后的文本：倒计时 / 「就绪」。空串表示不显示。</summary>
+            internal string Text = "";
+
+            /// <summary>已缓存的量化档（百分之一秒；-1 = 就绪）。数值没跨档就不重建字符串。</summary>
+            private int _shown = int.MinValue;
+
+            internal void Refresh()
+            {
+                if (Transform == null) return;   // 陷阱已销毁（Unity 的空引用）
+
+                float remaining;
+                bool fires;
+                switch (Clock)
+                {
+                    case TrapClock.Mine:
+                        {
+                            if (Mine == null) return;
+                            float elapsed = Mine.timeSincePressed;
+                            if (elapsed <= 0f || elapsed > MineFuse) { ShowReady(); return; }
+                            remaining = MineFuse - elapsed;
+                            fires = true;
+                            break;
+                        }
+                    case TrapClock.Gunmine:
+                        if (Gunmine == null) return;
+                        remaining = Gunmine.cooldown;
+                        fires = false;
+                        break;
+                    case TrapClock.Coil:
+                        if (Coil == null) return;
+                        remaining = Coil.cooldown;
+                        fires = false;
+                        break;
+                    default:
+                        {
+                            TurretScript turret = Turret;
+                            if (turret == null) return;
+                            if (!turret.didBeep) { ShowReady(); return; }   // 没发现玩家：没有倒计时
+                            if (DidShoot(turret))
+                            {
+                                remaining = TurretReload - turret.timeSinceFired;   // 已开火，装填中
+                                fires = false;
+                            }
+                            else
+                            {
+                                remaining = TurretCharge - BeepTime(turret);        // 已发现玩家，蓄势中
+                                fires = true;
+                            }
+                            break;
+                        }
+                }
+
+                if (remaining <= 0f) { ShowReady(); return; }
+
+                int key = remaining >= 100f ? int.MaxValue : (int)(remaining * 100f);
+                if (key == _shown) return;
+                _shown = key;
+                Text = (fires ? L.T("发动 ", "fires in ") : L.T("重置 ", "resets in "))
+                     + (remaining >= 10f ? remaining.ToString("0.0") : remaining.ToString("0.00")) + "s";
+            }
+
+            private void ShowReady()
+            {
+                if (_shown == -1) return;
+                _shown = -1;
+                Text = L.T("就绪", "ready");
+            }
+        }
+
+        /// <summary>0.5s 重建绑定：实例 id → 计时组件。没有计时字段的陷阱返回 null，不入表。</summary>
+        private void RefreshTrapTimers()
+        {
+            if (!_traps.Value || !_trapCooldown.Value) { _trapTimers.Clear(); return; }
+
+            float now = Time.unscaledTime;
+            if (now < _nextTrapTimers) return;
+            _nextTrapTimers = now + EntityCache.RefreshInterval;
+
+            _trapTimers.Clear();
+            List<Entity> traps = EntityCache.Traps;
+            for (int i = 0; i < traps.Count; i++)
+            {
+                Transform t = traps[i].Transform;
+                if (t == null) continue;
+
+                TrapTimer row = BindTrapTimer(t);
+                if (row != null) _trapTimers[t.GetInstanceID()] = row;
+            }
+        }
+
+        private static TrapTimer BindTrapTimer(Transform t)
+        {
+            TrapTimer row = new TrapTimer { Transform = t };
+
+            MineScript mine = t.GetComponentInChildren<MineScript>(true);
+            if (mine != null) { row.Clock = TrapClock.Mine; row.Mine = mine; return row; }
+
+            GunmineScript gunmine = t.GetComponentInChildren<GunmineScript>(true);
+            if (gunmine != null) { row.Clock = TrapClock.Gunmine; row.Gunmine = gunmine; return row; }
+
+            CoilScript coil = t.GetComponentInChildren<CoilScript>(true);
+            if (coil != null) { row.Clock = TrapClock.Coil; row.Coil = coil; return row; }
+
+            TurretScript turret = t.GetComponentInChildren<TurretScript>(true);
+            if (turret != null && TurretDidShootField != null && TurretBeepTimeField != null)
+            {
+                row.Clock = TrapClock.Turret;
+                row.Turret = turret;
+                return row;
+            }
+
+            return null;
+        }
+
+        /// <summary>每帧刷新读数文本（倒计时必须逐帧走；字符串只在跨量化档时重建）。</summary>
+        private void RefreshTrapTexts()
+        {
+            foreach (KeyValuePair<int, TrapTimer> pair in _trapTimers) pair.Value.Refresh();
+        }
+
+        private static bool DidShoot(TurretScript turret)
+        {
+            try { return (bool)TurretDidShootField.GetValue(turret); }
+            catch (Exception e) { RenderLog.Once("Esp.TurretDidShoot", e); return false; }
+        }
+
+        private static float BeepTime(TurretScript turret)
+        {
+            try { return (float)TurretBeepTimeField.GetValue(turret); }
+            catch (Exception e) { RenderLog.Once("Esp.TurretBeepTime", e); return 0f; }
         }
     }
 }

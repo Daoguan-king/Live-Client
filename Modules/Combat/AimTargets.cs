@@ -80,12 +80,24 @@ namespace Live.Modules.Combat
         /// 瞄点 + 命中点校正：默认瞄 collider.bounds.center；当中心点不在 collider 形状内
         /// （凹多边形 collider / 多段碰撞体，bounds 是 AABB，中心可能落在形状外）时，
         /// 射线瞄中心必然打空，改用 Collider2D::ClosestPoint(枪口) —— collider 上离枪口最近的点。
+        /// 偏移不在这里加：FinalPoint 才是三类目标共用的最后一步（见下）。
         /// </summary>
         private static Vector2 AimPoint(Collider2D col, Vector2 muzzle)
         {
             Vector2 center = col.bounds.center;
             if (col.OverlapPoint(center)) return center;
             return col.ClosestPoint(muzzle);
+        }
+
+        /// <summary>
+        /// 最终瞄点：bounds.center / ClosestPoint（或 Body 的 transform + HeightOffset）算出之后，
+        /// 统一叠加「瞄点纵向偏移」。生物 / 非 Body 敌对 / 陷阱三条分支都经过这里，
+        /// 所以偏移对所有目标类型生效，而不是只改某一处调用点。
+        /// 参与 Consider 的距离 / 视野 / 视线判定用的也是偏移后的点（偏了还打得到才算数）。
+        /// </summary>
+        private static Vector2 FinalPoint(Vector2 p)
+        {
+            return p + Vector2.up * Aim.AimOffsetY;
         }
 
         // ── 拒绝统计（只影响自证日志，不影响选中谁）─────────────────────────
@@ -245,7 +257,7 @@ namespace Live.Modules.Combat
                 if (!b.conscious) continue;                                       // 倒/死
                 if (Aim.HostileOnly && b.GetComponent<GuardScript>() == null && !b.CompareTag("Scientist")) continue;
 
-                Vector2 p = (Vector2)b.transform.position + Vector2.up * HeightOffset;
+                Vector2 p = FinalPoint((Vector2)b.transform.position + Vector2.up * HeightOffset);
                 // Body 的四肢在 Limb(8)/Body(9) 层，Ground 层视线打不到自己，owner 传 null 就够；
                 // 传上去也不会有副作用，这里照样传，规则只写在一处。
                 if (!Consider(origin, aim, p, anyAim, rankedByAngle, maxSqr, ref bestSqr, ref bestAngle, b.transform, out reject))
@@ -295,7 +307,7 @@ namespace Live.Modules.Combat
                     continue;
                 }
 
-                Vector2 p = AimPoint(shot, origin);
+                Vector2 p = FinalPoint(AimPoint(shot, origin));
                 if (!Consider(origin, aim, p, anyAim, rankedByAngle, maxSqr, ref bestSqr, ref bestAngle, t, out reject))
                 {
                     CountReject(reject, ref tally);
@@ -330,7 +342,7 @@ namespace Live.Modules.Combat
                         continue;
                     }
 
-                    Vector2 p = AimPoint(col, origin);
+                    Vector2 p = FinalPoint(AimPoint(col, origin));
                     if (!Consider(origin, aim, p, anyAim, rankedByAngle, maxSqr, ref bestSqr, ref bestAngle, t, out reject))
                     {
                         CountReject(reject, ref tally);

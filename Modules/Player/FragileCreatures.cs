@@ -8,7 +8,7 @@ using UnityEngine;
 namespace Live.Modules.Player
 {
     /// <summary>
-    /// 脆皮生物：把选中的生物血量钳到 1，任何一次伤害都会直接打死它。
+    /// 脆皮生物：把选中的生物血量向下钳到安全下限（普通 1，商人 200.01），任何一次伤害都会直接打死它。
     ///
     /// 血量载体（AsmScan，Assembly-CSharp.dll）：
     ///   · BuildingEntity::_health : Single（private），唯一对外入口是属性
@@ -17,7 +17,19 @@ namespace Live.Modules.Player
     ///     而 CheckDamage 的唯一调用者就是 set_health（calls 'BuildingEntity::CheckDamage' → TOTAL=1）
     ///     ⇒ 所有伤害都必然经过 health 属性，改它就是改这只生物的血量，不需要走伤害流程。
     ///   · BuildingEntity::CheckDamage IL_0000-000b: _health 小于 0.5 才进入死亡流程（动物额外
-    ///     SendMessage("AnimalDeath")，IL_00c6-00d9）⇒ 写 1 本身不会打死它，血量 1 之后任何伤害都会掉到 0.5 以下。
+    ///     SendMessage("AnimalDeath")，IL_00c6-00d9）⇒ 写 1 本身不会让 BuildingEntity 销毁。
+    ///   · 「钳到 1 就变尸体」的真实原因（实机：商人）不是 CheckDamage，而是 TraderScript 自己的
+    ///     存活判据：TraderScript::OnWillRenderObject IL_0869-0879 是
+    ///       ldarg.0; ldfld build; callvirt get_health; ldc.r4 200; bge.un IL_09bb
+    ///     即 health >= 200 才走「活着」分支；低于 200 立刻在 IL_087e-09b6 执行尸体流程：
+    ///       standTarget = -0.1、eyes.sprite = eyeSprites[0]、DropInventory()、
+    ///       build.description = Locale.GetBuilding("traderdscdead")、
+    ///       build.fullName = Locale.GetBuilding("corpseseen")、Destroy(GetComponent<UsableObject>())）。
+    ///     zh-CN.json:832 的 "traderdscdead" 正是「拜你所赐，对方已经不再呼吸了。」——与实机提示逐字一致。
+    ///     TraderScript::PromptResponse / AnimalHit / LightBroken / TryPurchase / DoWakeUpGreet 也用 200
+    ///     判存活（PromptResponse IL_000b-0010: 200; ble → return），所以商人的安全下限是 200.01：
+    ///     钳到 200.01 时所有判据仍在「活着」分支，而任何 ≥0.01 的伤害都会把它压到 200 以下，
+    ///     「一击必杀」的语义保留。
     ///   · 生物都挂 BuildingEntity，取证：GuardScript::Start IL_0051-0056 GetComponent&lt;BuildingEntity&gt;() → bld；
     ///     SpiderHandler::Start IL_00d3-00da 同样；ElderThornbackBehaviour / TurretScript / CeilingTurret /
     ///     LaserDroneScript / CrystalEnemy 也都持有 BuildingEntity 字段（members 输出：build / bld）。
@@ -35,7 +47,9 @@ namespace Live.Modules.Player
     ///   · indestructible 的实体跳过（CheckDamage 对它们是「打不死」，钳血只会让每次受击都触发一次空转检查）。
     ///   · 扫描用 PlayerUtil.All&lt;T&gt;()（Object::FindObjectsOfType），未激活的 GameObject 不在结果里：
     ///     远处/未唤醒的敌人会在激活后的下一个 0.5s 拍被钳上，之前那一小段时间是正常血量。
-    ///   · 关闭后不还原：血量不是我们造成的伤害，写回等于把它们救活；本模块只在开启时向下钳，不向上补。
+    ///   · 恢复：每只被钳实体在第一次钳制前记录 health 原值（Dictionary&lt;InstanceID, 原值&gt;），
+    ///     在模块关闭 / 目标被移出名单时写回；实体被销毁（Unity 假 null）时丢弃记录。
+    ///     记录只保留一份原值，重复钳制不会把 1 当成原值（幂等）；销毁的实体在下一拍清掉，不持有引用。
     ///
     /// 目标选择：IdPicker（Live/Modules/Misc/IdPicker.cs，internal 静态类，未改动）——
     ///   分类下拉是「动物」/「其他实体」，条目下拉是该类里出现过的 prefab id，显示为本地化名。
@@ -48,8 +62,14 @@ namespace Live.Modules.Player
     {
         internal static bool Active;
 
-        /// <summary>钳制目标血量：CheckDamage 的死亡阈值是 0.5，1 保证「下一次伤害必死」。</summary>
+        /// <summary>普通生物的钳制目标：CheckDamage 的死亡阈值是 0.5，1 保证「下一次伤害必死」。</summary>
         private const float TargetHealth = 1f;
+
+        /// <summary>TraderScript 以 health &gt;= 200 判存活（OnWillRenderObject IL_0869-0879）。</summary>
+        private const float TraderAliveThreshold = 200f;
+
+        /// <summary>贴着阈值上沿留一点余量，避免浮点比较恰好落在 200 上。</summary>
+        private const float ThresholdEpsilon = 0.01f;
 
         private const float Interval = 0.5f;
 
@@ -60,6 +80,15 @@ namespace Live.Modules.Player
 
         private BuildingEntity[] _scan = new BuildingEntity[0];
         private string[] _scanIds = new string[0];
+
+        /// <summary>InstanceID → 钳制前的原值；只在第一次钳制时写入，关闭时写回。</summary>
+        private readonly Dictionary<int, OriginalHealth> _originals = new Dictionary<int, OriginalHealth>();
+
+        private sealed class OriginalHealth
+        {
+            public BuildingEntity Entity;
+            public float Health;
+        }
         private int _idSignature = int.MinValue;
         private int _cacheVersion;
 
@@ -78,21 +107,24 @@ namespace Live.Modules.Player
         public override string DisplayName => L.T("脆皮生物", "Fragile Creatures");
 
         public override string Description => L.T(
-            "把选中生物的血量钳到 1：任何一次伤害都会直接打死它。每 0.5s 扫描一次场景里的 BuildingEntity，" +
-            "把健康值高于 1 的向下钳到 1（已经是 1 或更低的不会被抬高——抬高等于替敌人回血）。" +
+            "把选中生物的血量向下钳到安全下限：普通生物 1 血（任何一次伤害都会打死）；商人 200.01 血——" +
+            "TraderScript 用 health >= 200 判存活，钳到 1 会被它自己写成尸体，200.01 仍是一击必杀。" +
+            "每 0.5s 扫描一次场景里的 BuildingEntity；已经是下限或更低的不会被抬高（抬高等于替敌人回血）。" +
             "目标用选择器维护：先选分类（动物 / 其他实体），再选条目，按「加入 / 移出」维护，「清空」一次清掉；" +
             "候选项来自当前场景里真实存在的实体（进新层、遇到新生物时自动重建），显示名是游戏本地化名。" +
             "名单为空时默认处理所有 animal 标记为真的动物；名单非空时只处理命中的 prefab id。" +
-            "关闭本模块不会还原血量：这些血不是我们造成的伤害，写回等于把它们救活。" +
+            "首次钳制前记录每只生物的原值；关闭模块或把目标移出名单时写回，实体被销毁时丢弃记录（重复钳制不会把 1 当原值）。" +
             "不覆盖 indestructible（打不死）的实体；血量不在 BuildingEntity 上的对象不在本模块范围内。",
-            "Clamps the health of the selected creatures to 1, so any single hit kills them. Every 0.5s the scene's " +
-            "BuildingEntity components are scanned and health above 1 is clamped down to 1 (never raised back - raising would " +
-            "heal the enemy). Targets are maintained with the picker: pick a category (animals / other entities), pick an entry, " +
+            "Clamps selected creatures down to a safe floor: 1 HP for ordinary creatures (any hit kills); 200.01 HP for " +
+            "traders, because TraderScript treats health >= 200 as alive and a 1 HP trader turns itself into a corpse. " +
+            "Every 0.5s the scene's BuildingEntity components are scanned; health at or below the floor is never raised back " +
+            "(raising would heal the enemy). Targets use the picker: pick a category (animals / other entities), pick an entry, " +
             "then Add / Remove; entries come from entities actually present in the scene (rebuilt when a new layer spawns new " +
             "creatures) and are shown under their localized name. An empty list means every entity with the animal flag; a " +
-            "non-empty list restricts the module to the matching prefab ids. Disabling the module does not restore health: that " +
-            "damage is not ours, and writing it back would revive them. Indestructible entities are skipped, and anything whose " +
-            "health does not live on BuildingEntity is out of scope.");
+            "non-empty list restricts the module to the matching prefab ids. The original health is recorded before the first " +
+            "clamp and written back when the module is disabled or the target is removed; destroyed entities are dropped, and " +
+            "repeated clamping never mistakes 1 for the original. Indestructible entities are skipped, and anything whose health " +
+            "does not live on BuildingEntity is out of scope.");
 
         public override ModuleCategory Category => ModuleCategory.Player;
 
@@ -106,7 +138,7 @@ namespace Live.Modules.Player
         public override void OnDisable()
         {
             Active = false;
-            // 不写回血量（见类注释的「关闭后不还原」）。
+            RestoreAll();
         }
 
         public override void OnUpdate()
@@ -131,7 +163,7 @@ namespace Live.Modules.Player
             if (!ReferenceEquals(tokens, Selected)) Selected = tokens;
         }
 
-        /// <summary>0.5s 一次：扫描场景 → 更新 id 签名（供选择器重建）→ 钳血量。</summary>
+        /// <summary>0.5s 一次：扫描场景 → 更新 id 签名（供选择器重建）→ 记录原值并向下钳。</summary>
         private void Apply()
         {
             BuildingEntity[] all = PlayerUtil.All<BuildingEntity>();
@@ -139,6 +171,8 @@ namespace Live.Modules.Player
             RefreshIds();
 
             string[] selected = Selected;
+            Prune(selected);
+
             int changed = 0;
             for (int i = 0; i < _scan.Length; i++)
             {
@@ -146,17 +180,77 @@ namespace Live.Modules.Player
                 if (entity == null) continue;
                 if (entity.indestructible) continue;
                 if (!IsTarget(entity, selected)) continue;
-                // 只向下钳：已经小于等于 1 的不动，避免把正在死亡的实体救回来。
-                if (entity.health <= TargetHealth) continue;
-                entity.health = TargetHealth;
+
+                // 只向下钳：已经到安全下限或更低的不动，避免把正在死亡的实体救回来。
+                float floor = SafeHealth(entity);
+                if (entity.health <= floor) continue;
+
+                int key = entity.GetInstanceID();
+                if (!_originals.ContainsKey(key))
+                    _originals[key] = new OriginalHealth { Entity = entity, Health = entity.health };
+
+                entity.health = floor;
                 changed++;
             }
 
             if (changed > 0 && !_reported)
             {
                 _reported = true;
-                PlayerLog.Info("FragileCreatures: 已钳制 " + changed + " 个实体到 " + TargetHealth + " 血");
+                PlayerLog.Info("FragileCreatures: 已钳制 " + changed + " 个实体（普通 1 血 / 商人 200.01 血）");
             }
+        }
+
+        /// <summary>
+        /// 丢弃已销毁实体的记录（Unity 销毁后 == null，下一拍就能摘掉，不长期持有引用）；
+        /// 目标被移出名单时立刻写回原值并丢弃记录。
+        /// </summary>
+        private void Prune(string[] selected)
+        {
+            List<int> drop = null;
+            foreach (KeyValuePair<int, OriginalHealth> pair in _originals)
+            {
+                OriginalHealth record = pair.Value;
+                if (record.Entity == null)
+                {
+                    if (drop == null) drop = new List<int>();
+                    drop.Add(pair.Key);
+                    continue;
+                }
+                if (IsTarget(record.Entity, selected)) continue;
+                Restore(record);
+                if (drop == null) drop = new List<int>();
+                drop.Add(pair.Key);
+            }
+            if (drop == null) return;
+            for (int i = 0; i < drop.Count; i++) _originals.Remove(drop[i]);
+        }
+
+        /// <summary>模块关闭：把所有仍在的实体写回原值，然后清空记录（重复调用是空操作）。</summary>
+        private void RestoreAll()
+        {
+            if (_originals.Count == 0) return;
+            try
+            {
+                foreach (KeyValuePair<int, OriginalHealth> pair in _originals) Restore(pair.Value);
+            }
+            catch (Exception e) { PlayerLog.Once("FragileCreatures.Restore", e); }
+            finally { _originals.Clear(); }
+        }
+
+        private static void Restore(OriginalHealth record)
+        {
+            if (record == null || record.Entity == null) return;
+            record.Entity.health = record.Health;
+        }
+
+        /// <summary>
+        /// 每只实体的安全下限：默认 1（CheckDamage 在 0.5 以下才销毁）；
+        /// 商人必须留在 TraderScript 的 &gt;= 200 存活分支，否则会立刻被写成尸体。
+        /// </summary>
+        private static float SafeHealth(BuildingEntity entity)
+        {
+            if (entity.GetComponent<TraderScript>() != null) return TraderAliveThreshold + ThresholdEpsilon;
+            return TargetHealth;
         }
 
         /// <summary>场景里出现过的 prefab id（去重、排序），并据此刷新 IdPicker 的数据源签名。</summary>

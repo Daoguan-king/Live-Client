@@ -38,6 +38,9 @@ namespace Live.Modules.Render
         private const int RingSteps = 64;
         private const float Radius = 300f;
 
+        /// <summary>VisionMask 的黑带宽度（farDistance 默认 50，见 VisionMask::.ctor 的 IL_0000-0006），留一点余量。</summary>
+        private const float BandMargin = 60f;
+
         private static readonly List<Vector2> _ring = new List<Vector2>(RingSteps);
         private static Type _maskType;
         private static MethodInfo _updateMask;
@@ -95,20 +98,49 @@ namespace Live.Modules.Render
                 return true;
             }
 
-            Body body = camera.body;
-            if (body == null) return false;
+            // 圆心：平时是本体；自由相机离体后必须跟着相机，否则那圈黑带仍钉在身体位置上——
+            // 玩家在几十米外就看到一个巨大的中空黑圆（PlayerCamera::HandleCameraPosition 的 IL_019c-01c1
+            // 表明 isFreecam 为真时相机改用 ConsoleScript.freecamPos，与 body 完全脱钩）。
+            // 这里无状态：isFreecam 一变就自动换圆心，回体当帧就恢复成绕本体的圆，不需要额外还原路径。
+            Vector2 origin;
+            if (camera.isFreecam)
+            {
+                origin = camera.transform.position;
+            }
+            else
+            {
+                Body body = camera.body;
+                if (body == null) return false;
+                origin = body.transform.position;
+            }
 
-            Vector2 origin = body.transform.position;
+            float radius = RequiredRadius();
             _ring.Clear();
             for (int i = 0; i < RingSteps; i++)
             {
                 float angle = i * Mathf.PI * 2f / RingSteps;
-                _ring.Add(origin + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * Radius);
+                _ring.Add(origin + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * radius);
             }
 
             try { _updateMask.Invoke(_mask, new object[] { origin, _ring }); }
             catch (Exception e) { RenderLog.Once("Eye.Mask", e); return false; }
             return true;
+        }
+
+        /// <summary>
+        /// 环半径必须把屏幕整个包住：VisionMask::UpdateMask 的 IL_0029-005b 把每个顶点沿法线外推 farDistance，
+        /// IL_0098-00ea 再把「命中环 → 外推环」缝成一条黑带 —— 这条带子就是玩家看到的黑边。
+        /// 圆心在屏幕上时，半径小于屏幕半对角线，带子就会横在画面里。
+        /// </summary>
+        private static float RequiredRadius()
+        {
+            Camera view = Camera.main;
+            if (view == null || !view.orthographic) return Radius;
+
+            float halfHeight = view.orthographicSize;
+            float halfWidth = halfHeight * view.aspect;
+            float corner = Mathf.Sqrt(halfWidth * halfWidth + halfHeight * halfHeight);
+            return Mathf.Max(Radius, corner + BandMargin);
         }
 
         /// <summary>VisionMask 是游戏自己的组件，csproj 不保证可见性 ⇒ 反射取；解析只付一次代价。</summary>

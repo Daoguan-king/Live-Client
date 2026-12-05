@@ -22,6 +22,8 @@ namespace Live.GUI
         /// <summary>建全部窗口：先按 ModuleCategory.All 建分类窗口，再建「界面设置」窗口（ctor 在 BindAppearance 之后调用）。</summary>
         private void BuildWindows()
         {
+            DebugBuffer.EnsureHooked();   // 调试面板的数据源在 Awake 阶段就接上，尽力留住启动后的日志
+
             for (int i = 0; i < ModuleCategory.All.Count; i++)
             {
                 ModuleCategory category = ModuleCategory.All[i];
@@ -135,6 +137,7 @@ namespace Live.GUI
         {
             return new[]
             {
+                new GuiAction(() => L.T("调试", "Debug"), DebugPanel.Toggle),
                 new GuiAction(() => L.T("重置所有窗口位置", "Reset window positions"), ResetWindowPositions),
                 new GuiAction(() => L.T("全部折叠", "Collapse all"), () => SetCollapsedAll(true)),
                 new GuiAction(() => L.T("全部展开", "Expand all"), () => SetCollapsedAll(false))
