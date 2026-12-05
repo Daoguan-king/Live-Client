@@ -33,8 +33,14 @@ namespace Live.Modules.World.Path
         /// <summary>丢弃全部按格缓存：世界重生成/换层后的公开入口。</summary>
         internal static void Invalidate() => Backend.Reset();
 
-        /// <summary>只丢一格及其 8 邻域：改一个方块最多影响周围一格的站立/通过判据。</summary>
+        /// <summary>
+        /// 改一个方块的失效域（D9/P1-4）：x±2、y-8..y+2。Fits 箱从脚底格向上覆盖约 6 格，
+        /// 上方改块会让下方格的陈旧 Fits 失效，所以纵向要往下覆盖到 y-8；横向箱宽 ~1.8 取 ±2 保守。
+        /// </summary>
         internal static void DropAround(int cx, int cy) => Backend.DropAround(cx, cy);
+
+        /// <summary>每帧采样行走稳态速度（Baritone.OnUpdate 调）：grounded &amp;&amp; standing 时累积 |rb.velocity.x|。</summary>
+        internal static void SampleMovement() => Backend.SampleMovement();
 
         /// <summary>
         /// 实现体。地形查询一律走 LayerMask.GetMask("Ground")：游戏自己的地形查询
@@ -147,8 +153,8 @@ namespace Live.Modules.World.Path
 
             internal void DropAround(int cx, int cy)
             {
-                for (int x = cx - 1; x <= cx + 1; x++)
-                    for (int y = cy - 1; y <= cy + 1; y++)
+                for (int x = cx - 2; x <= cx + 2; x++)
+                    for (int y = cy - 8; y <= cy + 2; y++)
                         _cells.Remove(Key(x, y));
             }
 
@@ -232,7 +238,11 @@ namespace Live.Modules.World.Path
             public CellKind KindOf(int x, int y)
             {
                 if (!EnsureReady() || !InBounds(x, y)) return CellKind.Solid;
-                return (CellKind)GetCell(x, y).Kind;
+                CellInfo info = GetCell(x, y);
+                if (info.Solid) return CellKind.Solid;
+                if (LiquidAt(x, y) != 0) return CellKind.Liquid;   // 液体活读（D9）：不缓存，流动即时反映
+                if (info.HasClimb) return CellKind.Climbable;
+                return CellKind.Air;
             }
 
             public bool HasFooting(int x, int y)
@@ -283,7 +293,7 @@ namespace Live.Modules.World.Path
             {
                 breathable = false;
                 if (!EnsureReady() || !InBounds(x, y)) return false;
-                byte liquid = GetCell(x, y).Liquid;
+                byte liquid = LiquidAt(x, y);   // 液体活读（D9）
                 if (liquid == 0) return false;
                 Body body = PathBox.Body();
                 // 呼吸判据不缓存：它随 Body 走（hasGills 是 prefab 字段），缓存会把换角色前的结果带进来。
@@ -474,17 +484,49 @@ namespace Live.Modules.World.Path
                 }
             }
 
-            /// <summary>g = |Physics2D.gravity.y| * rb.gravityScale（PATHFINDING.md 2.4）。Body::FixedUpdate
-            /// IL_0073-008c 在「跳起后松手」时把 gravityScale 写成 2.5，采到那一刻 g 偏大 ⇒ 请站立时采样。</summary>
+            /// <summary>g = |Physics2D.gravity.y|（D9/P2）：**不乘**瞬时 rb.gravityScale —— jump-cut 那一刻
+            /// gravityScale=2.5 会把 g 采大 2.5 倍，跳高/落高全算错。规划期统一用基础重力。</summary>
             public float Gravity
             {
                 get
                 {
                     float g = Mathf.Abs(Physics2D.gravity.y);
-                    Body body = PathBox.Body();
-                    if (body != null && body.rb != null) g *= body.rb.gravityScale;
-                    return g > 0.01f ? g : Mathf.Abs(Physics2D.gravity.y);
+                    return g > 0.01f ? g : 9.81f;
                 }
+            }
+
+            /// <summary>近期稳态行走速度（D5）：SampleMovement 每帧累积的 EMA；无样本返回 0（禁用跨隙跳）。</summary>
+            public float WalkSpeed { get { return _walkSpeed; } }
+
+            /// <summary>安全落地速度阈值 v_safe = Max(2×actualJumpSpeed, 1.5×jumpSpeed)（D6，Body::OnCollisionEnter2D IL）。</summary>
+            public float SafeFallSpeed
+            {
+                get
+                {
+                    Body body = PathBox.Body();
+                    if (body == null) return 0f;
+                    try
+                    {
+                        return Mathf.Max(2f * body.actualJumpSpeed, 1.5f * body.jumpSpeed);
+                    }
+                    catch (Exception e)
+                    {
+                        WorldLog.Once("GamePathWorld.SafeFallSpeed", e);
+                        return 2f * body.jumpSpeed;
+                    }
+                }
+            }
+
+            /// <summary>行走稳态采样：grounded &amp;&amp; standing 且 |vx| 明显在走时，EMA 累积（忽略静止/微动/空中）。</summary>
+            private float _walkSpeed;
+            internal void SampleMovement()
+            {
+                Body body = PathBox.Body();
+                if (body == null || body.rb == null) return;
+                if (!body.grounded || !body.standing) return;
+                float vx = Mathf.Abs(body.rb.velocity.x);
+                if (vx <= 0.3f) return;
+                _walkSpeed = _walkSpeed <= 0.01f ? vx : _walkSpeed * 0.7f + vx * 0.3f;
             }
 
             // ---- 缓存 ----
@@ -521,14 +563,11 @@ namespace Live.Modules.World.Path
 
                 info.Breakable = BreakableAt(x, y);
                 info.Health = BlockHealthAt(x, y);
-                info.Liquid = LiquidAt(x, y);
                 info.HasClimb = TryFindClimb(center, out info.ClimbBottom, out info.ClimbTop);
 
+                // 只缓存固体几何（D9）：液体活读，Kind 由 KindOf 即时合成（水优先于藤蔓）。
                 bool solid = OverlapsTerrain(center, ProbeSize);
-                if (solid) info.Kind = (byte)CellKind.Solid;
-                else if (info.Liquid != 0) info.Kind = (byte)CellKind.Liquid;       // 水优先于藤蔓：代价由水决定
-                else if (info.HasClimb) info.Kind = (byte)CellKind.Climbable;
-                else info.Kind = (byte)CellKind.Air;
+                info.Solid = solid;
 
                 if (!solid)
                 {
@@ -603,12 +642,14 @@ namespace Live.Modules.World.Path
 
             // ---- 游戏侧原始值 ----
 
-            /// <summary>液体：[x, y] 索引（FluidManager::GetLiquid IL_004c 就是 fluid[x, y]，游戏按世界宽高 clamp，
-            /// IL_0009-0033）。再按**数组自身维度**兜一层：数组可能比世界小（生成早期），越界当无液体。</summary>
+            /// <summary>
+            /// 液体（W4）：**凡流体网格非零即 Liquid**。不再把 id6（magma，HasWetLiquid 的"不湿"例外）折成 0 ——
+            /// 折叠会把水下格判成 Air 干地，玩家实际在水下、规划却当干地并从那里发起挖边（"沉底挖底"的分类洞根因）。
+            /// 危险口径仍另读 RawLiquidAt（BurningLiquid 看见 id6/7）。数组可能比世界小（生成早期），越界当无液体。
+            /// </summary>
             private static byte LiquidAt(int x, int y)
             {
-                byte id = RawLiquidAt(x, y);
-                return id == NonWetLiquid ? (byte)0 : id;   // 6 不湿：既不算水，也不算「在水里」
+                return RawLiquidAt(x, y);
             }
 
             /// <summary>液体字节原值（不做「不湿」过滤）：危险判据要看见 id 6（岩浆）。</summary>
@@ -714,8 +755,7 @@ namespace Live.Modules.World.Path
         /// 上限 262144 超出整体清空：不做 LRU —— 访问局部性强，清空重填比维护淘汰链便宜。</summary>
         private struct CellInfo
         {
-            public byte Kind;          // CellKind 的字节形态，装进结构体省一点空间
-            public byte Liquid;        // 0 = 无液体（id 6 也归 0）
+            public bool Solid;         // 格心是否实体地形（液体不缓存，KindOf 即时合成）
             public bool Footing;
             public bool Fits;
             public bool NeedsCrouch;

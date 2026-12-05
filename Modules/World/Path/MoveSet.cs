@@ -23,11 +23,15 @@ namespace Live.Modules.World.Path
 
         /// <summary>下落超过 MaxFall 还没落到能站住的格：不是被地形挡住，是被设置拦住。</summary>
         TooDeep = 4,
+
+        /// <summary>自由坠落高度超过安全落高 h_safe（落地会 Ragdoll）：被物理安全闸门拦住（D6）。</summary>
+        UnsafeFall = 5,
     }
 
     /// <summary>
-    /// 一条 Break 边要挖开的格：沿同一方向连续，第 i 格 = (X + i * Dx, Y)。
+    /// 一条 Break 边要挖开的格：沿同一方向连续，第 i 格 = (X + i * Dx, Y + i * Dy)。
     /// 只描述"挖哪里"，不描述"怎么挖"—— 算法层只算路，真挖是执行层的事。
+    /// 它同时是**子节点的本地挖洞足迹**（D1）：节点扩展时唯一可假设"已挖开"的格就是入边这条 run 里的格。
     /// </summary>
     internal struct BreakRun
     {
@@ -54,7 +58,7 @@ namespace Live.Modules.World.Path
     internal sealed class BlockStats
     {
         private const int DirCount = 4;
-        private const int ReasonCount = 5;
+        private const int ReasonCount = 6;
 
         private readonly int[] _counts = new int[DirCount * ReasonCount];
 
@@ -70,7 +74,7 @@ namespace Live.Modules.World.Path
             return _counts[(int)dir * ReasonCount + (int)reason];
         }
 
-        /// <summary>四个方向 × 五条判据压成一行：日志里一屏放得下，眼睛能横着比。</summary>
+        /// <summary>四个方向 × 六条判据压成一行：日志里一屏放得下，眼睛能横着比。</summary>
         internal string Describe()
         {
             return " blocks L[" + One(ProbeDir.Left) + "] R[" + One(ProbeDir.Right)
@@ -83,7 +87,8 @@ namespace Live.Modules.World.Path
                  + " fits=" + Get(dir, BlockReason.NoFits)
                  + " foot=" + Get(dir, BlockReason.NoFooting)
                  + " oob=" + Get(dir, BlockReason.OutOfBounds)
-                 + " deep=" + Get(dir, BlockReason.TooDeep);
+                 + " deep=" + Get(dir, BlockReason.TooDeep)
+                 + " unsafe=" + Get(dir, BlockReason.UnsafeFall);
         }
     }
 
@@ -101,7 +106,7 @@ namespace Live.Modules.World.Path
         /// <summary>目标格只能蹲着才放得下：执行期要按住蹲伏，读数/可视化也用它。</summary>
         public bool NeedsCrouch;
 
-        /// <summary>Kind == Break 时要挖开的格（Count = 0 表示这条边不挖任何东西）。</summary>
+        /// <summary>这条边要挖开的格（Count = 0 表示不挖）。它成为子节点的本地足迹（D1），与 Kind 解耦（D4）。</summary>
         public BreakRun Breaks;
     }
 
@@ -109,28 +114,31 @@ namespace Live.Modules.World.Path
     /// 2D 邻居表：Baritone 的 22 项 Moves 注册表在 2D 里退化成
     /// 走 / 上台阶 / 走下边缘坠落 / 攀爬 / 游泳 / 对角（PATHFINDING.md 一·1.6 第 1 点），
     /// 外加三种本游戏真实存在的移动：贴墙下滑（WallSlide）、蹬墙跳（WallJump）、挖开厚墙（Break）。
-    /// 只依赖 IPathWorld，不碰 transform —— 所有'能不能'都由 world 的判据回答，
-    /// 这样物理口径变了只改 GamePathWorld，算法层不动。
-    /// 三种新移动的共同前提：判据全在这里，代价全走 MoveCosts，开关关掉就等于不存在。
+    /// 只依赖 IPathWorld，不碰 transform。
+    ///
+    /// **挖洞足迹是节点本地的（D1，P0 修复）**：不再有任何全局"已挖开"集合。Collect 传入当前节点
+    /// 入边的 BreakRun 作为足迹 _foot，本次扩展里只有足迹里的格被当作空气；别的节点挖的洞对本节点不可见。
+    /// 足迹随重松弛与父指针一起更新（AStar 负责），于是被丢弃分支的假洞再也成不了全图免费通道。
+    /// 飞越判据（跳跃中间格、斜走两侧格）一律走 TryPassRaw，只认真实世界。
     /// </summary>
     internal sealed class MoveSet
     {
-        /// <summary>
-        /// 起跳安全系数。v^2/(2g) 是理论顶点高度，FixedUpdate 的离散步进与起跳瞬间的地面吸附会吃掉一点；
-        /// 取 0.9 让'刚好够高'的台阶判为跳不上去，而不是规划出一条执行期永远卡住的路径。
-        /// </summary>
+        /// <summary>起跳安全系数。v^2/(2g) 是理论顶点高度，离散步进与地面吸附会吃掉一点；取 0.9 留裕度。</summary>
         private const float JumpSafety = 0.9f;
+
+        /// <summary>跨隙跳远的水平安全系数（D5）：maxGap = floor(WalkSpeed × t_air × 0.85)。</summary>
+        private const float GapSafety = 0.85f;
+
+        /// <summary>安全落高系数（D6）：h_safe = v_safe²/(2g) × 0.85。</summary>
+        private const float FallSafety = 0.85f;
 
         /// <summary>sqrt(1/2)：把"走一条对角（√2 世界单位）"的代价换算成每世界单位的代价。</summary>
         private const float InvSqrt2 = 0.70710678f;
 
-        /// <summary>
-        /// 一次 Break 边最多挖穿几格。3 是经验上限：1 格厚墙很常见，2~3 格是挨着的外墙，
-        /// 再厚就不如绕路（每格的 BreakCost 本来就已经很贵，条数再放开只会让 A* 在墙里乱钻）。
-        /// </summary>
+        /// <summary>一次 Break 边最多挖穿几格（横挖）。</summary>
         private const int MaxBreakRun = 3;
 
-        /// <summary>一条下挖边最多连挖几格（与横挖同口径：再多就拆成两条边，父链照常串联）。</summary>
+        /// <summary>一条下挖边最多连挖几格（与横挖同口径：再多就拆成两条边，父链照常串联，每段付全价）。</summary>
         private const int MaxDigDown = 3;
 
         private readonly IPathWorld _world;
@@ -140,17 +148,21 @@ namespace Live.Modules.World.Path
         private readonly int _minY;
         private readonly int _maxY;
 
-        /// <summary>实际能跳上去的格数（0 = 跳不动）：由 JumpSpeed/Gravity 反推，不信任 MaxJumpUp。</summary>
+        /// <summary>实际能跳上去的格数（0 = 跳不动）：由 JumpSpeed/Gravity 能量法反推，不信任 MaxJumpUp。</summary>
         private readonly int _jumpLevels;
 
-        /// <summary>蹬墙跳能上升的格数（0 = 不规划）：近似值 = _jumpLevels + 1，再被 MaxWallJumpUp 夹住。</summary>
+        /// <summary>蹬墙跳能上升的格数（0 = 不规划）：近似 = _jumpLevels + 1，再被 MaxWallJumpUp 夹住。</summary>
         private readonly int _wallJumpLevels;
+
+        /// <summary>物理允许的最大跨隙格数（D5）：min(设置 MaxJumpGap, floor(WalkSpeed×t_air×0.85))，无走速样本时 = 1。</summary>
+        private readonly int _maxGap;
+
+        /// <summary>安全自由坠落格数（D6）：floor(v_safe²/(2g)×0.85)。超过它的自由坠落边直接不发（Ragdoll 不可接受）。</summary>
+        private readonly int _maxSafeFall;
 
         /// <summary>四方向判据计数：只有 partial/failed 的诊断日志读它，不参与任何判定。</summary>
         private readonly BlockStats _blocks = new BlockStats();
 
-        // 实际发出去多少条边、各是什么类型：只有 partial/failed 时用来回答"是生成不到边，还是地形到头了"。
-        // 与 BlockStats（被拒的探测量）互为对照：这里全 0 说明一条边都没生成，那里计数多说明全被筛掉。
         private static readonly string[] KindNames =
         {
             "walk", "off", "jump1", "jump2", "fall", "climb", "swim", "swimup", "diag", "slide", "wjump", "break", "gap"
@@ -159,64 +171,36 @@ namespace Live.Modules.World.Path
         private readonly int[] _accepted = new int[KindNames.Length];
 
         /// <summary>
-        /// 本次搜索"假设已挖开"的格（键 = (x &lt;&lt; 32) | y，与 GamePathWorld.Key 同法）。
-        /// 登记点只有 AddDig：它挖出来的格就是**玩家要站进去的洞**（洞底 / 挖穿地板的那一格），
-        /// 登记后这些格对本次搜索等价于空气 —— 否则洞底节点在缓存里仍是 Solid，永远回不到走路/坠落
-        /// （"盾构机"的根因）。此后所有世界访问先查这里（见 KindAt / FitsAt / StandableAt / FootingAt /
-        /// IsBreakableAt / IsWall / TryFall）。
-        ///
-        /// 为什么 AddBreak 不登记它横穿的那几格（与"登记每一格"的字面要求不同，这里是实测的取舍）：
-        /// AddBreak 的落点在墙**后面**，被挖格只是穿过、不会站进去；一旦把它们当空气，同一个节点的
-        /// 后续 AddJumpUp / AddJumpGap（以及别的节点）就会以跳跃的代价穿墙而过，而那条边不列出任何被挖格
-        /// ⇒ 路径上没有洞、橙框不画、执行时直接撞墙。harness S4（2 格厚墙 y3..7，MaxJumpGap=3）改前实测：
-        /// 选出 (5,3)→(8,3) 的 gap 跳跃、BreakCells 为空、代价 12.7；不登记后恢复成 Break 边 + 2 个橙框。
-        /// 飞到一半的判据（跳跃中间格、斜走两侧格）另走 TryPassRaw，连"已挖开"也不认。
-        ///
-        /// 这是**搜索假设，不是真的改世界**：登记不动任何方块，未命中就退回 IPathWorld 的答案。
-        /// 近似及其后果：登记跨分支共享（不做"按路径回溯撤销"）。A* 只有一次搜索、节点只按代价比较，
-        /// 于是"别的分支挖开的洞"在本分支也算洞 ⇒ 可能规划出一条其实要重挖那一格的捷径（代价少算一格、
-        /// BreakCells 也少报一格）。兜底：每挖一格都要付 BreakCost × 格数 + 每条挖边一次的 BreakPenalty，
-        /// 重挖不会变便宜；结果层还有 PathService.MaxDigCells 按真实 BreakCells 复核。
+        /// 当前正在扩展的节点的**本地挖洞足迹**（D1）：= 该节点入边 BreakRun 载荷里的格（≤3）。
+        /// 每次 Collect 入口重置；本次扩展里 KindAt/FitsAt/FootingAt/StandableAt/IsBreakableAt/IsWall
+        /// 只对足迹里的格给"已挖开"答案，其余一律退回真实世界。别的节点的挖洞对本节点不可见。
         /// </summary>
-        private readonly HashSet<long> _dug = new HashSet<long>();
+        private BreakRun _foot;
 
-        private static long Key(int x, int y)
+        private bool InFoot(int x, int y)
         {
-            return ((long)x << 32) | (long)(uint)y;
-        }
-
-        private bool IsDug(int x, int y)
-        {
-            return _dug.Contains(Key(x, y));
-        }
-
-        /// <summary>登记一条挖边要挖开的格（只登记，不动世界）。</summary>
-        private void NoteDug(BreakRun run)
-        {
-            for (int i = 0; i < run.Count; i++)
+            for (int i = 0; i < _foot.Count; i++)
             {
-                int x;
-                int y;
-                run.CellAt(i, out x, out y);
-                _dug.Add(Key(x, y));
+                int fx;
+                int fy;
+                _foot.CellAt(i, out fx, out fy);
+                if (fx == x && fy == y) return true;
             }
+            return false;
         }
 
-        // ---- 世界判据的唯一入口：先问"本次搜索挖开过没有"，再问世界 ----
-        // Probe / AddStep / AddFallOrSlide / AddJumpUp / AddJumpGap / AddDig / AddBreak / AddClimb /
-        // AddSwim / AddDiagonal / Standable / TryFall 全部走这里。漏掉一处，就会留下
-        // "洞底节点按实心判死"的分支，挖掘又变成只能往下钻的单行道。
+        // ---- 世界判据的唯一入口：先问"本节点足迹里有没有"，再问真实世界 ----
 
-        /// <summary>已挖开 ⇒ Air（洞里没有地形，也就没有液体/攀爬物）。</summary>
+        /// <summary>足迹里 ⇒ Air（洞里没有地形）；否则真实世界。</summary>
         private CellKind KindAt(int x, int y)
         {
-            return IsDug(x, y) ? CellKind.Air : _world.KindOf(x, y);
+            return InFoot(x, y) ? CellKind.Air : _world.KindOf(x, y);
         }
 
-        /// <summary>已挖开 ⇒ 放得下（洞按一格宽规划，不需要蹲伏）。</summary>
+        /// <summary>足迹里 ⇒ 放得下（洞按一格宽规划，不需要蹲伏）；否则真实世界。</summary>
         private bool FitsAt(int x, int y, out bool needsCrouch)
         {
-            if (IsDug(x, y))
+            if (InFoot(x, y))
             {
                 needsCrouch = false;
                 return true;
@@ -225,20 +209,25 @@ namespace Live.Modules.World.Path
         }
 
         /// <summary>
-        /// 脚下是否有落脚面。已挖开 ⇒ y−1 是实心或也已挖开就算踩得住。
-        /// 后半句同样是假设：连续挖穿的两格之间实际会掉下去，把"下面也是洞"算成有落脚，
-        /// 是为了让一条竖直挖穿链不会在第 3 格被自己判死（验收 c）。
+        /// 脚下是否有落脚面（D2）。足迹格（洞）的落脚 = 向下穿过足迹格后遇到**真实实心**才算踩得住，
+        /// 扫描深度以足迹大小为界；禁止"下面也是洞"的悬空假落脚。非足迹格直接问真实世界。
         /// </summary>
         private bool FootingAt(int x, int y)
         {
-            if (!IsDug(x, y)) return _world.HasFooting(x, y);
-            return KindAt(x, y - 1) == CellKind.Solid || IsDug(x, y - 1);
+            if (!InFoot(x, y)) return _world.HasFooting(x, y);
+            int cy = y - 1;
+            for (int depth = 0; depth < _foot.Count && cy >= _minY; depth++)
+            {
+                if (InFoot(x, cy)) { cy--; continue; }
+                return _world.KindOf(x, cy) == CellKind.Solid;   // 第一个非足迹格必须真实实心
+            }
+            return false;
         }
 
-        /// <summary>可停留：已挖开按"脚下有东西"算；其余照旧（液体 / 落脚面 / 攀爬物）。</summary>
+        /// <summary>可停留：足迹格按"脚下有真实实心"算；其余照旧（液体 / 落脚面 / 攀爬物）。</summary>
         internal bool StandableAt(int x, int y)
         {
-            if (IsDug(x, y)) return FootingAt(x, y);
+            if (InFoot(x, y)) return FootingAt(x, y);
             CellKind kind = _world.KindOf(x, y);
             if (kind == CellKind.Liquid) return true;
             if (_world.HasFooting(x, y)) return true;
@@ -247,18 +236,16 @@ namespace Live.Modules.World.Path
             return kind == CellKind.Climbable && _world.TryGetClimb(x, y, out bottom, out top);
         }
 
-        /// <summary>已挖开 ⇒ 不再可挖（已经挖掉了；再算一次只会让 A* 在原地反复生成同一条边）。</summary>
+        /// <summary>足迹里 ⇒ 不再可挖（本节点视角已挖掉）；否则真实世界。</summary>
         private bool IsBreakableAt(int x, int y)
         {
-            return !IsDug(x, y) && _world.IsBreakable(x, y);
+            return !InFoot(x, y) && _world.IsBreakable(x, y);
         }
 
-        /// <summary>
-        /// 把 (x,y) 四个邻格的判据原样摊开（kind / fits / crouch / footing / breakable）：
-        /// 摘要只告诉我们"哪条判据拦住了"，这一行告诉我们"那一格到底是什么"。
-        /// </summary>
+        /// <summary>把 (x,y) 四个邻格的判据原样摊开（诊断用，足迹为空 = 真实世界口径）。</summary>
         internal string DiagnoseAt(int x, int y)
         {
+            _foot = default(BreakRun);
             return " at(" + x + "," + y + ")"
                  + " L" + OneCell(x - 1, y) + " R" + OneCell(x + 1, y)
                  + " U" + OneCell(x, y + 1) + " D" + OneCell(x, y - 1);
@@ -295,7 +282,6 @@ namespace Live.Modules.World.Path
         /// <summary>启发式缩放 = 已开启动作里'每世界单位的最小代价'，保证 h 是真实代价的下界。</summary>
         private readonly float _heuristicScale;
 
-        /// <summary>硬度权重（0 = 所有方块同价）与耐久基准：挖掘单价 = BreakCost × Lerp(1, health/基准, 权重)。</summary>
         private readonly float _hardnessWeight;
         private readonly float _healthRef;
 
@@ -314,24 +300,31 @@ namespace Live.Modules.World.Path
             _suffocateWeight = suffocateWeight > 1f ? suffocateWeight : 1f;
             _dangerWeight = costs.DangerPenalty > 1f ? costs.DangerPenalty : 1f;
 
-            // 跳高必须用能量法算：本游戏的跳跃速度是变量（断腿/负重/口渴都改它，PATHFINDING 2.4），
-            // 而 MoveCosts.MaxJumpUp 只是'允许的意愿上限'。两者取小才是真的能跳上去的格数。
             float v = Mathf.Max(0f, world.JumpSpeed);
             float g = Mathf.Max(0.01f, world.Gravity);
+
+            // 跳高能量法（D5）：v²/(2g)×0.9 裕度，再被设置 MaxJumpUp 夹住。
             float reach = v * v / (2f * g) * JumpSafety;
             int physical = Mathf.FloorToInt(reach + 1e-3f);
             int cap = Mathf.Max(0, costs.MaxJumpUp);
             _jumpLevels = costs.AllowJump ? Mathf.Clamp(physical, 0, cap) : 0;
 
-            // 蹬墙跳 = "比普通跳多上升 1 格"。这个 +1 是**近似**，不是实测：Body::Jump 里蹬墙跳写的竖直速度
-            // 与普通跳相同（IL_0435-0456: velocity = (away.x * actualJumpSpeed, actualJumpSpeed * mult)），
-            // 真正能"更高"是因为可以连续蹬墙 —— 每次起跳都把 v.y 重新拉满，所以一列里净上升可以远超单跳。
-            // 这里只保守地多给 1 格；调用方把 AllowWallJump 关掉就完全回到普通跳。
-            // 前提照旧：允许跳、且真的跳得动（_jumpLevels > 0），否则"多 1 格"就成了凭空的梯子。
             int wallCap = Mathf.Max(0, costs.MaxWallJumpUp);
             _wallJumpLevels = costs.AllowJump && costs.AllowWallJump && _jumpLevels > 0
                 ? Mathf.Clamp(_jumpLevels + 1, 0, wallCap)
                 : 0;
+
+            // 跨隙跳远物理化（D5）：t_air = 2v/g，maxGap = floor(WalkSpeed × t_air × 0.85)。
+            // 无走速样本（WalkSpeed<=0）时 maxGap=1 ⇒ 禁用跨隙，绝不凭几何瞎跳。设置滑条仍作上限。
+            float walkSpeed = Mathf.Max(0f, world.WalkSpeed);
+            float tAir = 2f * v / g;
+            int physicalGap = walkSpeed > 0.01f ? Mathf.FloorToInt(walkSpeed * tAir * GapSafety) : 1;
+            _maxGap = Mathf.Max(1, Mathf.Min(Mathf.Max(1, costs.MaxJumpGap), physicalGap));
+
+            // 安全落高（D6）：v_safe = Max(2×actualJumpSpeed, 1.5×jumpSpeed) 由世界给出；h_safe = v_safe²/(2g)×0.85。
+            float vSafe = Mathf.Max(0f, world.SafeFallSpeed);
+            float hSafe = vSafe * vSafe / (2f * g) * FallSafety;
+            _maxSafeFall = Mathf.FloorToInt(hSafe + 1e-3f);
 
             _hardnessWeight = Mathf.Clamp01(costs.HardnessWeight);
             _healthRef = Mathf.Max(1f, costs.HealthReference);
@@ -340,7 +333,7 @@ namespace Live.Modules.World.Path
             _heuristicScale = BuildHeuristicScale(costs, _wallJumpLevels);
         }
 
-        /// <summary>每世界单位的最小移动代价（见 PATHFINDING 一·1.4：启发式必须是下界才 admissible）。</summary>
+        /// <summary>每世界单位的最小移动代价（启发式必须是下界才 admissible）。</summary>
         internal float HeuristicScale { get { return _heuristicScale; } }
 
         internal int JumpLevels { get { return _jumpLevels; } }
@@ -356,34 +349,23 @@ namespace Live.Modules.World.Path
             if (costs.AllowFall) scale = Mathf.Min(scale, costs.FallCost);
             if (costs.AllowSwim) scale = Mathf.Min(scale, costs.SwimCost);
             if (costs.AllowClimb) scale = Mathf.Min(scale, costs.ClimbCost);
-            // 跳一格同时水平挪一格 ≈ √2 世界单位，代价 max(跳,走)：按每单位折算才是下界
             if (costs.AllowJump) scale = Mathf.Min(scale, costs.JumpCost * InvSqrt2);
             if (costs.AllowDiagonal) scale = Mathf.Min(scale, costs.DiagonalCost * InvSqrt2);
-            // 贴墙下滑每格走 1 个世界单位，每单位的代价就是 WallSlideCost
             if (costs.AllowWallSlide) scale = Mathf.Min(scale, costs.WallSlideCost);
-            // 蹬墙跳：代价 max(WallJumpCost*up, WalkCost)、距离 √(1+up²)，两种主导情形各取一个下界再取小
-            // （up 只到 wallLevels，WalkCost 主导时最松的一档是 up 最大的那一格，不按它折算就会高估）
             if (costs.AllowWallJump && costs.AllowJump && wallLevels > 0)
             {
                 scale = Mathf.Min(scale, costs.WallJumpCost * InvSqrt2);
                 scale = Mathf.Min(scale, costs.WalkCost / Mathf.Sqrt(1f + wallLevels * wallLevels));
             }
-            // 挖开：横挖 broken 格付 BreakCost*broken + BreakPenalty（距离 broken+1），
-            // 下挖 k 格付 BreakCost*k + BreakPenalty（距离 k）。固定惩罚让"哪种形状最便宜"随参数换边，
-            // 所以按每条实际形状逐条折算再取最小 —— 这才是真正的下界（旧式 *0.5 在 BreakPenalty 很大时会高估）。
             if (costs.AllowBreak) scale = Mathf.Min(scale, BreakUnitCost(costs));
-            // 全关（scale 始终是初值）：启发式恒 0，退化成 Dijkstra —— 此时本来也没有可走的边
             if (scale == float.MaxValue || scale < 0f) return 0f;
             return scale;
         }
 
-        /// <summary>
-        /// 挖边"每世界单位"的下界：对所有实际会生成的挖边形状取 (代价 / 距离) 的最小值。
-        /// 形状只有两种（见 AddBreak / AddDig），它们的距离口径不同，必须分开折算。
-        /// </summary>
+        /// <summary>挖边"每世界单位"的下界：对所有实际会生成的挖边形状取 (代价 / 距离) 的最小值。</summary>
         private float BreakUnitCost(MoveCosts costs)
         {
-            float breakCost = _digUnitMin;   // 最软的那一档方块：任何一格都不会比它更便宜
+            float breakCost = _digUnitMin;
             float penalty = Mathf.Max(0f, costs.BreakPenalty);
             float best = float.MaxValue;
             for (int broken = 1; broken <= MaxBreakRun; broken++)
@@ -393,17 +375,19 @@ namespace Live.Modules.World.Path
             return best;
         }
 
-        /// <summary>把 (x,y) 的全部出边写进 into（先清空）。返回前不清 into 之外的状态。</summary>
-        internal void Collect(int x, int y, List<MoveEdge> into)
+        /// <summary>
+        /// 把 (x,y) 的全部出边写进 into（先清空）。foot = 本节点入边的挖洞足迹（D1）：
+        /// 本次扩展里只有 foot 里的格被当作已挖开，别的节点挖的洞不可见。
+        /// </summary>
+        internal void Collect(int x, int y, BreakRun foot, List<MoveEdge> into)
         {
+            _foot = foot;
             into.Clear();
 
             CellKind here = KindAt(x, y);
             bool hereLiquid = here == CellKind.Liquid;
 
-            // KindAt 已经把"本次搜索挖开的格"折成 Air，所以还能走到这里的 Solid 节点只剩一种：
-            // 真·实心、且本次搜索没挖过它（下挖边挖开后的洞底会登记进 _dug，正常搜索不会产生这种节点）。
-            // 兜底语义照旧：缓存里它是实心，Fits/Footing/液体都会给出错误答案，只允许继续挖与走出去。
+            // 本节点视角仍是 Solid（真·实心、且不在自己足迹里）：只允许继续挖与走出去（兜底语义）。
             if (here == CellKind.Solid)
             {
                 if (_costs.AllowBreak && IsBreakableAt(x, y))
@@ -413,10 +397,6 @@ namespace Live.Modules.World.Path
                     AddDig(x, y, 0, -1, ProbeDir.Down, into);
                 }
 
-                // 兜底分支走到洞口还要能走出去：只接受真能站住的邻格。没有这一段，这种节点
-                // 一旦侧面就是空气（KindAt != Solid，挖不动）就成了死胡同，整条搜索在这里断掉。
-                // 但这仍是"走路"：AllowWalk 关掉时必须一起关，否则挖开的隧道里会出现一条恒定
-                // WalkCost 的廉价边 —— 它既逃过了走路开关，也会让启发式下界（按已启用动作取最小）高估。
                 if (!_costs.AllowWalk) return;
                 for (int dir = -1; dir <= 1; dir += 2)
                 {
@@ -435,34 +415,32 @@ namespace Live.Modules.World.Path
 
             bool hereFooting = FootingAt(x, y);
 
-            // 起跳门禁：水里不能起跳（MovementParkour.java:101-103），离地/悬空也不行
             bool canJump = _jumpLevels > 0 && !hereLiquid && (hereClimb || hereFooting);
-            // 蹬墙跳额外要求"有落脚面"（贴墙悬空时蹬不出去，只能往下滑）
             bool canWallJump = _wallJumpLevels > 0 && !hereLiquid && hereFooting;
 
             for (int dir = -1; dir <= 1; dir += 2)
             {
                 AddStep(x, y, dir, hereLiquid, into);
+                // F1：横向逐格挖进岩体（Baritone 语义：挖一格站进去、每格全价、DugCount 预算封顶）。
+                // AddBreak 只能穿 ≤3 格薄墙直达墙后真实落点；大块岩体没有真实落点，靠这里逐格推进。
+                // 两者并存：薄墙走便宜的 AddBreak（一条边穿透），厚岩体走逐格 AddDig（每格 DigSum+BreakPenalty）。
+                if (_costs.AllowBreak && !hereLiquid && (hereFooting || InFoot(x, y)))
+                {
+                    int wx = x + dir;
+                    ProbeDir side = dir < 0 ? ProbeDir.Left : ProbeDir.Right;
+                    if (IsWall(wx, y) && IsBreakableAt(wx, y)) AddDig(x, y, dir, 0, side, into);
+                }
                 if (canJump) AddJumpUp(x, y, dir, into);
-                // 横向跳空隙：只有站得住才起跳（canJump 已含这个门禁），能跨几格由设置决定
-                if (canJump && _costs.MaxJumpGap > 1) AddJumpGap(x, y, dir, into);
-                // x+dir 是墙（贴墙）时，人往**反方向**蹬出去：Body::Jump IL_034c-0360 先取 Vector2.left，
-                // canWalljumpLeft 成立才换成 Vector2.right —— 也就是蹬离墙的那一侧。
+                if (canJump && _maxGap > 1) AddJumpGap(x, y, dir, into);
                 if (canWallJump && IsWall(x + dir, y)) AddWallJump(x, y, -dir, into);
             }
 
-            // 贴墙下滑：顺着自己这一列往下，不横移。站立格的正下方就是地板（HasFooting 的探针只到格底），
-            // 所以这条判据从站立格出发一定落空；真正生效的是"贴着墙悬在半空"的格
-            // （起点在空中、可攀物上、液面以上等）。
             if (_costs.AllowWallSlide && !hereLiquid) AddFallOrSlide(x, y, 0, false, into);
 
-            // 向下挖穿地板：站得住才有东西可挖。自己就是"挖开的洞"时也算站得住——
-            // 洞底脚下可能是空气（已经挖穿但下面放不下碰撞箱），这时按 has-footing 判会刚好卡在
-            // "离空气还差一格"的地方停住（用户实机报过），所以已挖开的格不再要求落脚。
-            if (_costs.AllowBreak && !hereLiquid && (hereFooting || IsDug(x, y)))
+            // 向下挖穿地板：站得住才有东西可挖；自己就是足迹里的洞时也允许继续掘进。
+            if (_costs.AllowBreak && !hereLiquid && (hereFooting || InFoot(x, y)))
                 AddDig(x, y, 0, -1, ProbeDir.Down, into);
 
-            // 攀爬：上下各一格，攀爬途中不要求落脚（PATHFINDING 2.5：可攀物是一维折线）
             if (hereClimb && _costs.AllowClimb)
             {
                 AddClimb(x, y, 1, bottom, top, into);
@@ -474,16 +452,20 @@ namespace Live.Modules.World.Path
                 AddSwim(x, y, 1, into);
                 AddSwim(x, y, -1, into);
 
-                // 出水：水面那一格是空气时给一条"游上去再爬上岸"的边。没有它水池就是死路 ——
-                // 水里 canJump 是关的（MovementParkour 口径），游泳边又只连液体，玩家会被困在水里，
-                // 表现就是"一进流体就寻不到路"。代价按游泳 1.5 倍：出水总要蹬一下。
                 int outY = y + 1;
                 if (outY <= _maxY && KindAt(x, outY) != CellKind.Liquid
                     && FitsAt(x, outY, out bool outCrouch) && StandableAt(x, outY))
                     Add(into, x, outY, _costs.SwimCost * 1.5f, MoveKind.SwimUp, outCrouch);
             }
 
-            // 水里不做对角：游泳没有独立的斜向速度，方向由 moveDir 归一化，斜着游并不更快
+            // W1 出水跳：液体节点正上方非液体（水面格）时，可向两侧跳出水面的岸（Body::Jump 的 wasWater 门禁，
+            // PATHFINDING 2.4 已证允许从水里跳出）。弧线净空/落点真实可站照 AddJumpUp 旧判据。修「岸比水面高1-2格寻不动路」。
+            if (hereLiquid && _jumpLevels > 0 && y + 1 <= _maxY && KindAt(x, y + 1) != CellKind.Liquid)
+            {
+                AddJumpUp(x, y, -1, into);
+                AddJumpUp(x, y, 1, into);
+            }
+
             if (_costs.AllowDiagonal && !hereLiquid)
             {
                 AddDiagonal(x, y, -1, -1, into);
@@ -499,7 +481,6 @@ namespace Live.Modules.World.Path
             ProbeDir dir = dx < 0 ? ProbeDir.Left : ProbeDir.Right;
             if (!Probe(nx, y, dir, out bool crouch))
             {
-                // 实心墙：允许挖开时沿同一方向挖一条隧道穿过去（只算路，不真挖）
                 if (_costs.AllowBreak && !hereLiquid && IsWall(nx, y)) AddBreak(x, y, dx, dir, into);
                 return;
             }
@@ -515,14 +496,11 @@ namespace Live.Modules.World.Path
             if (StandableAt(nx, y))
             {
                 if (!_costs.AllowWalk) return;
-                // 从水里横移出去（还在水里，或上岸）都按游泳计费：没有实测泳速，上岸总要蹬一下
                 float cost = hereLiquid ? LiquidCost(nx, y) : _costs.WalkCost;
                 Add(into, nx, y, cost, hereLiquid ? MoveKind.Swim : MoveKind.Walk, crouch);
                 return;
             }
 
-            // 走下边缘：水平一步 + 落到落地格，两段都计费（MovementDescend / MovementFall 的形状）。
-            // 落的那一列旁边有墙就改成贴墙下滑，见 AddFallOrSlide。
             if (!_costs.AllowWalk) return;
             AddFallOrSlide(nx, y, dx, true, into);
         }
@@ -533,31 +511,49 @@ namespace Live.Modules.World.Path
             for (int up = 1; up <= _jumpLevels; up++)
             {
                 int ny = y + up;
+
+                // 弧线净空（D5/P1-2）：起跳列头顶到弧顶逐格 TryPassRaw（只认真实世界，保守）。
+                // 净空随 up 单调收紧，一旦不够，更高档也不可能过 ⇒ break。
+                bool clear = true;
+                for (int k = 1; k <= up; k++)
+                {
+                    if (!TryPassRaw(x, y + k, out _)) { clear = false; break; }
+                }
+                if (!clear)
+                {
+                    _blocks.Note(ProbeDir.Up, BlockReason.NoFits);
+                    break;
+                }
+
                 // 放不下/实心就跳过这一档，不能 return：2 格高的沿口恰好让 up=1 那格是墙，
-                // 但 up=2 的台面是通的 —— 照物理算，人是斜着越过墙角的，不是垂直穿过那一格。
+                // 但 up=2 的台面是通的 —— 人是斜着越过墙角的，不是垂直穿过那一格。
                 if (!Probe(nx, ny, ProbeDir.Up, out bool crouch)) continue;
-                // 这一格站不住（有净空的空档）：跳过，继续看更高一格能不能站
                 if (!StandableAt(nx, ny))
                 {
                     _blocks.Note(ProbeDir.Up, BlockReason.NoFooting);
                     continue;
                 }
 
-                // 代价形状照 MovementAscend.java:127 的 max(跳, 走)，多上升一格再加一份跳成本
                 float cost = Mathf.Max(_costs.JumpCost * up, _costs.WalkCost);
                 Add(into, nx, ny, cost, up == 1 ? MoveKind.JumpUp1 : MoveKind.JumpUp2, crouch);
             }
         }
 
         /// <summary>
-        /// 横向跳过空隙：从站得住的格起跳，跨过 k−1 格空气落到**同高**的对岸（k = 2..MaxJumpGap）。
-        /// 与 Baritone 的 MovementParkour 同义，但只做同高对岸这一种：中间格必须放得下（空气、不穿墙），
-        /// 落点必须站得住。跳不跳得过取决于真实速度与滞空，这里只保证几何上说得通。
+        /// 横向跳过空隙（D5）：从站得住的格起跳，跨过 k−1 格空气落到同高对岸（k = 2.._maxGap）。
+        /// _maxGap 已由物理（WalkSpeed×t_air×0.85）与设置上限取小；无走速样本时 = 1，整组禁用。
+        /// 中间格按弧高逐格 TryPassRaw（格心 + 上一格，保守覆盖弧顶抬升），飞越不吃挖洞假设。
         /// </summary>
         private void AddJumpGap(int x, int y, int dx, List<MoveEdge> into)
         {
             ProbeDir dir = dx < 0 ? ProbeDir.Left : ProbeDir.Right;
-            for (int k = 2; k <= _costs.MaxJumpGap; k++)
+            // 起跳列头顶净空：跳起会先抬升，再横移。
+            if (!TryPassRaw(x, y + 1, out _))
+            {
+                _blocks.Note(dir, BlockReason.NoFits);
+                return;
+            }
+            for (int k = 2; k <= _maxGap; k++)
             {
                 bool blocked = false;
                 for (int i = 1; i < k; i++)
@@ -568,10 +564,7 @@ namespace Live.Modules.World.Path
                         _blocks.Note(dir, BlockReason.OutOfBounds);
                         return;
                     }
-
-                    // 空中经过的格：实心或放不下 = 撞墙/撞天花板，更远的距离也不可能过。
-                    // 这里走 TryPassRaw：飞越不吃"已挖开"假设（见 TryPassRaw）。
-                    if (!TryPassRaw(gx, y, out _))
+                    if (!TryPassRaw(gx, y, out _) || !TryPassRaw(gx, y + 1, out _))
                     {
                         blocked = true;
                         break;
@@ -592,12 +585,9 @@ namespace Live.Modules.World.Path
             if (ny < _minY || ny > _maxY) return;
             if (!FitsAt(x, ny, out bool crouch)) return;
 
-            // 上下端点约束：只能沿这根折线实际覆盖的高度移动（TryGetClimb 的 bottomY/topY 是折线的世界 y）。
-            // 半格容差：格心贴着端点时玩家身体仍挂在折线上。
             float cellCenterY = _world.CellCenter(x, ny).y;
             if (cellCenterY < bottomY - 0.5f || cellCenterY > topY + 0.5f) return;
 
-            // 攀爬途中不要求 HasFooting（PATHFINDING 2.5：抓取条件是折线距离 < 1.0，不是脚下有地）
             Add(into, x, ny, _costs.ClimbCost, MoveKind.Climb, crouch);
         }
 
@@ -606,15 +596,12 @@ namespace Live.Modules.World.Path
             int ny = y + dy;
             if (ny < _minY || ny > _maxY) return;
             if (!FitsAt(x, ny, out bool crouch)) return;
-            // 水里只做'水里到水里'：出水靠走/跳/爬，游泳本身不产生向上的净位移
             if (KindAt(x, ny) != CellKind.Liquid) return;
             Add(into, x, ny, LiquidCost(x, ny), dy > 0 ? MoveKind.SwimUp : MoveKind.Swim, crouch);
         }
 
         private void AddDiagonal(int x, int y, int dx, int dy, List<MoveEdge> into)
         {
-            // 对角必须先看两侧正交格：否则会贴着墙角'穿'过去（PATHFINDING 三·移植映射表 斜走那行）
-            // 两侧同样用 TryPassRaw：挤过墙角时不吃"已挖开"假设。
             if (!TryPassRaw(x + dx, y, out _)) return;
             if (!TryPassRaw(x, y + dy, out _)) return;
 
@@ -626,14 +613,7 @@ namespace Live.Modules.World.Path
             Add(into, nx, ny, _costs.DiagonalCost, MoveKind.Diagonal, crouch);
         }
 
-        /// <summary>
-        /// 蹬墙跳：贴着一侧的墙（x+wall 方向有墙）起跳，人往**反方向**（dx = -wall）蹬出去，多上升 1 格。
-        ///
-        /// 这是近似，不是实测：Body::Jump 给蹬墙跳写的竖直速度与普通跳一样
-        /// （IL_0435-0456: velocity = (away.x * actualJumpSpeed, actualJumpSpeed * mult)），
-        /// "更高"来自可以连续蹬墙 —— 每次起跳都把 v.y 重新拉满。这里只保守地多给 1 格（_wallJumpLevels）。
-        /// 上升 up 格付 up 份代价：一档一价，否则 1 格与 2 格同价会让 A* 无脑偏好最高那一档。
-        /// </summary>
+        /// <summary>蹬墙跳：贴着一侧的墙起跳，人往反方向蹬出去，多上升 1 格（近似，见 _wallJumpLevels）。</summary>
         private void AddWallJump(int x, int y, int dx, List<MoveEdge> into)
         {
             for (int up = 1; up <= _wallJumpLevels; up++)
@@ -646,25 +626,30 @@ namespace Live.Modules.World.Path
                     _blocks.Note(ProbeDir.Up, BlockReason.NoFooting);
                     continue;
                 }
-
                 Add(into, nx, ny, Mathf.Max(_costs.WallJumpCost * up, _costs.WalkCost), MoveKind.WallJump, crouch);
             }
         }
 
         /// <summary>
-        /// 从 (sx, fromY) 往下落到落地格：这一列旁边有墙面就贴墙下滑，否则自由落体。
-        /// 两条只生成一条边 —— 贴墙时人是"滑"下去的，不是"可选地摔"下去（WallSlideCost &gt; FallCost
-        /// 正好也是"下滑比自由落体慢"）；withWalk 表示这条边前面还有一步横移要付 WalkCost。
-        /// AllowFall 只管自由落体，AllowWallSlide 独立管下滑："关掉落、留下滑"是有意的组合
-        /// （贴着墙往下滑是安全的下法，这正是用户关掉落时想要的那一种）。
+        /// 从 (sx, fromY) 往下落到落地格：整段贴墙就贴墙下滑（D6），否则自由落体。
+        /// 自由落体受安全落高 _maxSafeFall 硬限（超过会 Ragdoll）；贴墙下滑是受控下降，不受落高限。
+        /// AllowFall 只管自由落体，AllowWallSlide 独立管下滑。
         /// </summary>
         private void AddFallOrSlide(int sx, int fromY, int dx, bool withWalk, List<MoveEdge> into)
         {
             ProbeDir dir = dx < 0 ? ProbeDir.Left : (dx > 0 ? ProbeDir.Right : ProbeDir.Down);
             if (!TryFall(sx, fromY, dir, out int landingY, out int cells, out bool landingCrouch)) return;
 
-            bool slide = _costs.AllowWallSlide && WallAlong(sx, fromY, landingY);
-            if (!slide && !_costs.AllowFall) return;
+            bool slide = _costs.AllowWallSlide && WallAlongFull(sx, fromY, landingY);
+            if (!slide)
+            {
+                if (!_costs.AllowFall) return;
+                if (cells > _maxSafeFall)
+                {
+                    _blocks.Note(dir, BlockReason.UnsafeFall);
+                    return;
+                }
+            }
 
             float cost = slide ? _costs.WallSlideCost * cells : _costs.FallCost * cells;
             if (withWalk) cost += _costs.WalkCost;
@@ -672,12 +657,8 @@ namespace Live.Modules.World.Path
         }
 
         /// <summary>
-        /// 挖开厚墙穿过去：从 (x,y) 沿同一方向扫描，连续最多 MaxBreakRun 个可挖实心块之后的**第一格**
-        /// 必须是能站住的空地。代价 = BreakCost × 挖开格数 + BreakPenalty（每条挖边一次的固定惩罚）——
-        /// 走路/坠落那一段已经被隧道吃掉了，所以再加一份固定惩罚才是"开挖本身很贵"的真实定价。
-        /// 只算路：被挖格写进 MoveEdge.Breaks 交给上层，这里不做任何破坏。
-        /// **不**登记进 _dug：这里是"穿过去"，落点在墙后面，被挖格不会站进去 —— 登记它会让同一节点的
-        /// 跳/斜走以跳跃价穿墙且不列被挖格（harness S4 实测，见 _dug 的注释）。
+        /// 挖开厚墙穿过去：沿同一方向扫描，连续最多 MaxBreakRun 个可挖实心块之后的第一格必须能站住。
+        /// 代价 = DigSum + BreakPenalty。被挖格写进 MoveEdge.Breaks（成为子节点足迹），不登记任何全局集合（D1）。
         /// </summary>
         private void AddBreak(int x, int y, int dx, ProbeDir dir, List<MoveEdge> into)
         {
@@ -693,7 +674,6 @@ namespace Live.Modules.World.Path
 
                 if (KindAt(nx, y) == CellKind.Solid)
                 {
-                    // 第 MaxBreakRun+1 格还是实心：超过一次能挖穿的厚度，整条边作废
                     if (i > MaxBreakRun || !IsBreakableAt(nx, y))
                     {
                         _blocks.Note(dir, BlockReason.Solid);
@@ -703,7 +683,7 @@ namespace Live.Modules.World.Path
                     continue;
                 }
 
-                if (broken == 0) return;   // 一格都没挖：这属于普通走/坠落，别在这里重复生成
+                if (broken == 0) return;
                 if (!Probe(nx, y, dir, out bool crouch)) return;
                 if (!StandableAt(nx, y))
                 {
@@ -717,10 +697,7 @@ namespace Live.Modules.World.Path
             }
         }
 
-        /// <summary>
-        /// 挖掉一格的实际单价：耐久越高越贵（BlockInfo.health 相对 HealthReference，夹在 0.25~20 倍之间）。
-        /// HardnessWeight = 0 时退化成旧的"每格同价"，滑条能连续调。
-        /// </summary>
+        /// <summary>挖掉一格的实际单价：耐久越高越贵（夹在 0.25~20 倍之间）。</summary>
         private float DigUnit(int x, int y)
         {
             float baseCost = Mathf.Max(0f, _costs.BreakCost);
@@ -738,8 +715,7 @@ namespace Live.Modules.World.Path
             return sum;
         }
 
-        /// <summary>该格是不是实心地形。越界**不算**墙：世界外沿不该被当成可以蹬/可以贴的面。
-        /// 已挖开 ⇒ 不是墙（否则挖出来的洞里还贴着"墙"，蹬墙跳/贴墙下滑全算错）。</summary>
+        /// <summary>该格是不是实心地形（足迹 aware）。越界不算墙。</summary>
         private bool IsWall(int x, int y)
         {
             if (x < _minX || x > _maxX || y < _minY || y > _maxY) return false;
@@ -747,26 +723,22 @@ namespace Live.Modules.World.Path
         }
 
         /// <summary>
-        /// 这一列从 fromY 落到 toY 的途中，两侧有没有面可以贴。只要求"有一段"而不是"整段连续"：
-        /// 从台沿外侧跳下来时，只有台体侧面（比落点高一格）是实心的，整段连续会把这种最常见的下滑漏掉。
+        /// 整段贴墙（D6）：从 fromY 落到 toY 的每一格，两侧至少有一面墙。
+        /// 不再"任一格贴墙全程滑"——那会把半空无墙的一段也算成安全下滑。
         /// </summary>
-        private bool WallAlong(int sx, int fromY, int toY)
+        private bool WallAlongFull(int sx, int fromY, int toY)
         {
             for (int lvl = toY; lvl < fromY; lvl++)
             {
-                if (IsWall(sx - 1, lvl) || IsWall(sx + 1, lvl)) return true;
+                if (!IsWall(sx - 1, lvl) && !IsWall(sx + 1, lvl)) return false;
             }
-            return false;
+            return true;
         }
 
-        /// <summary>
-        /// 判定一个邻格能不能通过，并把"被哪条判据挡住"记进计数（dir == None 时只判不记）。
-        /// 判定顺序即 BlockReason 的顺序，所以每格只记第一条命中的判据。
-        /// </summary>
+        /// <summary>判定一个邻格能不能通过，并把"被哪条判据挡住"记进计数（dir == None 时只判不记）。</summary>
         private bool Probe(int x, int y, ProbeDir dir, out bool needsCrouch)
         {
             needsCrouch = false;
-            // 越界当墙：GetBlock 会静默 clamp（PATHFINDING 2.1），不自己拦就会把'世界外'规划成可走
             if (x < _minX || x > _maxX || y < _minY || y > _maxY)
             {
                 _blocks.Note(dir, BlockReason.OutOfBounds);
@@ -786,14 +758,9 @@ namespace Live.Modules.World.Path
         }
 
         /// <summary>
-        /// 沿一个轴向（down / left / right）挖穿连续的实心可破坏块：一条边最多 MaxDigDown 格，落点是最深那格。
-        /// 与 MoveSet.AddBreak（横挖厚墙）的分工：AddBreak 要求"挖完后面是空地"，是给站着的玩家开路；
-        /// 这里允许落点仍在岩石里（挖开后的洞），用于已经站在洞里继续掘进。
-        /// 缓存里这些格此刻仍记为 Solid，所以不查 Fits/Standable —— 这是"乐观边"，描述的是挖开之后的几何。
-        /// 发出去时整条 BreakRun 登记进 _dug：之后这些格对本次搜索等价于空气（洞底节点才能继续走/跳/落），
-        /// 也因此不会被第二次挖开（KindAt 已是 Air）。
-        /// 代价 = BreakCost × 格数 + BreakPenalty（与横挖同一口径：固定惩罚每条挖边一次）。
-        /// 只算路与标记，不会真的替你挖。
+        /// 沿一个轴向挖穿连续的实心可破坏块：一条边最多 MaxDigDown 格，落点是最深那格（或挖穿地板后的坠落落点）。
+        /// 被挖格写进 MoveEdge.Breaks（成为子节点足迹，D1），不登记任何全局集合。
+        /// 洞底继续下挖每段付全价（DigSum + BreakPenalty），竖井总深受搜索层 DugCount 预算硬限（D3）。
         /// </summary>
         private void AddDig(int x, int y, int dx, int dy, ProbeDir dir, List<MoveEdge> into)
         {
@@ -807,7 +774,6 @@ namespace Live.Modules.World.Path
                     return;
                 }
 
-                // 只挖实心且可破坏的格：水/空气/合金/本次已挖开的格都不在这里开洞
                 if (KindAt(nx, ny) != CellKind.Solid || !IsBreakableAt(nx, ny))
                 {
                     if (k == 1) _blocks.Note(dir, BlockReason.Solid);
@@ -816,15 +782,14 @@ namespace Live.Modules.World.Path
 
                 if (dy < 0 && ny - 1 >= _minY && KindAt(nx, ny - 1) != CellKind.Solid)
                 {
-                    // 挖穿地板下面是空的：这一边就是「挖一格就掉进下层空洞、然后接着走路」。
-                    // 以前这里 continue/return 掉，结果只能继续横着挖 —— 用户实机看到的"盾构机"就是这个缺口：
-                    // 一旦进了挖掘，就再也回不到走路状态。
+                    // 挖穿地板下面是空的：挖一格就掉进下层空洞。坠落段同样受安全落高/贴墙判据约束（D6）。
                     if (TryFall(nx, ny, ProbeDir.Down, out int landingY, out int fallCells, out bool fallCrouch))
                     {
-                        if (Probe(nx, landingY, ProbeDir.Down, out bool landCrouch))
+                        bool fallSlide = _costs.AllowWallSlide && WallAlongFull(nx, ny, landingY);
+                        bool fallOk = fallSlide || (_costs.AllowFall && fallCells <= _maxSafeFall);
+                        if (fallOk && Probe(nx, landingY, ProbeDir.Down, out bool landCrouch))
                         {
                             BreakRun run = new BreakRun { Count = k, X = x + dx, Y = y + dy, Dx = dx, Dy = dy };
-                            NoteDug(run);   // 本次搜索里这些格从此等价于空气（洞底才能继续走/跳/落）
                             Add(into, nx, landingY,
                                 DigSum(x, y, dx, dy, k) + _costs.BreakPenalty + _costs.FallCost * fallCells,
                                 MoveKind.Break, fallCrouch || landCrouch, run);
@@ -836,24 +801,27 @@ namespace Live.Modules.World.Path
                 if (dy < 0 && ny - 1 < _minY) return;
 
                 BreakRun hole = new BreakRun { Count = k, X = x + dx, Y = y + dy, Dx = dx, Dy = dy };
-                NoteDug(hole);   // 落点就是洞底：登记后它不再是 Solid，普通展开才能继续走/跳/落
                 Add(into, nx, ny, DigSum(x, y, dx, dy, k) + _costs.BreakPenalty, MoveKind.Break, false, hole);
                 return;
             }
         }
 
-        /// <summary>该格能不能放得下碰撞箱：边界当墙 + 非 Solid + Fits。供 AStar 复核终点用，不计数。</summary>
+        /// <summary>该格能不能放得下碰撞箱（真实世界口径，足迹为空）：供 AStar 复核终点/起点用，不计数。</summary>
         internal bool TryPass(int x, int y, out bool needsCrouch)
         {
+            return TryPass(x, y, default(BreakRun), out needsCrouch);
+        }
+
+        /// <summary>带本节点足迹的复核（AStar.IsGoalNode 用）：足迹里的格按已挖开判。</summary>
+        internal bool TryPass(int x, int y, BreakRun foot, out bool needsCrouch)
+        {
+            _foot = foot;
             return Probe(x, y, ProbeDir.None, out needsCrouch);
         }
 
         /// <summary>
-        /// 只给"从这一格**飞过去**"的判据用（横向跳空隙的中间格、斜走的两个正交格）：**不看**挖开假设。
-        /// 假设只对"站在 / 落在 / 挖进这一格"成立。若飞越也认假设，同一个 Collect 里 AddStep 刚登记完要挖的墙，
-        /// 后面的 AddJumpGap 就会以 5.5 的代价穿过那面墙并**不列出被挖格** —— 路径上没有洞、橙框不画、
-        /// 执行时直接撞墙。所以穿过格一律按世界的真实答案（代价：跨越"自己刚挖的洞"的跳跃不会被规划，
-        /// 走进去更便宜，损失可忽略）。
+        /// 只给"从这一格飞过去"的判据用（横向跳空隙的中间格、斜走的两个正交格、跳跃弧线净空）：
+        /// **不看**挖洞假设，一律按真实世界。飞越吃假设会让跳跃以廉价穿墙且不列被挖格（P0 类缺陷）。
         /// </summary>
         private bool TryPassRaw(int x, int y, out bool needsCrouch)
         {
@@ -863,12 +831,16 @@ namespace Live.Modules.World.Path
             return _world.Fits(x, y, out needsCrouch);
         }
 
-        /// <summary>
-        /// 可停留：有落脚面 / 液体里 / 挂在可攀物上（PATHFINDING 三·solidity 那行）。
-        /// 判据只有一处（StandableAt，已挖开的格走洞的判据）；这个入口留给 AStar 复核终点用。
-        /// </summary>
+        /// <summary>可停留（真实世界口径，足迹为空）：供 AStar 复核终点/起点用。</summary>
         internal bool Standable(int x, int y)
         {
+            return Standable(x, y, default(BreakRun));
+        }
+
+        /// <summary>带本节点足迹的可停留复核（AStar.IsGoalNode 用）。</summary>
+        internal bool Standable(int x, int y, BreakRun foot)
+        {
+            _foot = foot;
             return StandableAt(x, y);
         }
 
@@ -878,7 +850,6 @@ namespace Live.Modules.World.Path
             landingY = sy;
             cells = 0;
             needsCrouch = false;
-            // MoveCosts.MaxFall 的契约：0 = 不限制，负数按 0。世界边界本身给了一个天然上限。
             bool unlimited = _costs.MaxFall <= 0;
 
             while (true)
@@ -889,9 +860,6 @@ namespace Live.Modules.World.Path
                     if (cells > 0) _blocks.Note(dir, BlockReason.OutOfBounds);
                     return false;
                 }
-                // 落体途中任一格放不下 -> 整段不可行（不给自己留半空穿模的容错）。
-                // 站在地板上时正下方那格就是地板，这条每次都会命中 —— 只统计"已经落了一格以上"的卡住，
-                // 否则日志里的计数一半只是"脚下有地"，把真正的瓶颈淹掉。
                 if (!FitsAt(sx, ny, out bool crouch))
                 {
                     if (cells > 0) _blocks.Note(dir, BlockReason.NoFits);
@@ -910,7 +878,7 @@ namespace Live.Modules.World.Path
             }
         }
 
-        /// <summary>液体计费：默认 SwimCost；不可呼吸的液体可按倍率加权（默认 1 = 关闭，不进 MoveCosts）。</summary>
+        /// <summary>液体计费：默认 SwimCost；不可呼吸的液体可按倍率加权。</summary>
         private float LiquidCost(int x, int y)
         {
             if (_suffocateWeight <= 1f) return _costs.SwimCost;
@@ -924,12 +892,21 @@ namespace Live.Modules.World.Path
             Add(into, x, y, cost, kind, needsCrouch, new BreakRun());
         }
 
-        /// <summary>
-        /// 进入 (x,y) 的危险加价：WalkCost × (倍率 − 1) × 危险分。
-        /// 用 WalkCost 而不是这条边自己的代价作基数：挖/跳本身已经很贵，再乘危险倍率会让"顺手挖一格"的
-        /// 定价与危险程度纠缠在一起；按走路单位定价，危险就只有一种口径（贵了几步路）。
-        /// 只加不减 ⇒ 启发式仍是下界（admissible）。
-        /// </summary>
+        /// <summary>W3：该液体格低于水面几格（水面 = 正上方非液体的液体格，深度0）。按列向上数连续液体格。</summary>
+        private int DepthBelowSurface(int x, int y)
+        {
+            int d = 0;
+            for (int yy = y + 1; yy <= _maxY && _world.KindOf(x, yy) == CellKind.Liquid; yy++) d++;
+            return d;
+        }
+
+        /// <summary>W2：真实世界该格是否液体（供 AStar 计连续水下格数；足迹格已挖开按非液体）。</summary>
+        internal bool LiquidCell(int x, int y)
+        {
+            return _world.KindOf(x, y) == CellKind.Liquid;
+        }
+
+        /// <summary>进入 (x,y) 的危险加价：WalkCost × (倍率 − 1) × 危险分。只加不减 ⇒ 启发式仍是下界。</summary>
         private float DangerSurcharge(int x, int y)
         {
             if (_dangerWeight <= 1f) return 0f;
@@ -941,6 +918,15 @@ namespace Live.Modules.World.Path
 
         private void Add(List<MoveEdge> into, int x, int y, float cost, MoveKind kind, bool needsCrouch, BreakRun breaks)
         {
+            // 不变量守卫（D1/P0 永久闸门）：非挖边只能落在**真实世界**可通行格（非实心）。
+            // 真实实心格只能由自带 BreakRun 的挖边进入 ⇒ 路径上每个真实实心格必在 BreakCells 里，
+            // 与启发式权重/重松弛无关。杜绝"父节点足迹里的实心格被子节点以走路价免费踏入、父指针换边后漏报挖格"。
+            if (breaks.Count == 0 && _world.KindOf(x, y) == CellKind.Solid) return;
+
+            // W3 深度附加费：液体边代价 += SwimCost × 0.15 × 该格低于水面格数 ⇒ 沉底天然贵于水面横穿，绕路优先。
+            if (_world.KindOf(x, y) == CellKind.Liquid)
+                cost += _costs.SwimCost * 0.15f * DepthBelowSurface(x, y);
+
             float total = cost + _costs.StepPenalty + DangerSurcharge(x, y);
             if (total < 0f) total = 0f;
             _accepted[(int)kind]++;

@@ -16,7 +16,8 @@ namespace Live.Modules.World.Path
     ///   HudLayer.Render；模块自己的 OnGui 没有这层隔离，一个坏格子就会把整个 HUD 带黑。
     ///
     /// 数据来源只有两份，不新增任何每帧场景扫描：
-    ///   · PathService.Result.Cells / BreakCells（格坐标；搜索期间为空，终态一次性填好：found = 完整路径，false = 部分）；
+    ///   · PathService.Result.Cells / BreakCells（格坐标；searching 期间是实时预览路径（F1，Found=false，
+    ///     每 0.15s 更新），终态一次性填好：found = 完整路径，false = 部分）；
     ///   · IPathWorld.CellCenter（格心世界坐标，GamePathWorld 自己带缓存）。
     ///   投影统一走 WorldProject.TryProject（全仓唯一 WorldToScreenPoint 实现，含 z&lt;=0 丢弃与 y 翻转）。
     ///
@@ -77,6 +78,9 @@ namespace Live.Modules.World.Path
 
         /// <summary>每帧最多画多少个路径点：超出按「起点在前」截断（玩家看的就是脚下这几格，终点另有目标标记）。</summary>
         private const int MaxPathPoints = 2048;
+
+        /// <summary>F2 跟随裁剪：玩家离路径最近格超过这么多格（Chebyshev）就不裁 —— 别把远路径藏了。</summary>
+        private const int FollowTrimMaxCells = 8;
 
         /// <summary>每帧最多画多少个挖开方块（远超一格一画的合理量，纯粹防病态数据）。</summary>
         private const int MaxBreakCells = 256;
@@ -183,12 +187,31 @@ namespace Live.Modules.World.Path
             }
 
             float scale = Theme.Scale;
-            float width = Mathf.Max(1f, _look.LineWidth * scale);
+            // F3 预览态视觉区分：Running（searching）期间细线 + 半透明（alpha 0.5），终态恢复原风格
+            // （found 实线 / partial 虚线 0.45）。只用现有 GD 图元，不引新依赖；橙色挖框预览期照常画。
+            bool preview = PathService.Running;
+            float width = Mathf.Max(1f, _look.LineWidth * scale * (preview ? 0.6f : 1f));
 
             // 「只找到这里」= 搜索还没成功但已经有部分路径（被预算/超时截断）。用半透明 + 虚线表达，
             // 不把它画成一条能走的实线：Found 是唯一「这条路径完整」的判据。
             bool partial = !result.Found;
-            Color color = partial ? Theme.WithAlpha(_look.PathColor, 0.45f) : _look.PathColor;
+            Color color = partial ? Theme.WithAlpha(_look.PathColor, preview ? 0.5f : 0.45f) : _look.PathColor;
+
+            // F2 跟随裁剪：从离玩家最近的路径格下标起画（预览与终态都裁），身后的路径不再画。
+            // 只改绘制起点下标，不动 Result 数据（OnPath/AutoReplan 语义不受影响）；
+            // 玩家离路径 >8 格时不裁（别把远路径藏了）。节点绘制/坠落排除逻辑不动，挖框照画。
+            int startIndex = 0;
+            if (PathWorldSeam.TryPlayerCell(out Vector2Int here))
+            {
+                int bestIdx = -1;
+                int bestD = int.MaxValue;
+                for (int i = 0; i < count; i++)
+                {
+                    int d = Mathf.Max(Mathf.Abs(cells[i].x - here.x), Mathf.Abs(cells[i].y - here.y));
+                    if (d < bestD) { bestD = d; bestIdx = i; }
+                }
+                if (bestIdx > 0 && bestD <= FollowTrimMaxCells) startIndex = bestIdx;
+            }
 
             Project(cam, cells, count);
 
@@ -197,7 +220,7 @@ namespace Live.Modules.World.Path
             //     （旧实现按 i-1/i 成对判定，一个坏点就吃掉它两侧两条段，且后续仍从原下标继续，视觉上就是断口）；
             //   · 断口超过 BridgeMaxCells 格就不再接：那说明整片都投影不出来，硬接等于替算法编一条路。
             int last = -1;
-            for (int i = 0; i < count; i++)
+            for (int i = startIndex; i < count; i++)
             {
                 if (!_ok[i]) continue;
                 if (last >= 0 && i - last <= BridgeMaxCells)

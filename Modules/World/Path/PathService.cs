@@ -10,6 +10,8 @@ namespace Live.Modules.World.Path
     ///
     /// 生命周期：SetGoal 登记目标 → 模块 OnUpdate 每帧 Tick()（内部按节点预算 + 时间片增量搜索）→
     /// 外部每帧读 Result / Status 做绘制与读数。Stop 取消并清空；Invalidate 在世界重生成后丢弃缓存。
+    /// 契约（F1）：**searching 期间 Result 非空** —— 每 0.15s 填一次当前 best 父链的实时预览
+    /// （Found=false，Status 保持 searching），终态被最终 FillResult 覆盖；状态码六值不变。
     /// 线程：全部在主线程调用。
     ///
     /// 预算与代价都是'开始一次搜索时快照'：搜索途中改 Costs / HeuristicWeight 不会让同一张搜索表
@@ -79,6 +81,7 @@ namespace Live.Modules.World.Path
             _lastExpanded = 0;
             LastTickMs = 0f;
             LastTickNodes = 0;
+            _nextPreviewAt = 0f;   // 首份预览在第一个 searching Tick 立即填（空窗 ≤0.15s）
         }
 
         internal static void Stop()
@@ -96,14 +99,18 @@ namespace Live.Modules.World.Path
         }
 
         /// <summary>每帧调用：按节点预算 + 时间片推进搜索；到达终态后 Running 置 false，Result 保留给执行器绘制。</summary>
-        /// <summary>一条路径最多允许挖开多少格（0 = 不限）。超了就整条作废，并在 LimitNote 里说明。</summary>
-        internal static int MaxDigCells = 12;
+        /// <summary>一条路径最多允许挖开多少格（0 = 不限）。结果层 UX 闸门，与搜索层 Costs.MaxDigCells 及滑条默认对齐（D10=16）。</summary>
+        internal static int MaxDigCells = 16;
 
         /// <summary>上一次搜索被"挖掘总量"拦下时的说明文字；没有触发时为 null。</summary>
         internal static string LimitNote;
 
         /// <summary>已经打过日志的那条限制说明：自动重算会反复触发同一条，别刷屏。</summary>
         private static string _limitLogged;
+
+        /// <summary>F1 预览节拍（秒）：searching 期间每 0.15s 把当前 best 父链填进 Result（Baritone 式扫描效果）。</summary>
+        private const float PreviewInterval = 0.15f;
+        private static float _nextPreviewAt;
 
         internal static void Tick()
         {
@@ -126,6 +133,14 @@ namespace Live.Modules.World.Path
                 if (phase == SearchPhase.Searching)
                 {
                     Status = StatusSearching;
+                    // F1 搜索中实时预览：路径一边扫一边长出来，而不是空白等几秒。预览 Found=false、
+                    // 状态码保持 searching；渲染器按预览态画（细线半透明），终态照旧被最终 FillResult 覆盖。
+                    float now = Time.realtimeSinceStartup;
+                    if (now >= _nextPreviewAt)
+                    {
+                        _nextPreviewAt = now + PreviewInterval;
+                        _search.FillPreview(Result);
+                    }
                     return;
                 }
 
@@ -152,8 +167,11 @@ namespace Live.Modules.World.Path
                         phase = SearchPhase.Partial;
                     }
                 }
-
-                _limitLogged = null;
+                else
+                {
+                    // D10：只在本次没有触发限制时清空，重复的同一条限制不再刷屏（旧代码无条件清零导致每次重算都重记）。
+                    _limitLogged = null;
+                }
                 Status = Code(phase);
                 WorldLog.Info("[Path] 搜索结束 status=" + Status + " nodes=" + Result.NodesExpanded
                     + " cost=" + Result.Cost.ToString("F1") + " cells=" + Result.Cells.Count
@@ -230,6 +248,7 @@ namespace Live.Modules.World.Path
             _lastExpanded = 0;
             JumpLevels = _search.JumpLevels;
             Status = StatusSearching;
+            _nextPreviewAt = 0f;
             return true;
         }
 

@@ -797,3 +797,75 @@ fld "moveDir" 全量 17 处，**唯一执行赋值的地方是 PlayerCamera::Han
 | 13 | 水的行走代价 / 浮力 | 无 buoyancy/swim/density API | 在水里实测水平稳态速度，反算 cost |
 | 14 | 硬着陆伤害阈值 | Body::OnCollisionEnter2D 有 "hitgroundhard" | 不同落高测伤害曲线，定"不规划"阈值 |
 
+
+
+---
+
+## 四、2026-12-05 重写记录（Lead 验收后定稿）
+
+> 本节取代上文与旧实现描述冲突的部分。旧实现的 P0 缺陷与修复均已实机/离线双重验证。
+
+### 4.1 旧实现根因（已修复）
+
+1. **全局共享 _dug 假设集合**（旧 MoveSet.cs:181）：边生成即登记、永不撤销、全搜索可见 ⇒ 被丢弃分支的假洞成为全图免费通道（Walk/Fall 价穿实心），代价场非静态，A* 最优性失效。这是「开了允许挖开就一路标挖隧道」的根因，不是定价问题。
+2. **BreakCells 按节点 Kind 反推**（旧 AStar.cs:222）：经假洞的边漏报挖格 ⇒ MaxDigCells 结果层闸门被绕过。
+3. **洞内假落脚 + 挖边拆段串联**：无限竖井/厚墙隧道。
+4. 其余已证 bug：JumpGap 纯几何无物理、AddJumpUp 不查弧线净空、坠落无 ragdoll 维度、SetBlock 失效半径 3x3 小于箱高覆盖、液体无失效、AutoReplan x 起点 snap 站定死循环、float 代价 ulp、partial 无进展过滤、Gravity 采样命中 jump-cut。
+
+### 4.2 新语义（对照 Baritone）
+
+- **节点本地挖洞足迹**：节点扩展时唯一可假设已挖开的格 = 入边 BreakRun 载荷（最多 3 格），随重松弛与父指针更新；跨分支不可见（Baritone「搜索期世界不可变 + Moves.apply 纯函数」的 2D 等价）。
+- **不变量守卫**（MoveSet.Add choke point）：非挖边不得落真实实心格；真实实心格只能由自带 run 的挖边进入 ⇒ 路径上每个真实实心格必在 BreakCells，与启发式权重/重松弛无关。
+- **两种挖边并存**：AddBreak 穿最多 3 格薄墙、墙后必须真实可站落点（便宜）；AddDig 逐格挖进岩体（横/竖），每格 DigSum+BreakPenalty 全价，洞底落脚必须真实实心。
+- **挖格预算进搜索层**：节点累计 DugCount，超 MaxDigCells 的边松弛时直接剪掉；结果层闸门保留为 UX 提示。
+- **BreakCells 沿父链按边载荷聚合**（与 Kind 解耦），同格去重。
+- **A***：double 代价；松弛时多系数 best-so-far（1.5/2/2.5/3/4/5/10）；partial 过滤 MIN_DIST_PATH=5；保留堆 decrease-key/出堆即关闭/NaN 抛异常/目标出堆后判定。
+- **物理夹取**：跳高=能量法 x0.9；跨隙=floor(WalkSpeed EMA x 2v/g x 0.85)，无走速样本禁跨隙；安全落高 h_safe=Max(2*actualJumpSpeed,1.5*jumpSpeed)^2/(2g) x0.85，超过不规划（ragdoll）；WallSlide 整段贴墙；g=|Physics2D.gravity.y|。
+- **AutoReplan**：玩家格相对上次规划变化且不在路上（Chebyshev<=1 容差）才重算；found 0.4s / partial&failed 3s 冷却；站定绝不重搜。
+- **缓存**：CellInfo 只缓存固体几何，液体活读 FluidManager；SetBlock 失效域 x±2、y-8..y+2。
+
+### 4.3 新增 IL 已证事实（补第二节）
+
+- **硬着陆 = ragdoll**（Body::OnCollisionEnter2D IL_0000-0054）：lastTimeStepVelocity.y < -Max(2*actualJumpSpeed, 1.5*jumpSpeed) ⇒ Talk("hitgroundhard") + WorldGeneration.hasRagdolled=true + Body.Ragdoll()。上表第 14 项「待运行期验证」就此关闭（阈值已证，无需实测曲线）。
+- **蹬墙跳真实存在**：Body.canWalljumpLeft/Right = timeSinceSlidLeft/Right < 0.21（土狼时间）；墙滑减速 actualWallSlideSlowdown = wallSlideSlowdown/(1+0.35*timeSlidfor)*actualStaminaStrength。
+
+### 4.4 离线回归工程（永久闸门）
+
+    dotnet run --project Tools/PathHarness/PathHarness.csproj -c Release
+
+S1 绕路优先 / S2 薄墙付费挖穿 / S3 跨分支污染回归 / S4 竖井预算 / S5 洞底真实落脚 / S6 跳跃物理 / S7 坠落安全 / S8 partial 质量 / S9 确定性 / S10 特色回归（攀爬/液体/危险/蹲伏/行目标）/ S11 大块岩体横挖（maxDig=0 → Found break=20；maxDig=8 → 预算硬限）/ S12-S16 水体语义（见 4.6）。
+每场景跑**路径不变量检查器**：路径触碰的每个真实实心格 ∈ BreakCells、每格真实可挖、总数 <= 预算。
+
+### 4.5 设置默认值变更（key 不变，老配置保留）
+
+maxDig 128→16（0=不限语义不变）、jumpGap 10→3、maxJumpUp 10→2；三者均被物理夹取再封顶。用户实机配置（heuristicWeight=0.1、maxDig=0、breakCostScale=1.66 等）原样生效。
+
+
+### 4.6 水体语义（run3 + Lead 定标，2026-12-05）
+
+- **分类洞根因**：旧 LiquidAt 把 id6（HasWetLiquid 的"不湿"例外）折成 0 ⇒ 水下格被判成 Air 干地，从"水下干地"发起 AddDig 挖湖底 = 用户实机看到的「沉底挖底」。修成**凡流体网格非零即 Liquid**（危险口径另读 RawLiquidAt，id6/7 照常可见）。
+- **出水跳（W1）**：液体节点正上方非液体（水面）时向两侧 AddJumpUp 出水（依据 Body::Jump 的 wasWater/liquidSlipTime 门禁）。修「岸比水面高 1-2 格寻不动路」。
+- **深度附加费（W3）**：液体边代价 += SwimCost × 0.15 × 低于水面格数 ⇒ 沉底天然贵于水面横穿。
+- **氧气闸（W2，Lead 按 IL 定标）**：Body::HandleCirculation IL_0000-0045：bloodOxygen += deltaTime × (respiratoryRate×0.01×flag − 0.5)，flag = breathing && (!inWater || hasScubaGear) ⇒ 水下无装备净衰减 0.5/s，氧气 100 → 排空约 200s。规划预算取 25% 容量（50s）× 保守泳速 1 格/s = **连续液体格上限 50**（初版 12 系把衰减误读为每物理步，会误杀 >12 格宽湖面，Lead 在 R8 自修中定标为 50）。水面横穿同样计数（inWater 按身体入水写，不区分头部）。
+- **水下禁挖**：所有挖边起点 !hereLiquid 门禁 + 不变量检查器「挖边起点非液体」断言。
+- harness S12 湖面横穿 / S13 高岸出水（高1高2）/ S14 湖底下方目标（水下禁挖）/ S15 深水氧气闸（60 格水柱不直沉）/ S16 宽湖面横穿（20 格宽 > 旧闸 12，Found）。
+
+
+### 4.7 昂贵挖掘下的 partial 兜底（Lead R8 二修，2026-12-05 实机反馈）
+
+实机：底部行目标、9317 节点、break 边 20264 条，却报 failed/best=none。机理：多系数 best-so-far 的
+est + cost/coeff 在「唯一通路是昂贵挖掘」（挖价≈160×走价）时被起点附近廉价节点垄断，全部系数 best
+进展 < MIN_DIST_PATH → 明明挖出去几十格也交付不了 partial。修复：AStar 增加**纯进展 best**（只按
+EstToGoal 最小记录），Finish 在系数 best 全不达标时用它兜底交付 Partial。harness S17（封壳下目标、
+唯一进展=挖穿 34 格岩体）：修前 Failed → 修后 Partial progress=34。S4/S11 的预算受限场景随之从
+Failed 变为 Partial(break=预算上限)，语义更诚实。另：底部行目标若被不可挖壳层（infinirock/合金）封死，
+failed/partial 是正确结论——不可挖格永远不进 BreakCells。
+
+
+### 4.8 扫描式实时预览 + 跟随裁剪（2026-12-05 用户需求，Lead 验收）
+
+- **实时预览（F1）**：searching 期间 PathService 每 0.15s 调 AStar.FillPreview，把**纯进展 best**（_bestProgressNode，离目标最近的已探索前沿）的父链 + BreakCells 填进 Result（Found=false，状态码不变）。预览选取**不用**终态的系数 best：默认代价下 est+cost/1.5 随进展递增（−0.6+1.02/1.5=+0.08/格），系数 best 恒为起点旁廉价格，预览永不延伸（S18 实证 lastProgress=1，子代理 hand_back 后 Lead 定夺改纯进展）。终态 PickBestNode/Finish 一字未动。
+- **跟随裁剪（F2）**：渲染从离玩家最近的路径格下标起画（Chebyshev≤8 才裁），只改绘制下标不动 Result；贴路走不重搜（D8 闸门）+ 身后路径自动裁掉。
+- **预览态风格（F3）**：Running 期间线宽×0.6、alpha 0.5；终态 found 实线 / partial 虚线 0.45 原样；橙框预览期照常画。
+- harness S18：S11 世界 Step(2) 分片，13 次采样预览链合法、进展单调不减、lastProgress=26、终态与 S11 逐位一致。
+- 实施子代理 run2 因网络中断未及报告，改动已完整落盘，Lead 独立复核代码 + 全量 S1-S18 复跑全绿后验收。
