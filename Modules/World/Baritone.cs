@@ -87,6 +87,10 @@ namespace Live.Modules.World.Path
         private static float _lastPlanAt;
         private static string _lastStatus = "";
 
+        /// <summary>D8：上次规划/重算时玩家所在格。站着不动（格不变）绝不重搜，修复 AutoReplan×起点snap 死循环。</summary>
+        private static Vector2Int _lastReplanCell;
+        private static bool _hasReplanCell;
+
         private readonly PathNav _nav = new PathNav();
         private readonly PathRenderer _renderer = new PathRenderer();
         private bool _hudRegistered;
@@ -313,10 +317,10 @@ namespace Live.Modules.World.Path
                 L.T("跟随到达半径（格）", "Follow arrive radius (cells)"), 1.0, 1.0, 3.0, 0));
             _maxFall = Add(new SliderSetting("maxFall", L.T("最大下落格数（0 = 不限）", "Max fall (0 = no limit)"),
                 12.0, 0.0, 64.0, 0));
-            _maxJumpUp = Add(new SliderSetting("maxJumpUp", L.T("最大跳上格数", "Max jump up"), 10.0, 0.0, 30.0, 0));
+            _maxJumpUp = Add(new SliderSetting("maxJumpUp", L.T("最大跳上格数", "Max jump up"), 2.0, 0.0, 30.0, 0));
             _jumpGap = Add(new SliderSetting("jumpGap",
                 L.T("最大横向跳跃距离（格，1 = 不跨空隙）", "Max horizontal jump distance (cells, 1 = none)"),
-                10.0, 1.0, 20.0, 0));
+                3.0, 1.0, 20.0, 0));
 
             _costWalk = Add(new SliderSetting("costWalk", L.T("行走代价", "Walk cost"), 1.0, 0.1, 10.0, 2));
             _costJump = Add(new SliderSetting("costJump", L.T("跳跃代价", "Jump cost"), 2.5, 0.1, 10.0, 2));
@@ -331,7 +335,7 @@ namespace Live.Modules.World.Path
                 L.T("挖掘代价倍率", "Break cost scale"), 1.0, 0.5, 5.0, 2));
             // 耐久：BlockInfo.health 越高的方块挖得越慢，代价按 health/基准 折算；滑条 0 = 回到"每格同价"。
             _maxDig = Add(new SliderSetting("maxDig",
-                L.T("最多挖开格数（0 = 不限）", "Max dug cells (0 = unlimited)"), 128.0, 0.0, 256.0, 0));
+                L.T("最多挖开格数（0 = 不限）", "Max dug cells (0 = unlimited)"), 16.0, 0.0, 256.0, 0));
             _hardnessWeight = Add(new SliderSetting("hardnessWeight",
                 L.T("挖掘代价按方块耐久折算（0 = 同价）", "Dig cost follows block hardness (0 = flat)"),
                 1.0, 0.0, 1.0, 2));
@@ -399,6 +403,7 @@ namespace Live.Modules.World.Path
             try
             {
                 ApplyTuning();
+                GamePathWorld.SampleMovement();   // D5：每帧累积行走稳态速度样本
                 TickTimer();
                 PathService.Tick();
                 AutoReplan();
@@ -439,9 +444,10 @@ namespace Live.Modules.World.Path
         }
 
         /// <summary>
-        /// 玩家离开已规划路径时用同一目标自动重算（Baritone 的 recalculate）。判据只有两条：
-        ///   · 当前格是否仍落在 Result.Cells 上（在路上就不重算，避免边走边每帧重搜）；
-        ///   · 冷却：普通 0.4s；上一次结论是「无路径」时 3s（不可达目标不该被反复全量搜索）。
+        /// 玩家离开已规划路径时用同一目标自动重算（D8）。判据：
+        ///   · 冷却：found 0.4s；partial/failed 3s（不可达目标不该被反复全量搜索）；
+        ///   · **玩家格相对上次规划发生变化**（站着不动绝不重搜 —— 修复站非 Ground 物体时 OnPath 恒 false 的死循环）；
+        ///   · 且不在路上（OnPath 容差 = 与任一路径格 Chebyshev ≤ 1）。
         /// 只在 Running == false（上一次已结束）时动手，不会打断进行中的搜索。
         /// </summary>
         private void AutoReplan()
@@ -450,12 +456,18 @@ namespace Live.Modules.World.Path
             if (PathService.Goal == null || PathService.Running) return;
 
             float now = Time.realtimeSinceStartup;
-            float cooldown = PathService.Status == "failed" ? 3f : 0.4f;
+            string status = PathService.Status;
+            float cooldown = (status == "failed" || status == "partial") ? 3f : 0.4f;
             if (now - _lastPlanAt < cooldown) return;
             if (!PathWorldSeam.TryPlayerCell(out Vector2Int here)) return;
 
+            // 格没变 = 站着不动：绝不重搜（哪怕 OnPath 因起点 snap 恒 false）。
+            if (_hasReplanCell && here.x == _lastReplanCell.x && here.y == _lastReplanCell.y) return;
+
             if (OnPath(here))
             {
+                _lastReplanCell = here;
+                _hasReplanCell = true;
                 _lastPlanAt = now;
                 return;
             }
@@ -463,14 +475,21 @@ namespace Live.Modules.World.Path
             PathGoal goal = PathService.Goal;
             string label = PathService.GoalLabel;
             PathService.SetGoal(goal, label);
+            _lastReplanCell = here;
+            _hasReplanCell = true;
             _lastPlanAt = now;
         }
 
+        /// <summary>在路上：与任一路径格 Chebyshev 距离 ≤ 1（D8 容差，吸收脚底格取整抖动）。</summary>
         private static bool OnPath(Vector2Int cell)
         {
             IList<Vector2Int> cells = PathService.Result.Cells;
             for (int i = 0; i < cells.Count; i++)
-                if (cells[i].x == cell.x && cells[i].y == cell.y) return true;
+            {
+                int dx = Mathf.Abs(cells[i].x - cell.x);
+                int dy = Mathf.Abs(cells[i].y - cell.y);
+                if (Mathf.Max(dx, dy) <= 1) return true;
+            }
             return false;
         }
 
@@ -481,6 +500,16 @@ namespace Live.Modules.World.Path
             if (status == _lastStatus) return;
             _lastStatus = status;
             _lastPlanAt = Time.realtimeSinceStartup;
+
+            // D8：搜索进入终态时锚定玩家格，作为"相对上次规划"的基准（站着不动绝不重搜）。
+            if (status == "found" || status == "partial" || status == "failed" || status == "stopped")
+            {
+                if (PathWorldSeam.TryPlayerCell(out Vector2Int here))
+                {
+                    _lastReplanCell = here;
+                    _hasReplanCell = true;
+                }
+            }
 
             if (status == "found")
                 Notifications.ShowInfo(L.T("寻路完成：", "path found: ") + PathService.Result.Cells.Count + L.T(" 格", " cells"));
@@ -502,7 +531,7 @@ namespace Live.Modules.World.Path
             PathService.MaxNodesPerTick = (int)_maxNodesPerTick.Value;
             PathService.MaxNodesTotal = (int)_maxNodesTotal.Value;
             PathService.HeuristicWeight = _heuristicWeight.ValueF;
-            PathService.MaxDigCells = Mathf.Clamp((int)_maxDig.Value, 0, 200);
+            PathService.MaxDigCells = Mathf.Clamp((int)_maxDig.Value, 0, 256);
         }
 
         private MoveCosts BuildCosts()
@@ -518,6 +547,8 @@ namespace Live.Modules.World.Path
             costs.MaxFall = (int)_maxFall.Value;
             costs.MaxJumpUp = (int)_maxJumpUp.Value;
             costs.MaxJumpGap = Mathf.Clamp((int)_jumpGap.Value, 1, 8);
+            // D3：挖格预算进搜索层（节点累计 DugCount 剪枝），与结果层闸门/滑条同值对齐。
+            costs.MaxDigCells = Mathf.Clamp((int)_maxDig.Value, 0, 256);
             costs.HardnessWeight = _hardnessWeight.ValueF;
             costs.WalkCost = _costWalk.ValueF;
             costs.JumpCost = _costJump.ValueF;

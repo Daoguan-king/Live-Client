@@ -112,8 +112,20 @@ namespace Live.Modules.World.Path
         /// <summary>本局的跳跃能力（由 Body.actualJumpSpeed 与当前重力换算成“能跳几格”的原始参数）。</summary>
         float JumpSpeed { get; }
 
-        /// <summary>重力加速度（正数，世界单位/秒^2）。</summary>
+        /// <summary>重力加速度（正数，世界单位/秒^2）。取 |Physics2D.gravity.y|，不乘瞬时 gravityScale。</summary>
         float Gravity { get; }
+
+        /// <summary>
+        /// 近期稳态水平行走速度（世界单位/秒）：grounded &amp;&amp; standing 时采样 |rb.velocity.x|。
+        /// 无样本返回 0 —— 跨隙跳跃（JumpGap）据此禁用，绝不凭几何瞎跳（D5）。
+        /// </summary>
+        float WalkSpeed { get; }
+
+        /// <summary>
+        /// 安全落地速度阈值 v_safe = Max(2×actualJumpSpeed, 1.5×jumpSpeed)（Body::OnCollisionEnter2D IL）。
+        /// 落地速度超过它直接 Ragdoll；寻路把超过 h_safe=v_safe²/(2g)×0.85 的自由坠落判为不可接受（D6）。
+        /// </summary>
+        float SafeFallSpeed { get; }
     }
 
     /// <summary>寻路目标。启发式必须 admissible（不得高估真实代价），否则 A* 会给出次优路径。</summary>
@@ -326,6 +338,12 @@ namespace Live.Modules.World.Path
         /// <summary>蹬墙跳允许上升的格数（实际仍受能量法校验）。</summary>
         public int MaxWallJumpUp;
 
+        /// <summary>
+        /// 一条路径累计允许挖开的格数（0 = 不限）。搜索层硬闸门：节点带累计 DugCount，
+        /// 松弛时超限的挖边直接剪掉（D3），不再只靠结果层事后作废。与 Baritone.maxDig 滑条对齐。
+        /// </summary>
+        public int MaxDigCells;
+
         /// <summary>每格的额外惩罚（越大越倾向于少拐弯/走直线）。</summary>
         public float StepPenalty;
 
@@ -362,6 +380,7 @@ namespace Live.Modules.World.Path
             HardnessWeight = 1f,
             HealthReference = 60f,
             MaxWallJumpUp = 2,
+            MaxDigCells = 16,
             StepPenalty = 0.02f,
             DangerPenalty = 4f,
         };

@@ -15,73 +15,93 @@ namespace Live.Modules.World.Path
     }
 
     /// <summary>
-    /// 2D A*：Baritone AStarPathFinder + AbstractNodeCostSearch 的移植（PATHFINDING.md 一·1.1 / 三·移植映射表）。
+    /// 2D A*：Baritone AStarPathFinder + AbstractNodeCostSearch 的移植（PATHFINDING.md 一·1.1）。
     ///
-    /// 与 Baritone 逐条对应的地方：
-    ///   · open set 是手写二叉堆，数组下标从 1 起，节点自带 HeapPos 做 decrease-key（BinaryHeapOpenSet.java:34-133）；
+    /// 与 Baritone 逐条对应：
+    ///   · open set 是手写二叉堆，下标从 1 起，节点自带 HeapPos 做 decrease-key（BinaryHeapOpenSet.java）；
     ///   · 没有 closed 集合：出堆时 HeapPos = -1 即天然关闭（PathNode.java:85-87）；
-    ///   · 节点缓存 estimatedCostToGoal + cost + combinedCost，松弛改善不足 0.01 就不动（AbstractNodeCostSearch.java:83）；
+    ///   · 节点代价用 double，松弛改善不足 0.01 就不动（AbstractNodeCostSearch.java:83，D7/P2 ulp 修复）；
     ///   · 目标判定在出堆之后、扩展之前（AStarPathFinder.java:95-101）；
-    ///   · best-so-far：没走到目标时返回'已探索里离目标最近的那个'的回溯路径（同文件 176-185）；
-    ///   · 时间检查每 64 次展开一次（timeCheckInterval = 1 &lt;&lt; 6，同文件 79-89）。
-    /// 差别：Baritone 没有节点预算，靠超时收尾；这里必须给每帧节点预算与总节点上限（PATHFINDING 三·节点预算那行）。
+    ///   · best-so-far 在**松弛时**按多系数 {1.5,2,2.5,3,4,5,10} 各维护一个（AbstractNodeCostSearch.java:69,176-185，D7）；
+    ///   · partial 过滤 MIN_DIST_PATH=5：起点→best 曼哈顿进展 ≥5 才交付，否则 failed（D7）；
+    ///   · 时间检查每 64 次展开一次。
+    /// 挖掘正确性（D1-D4）：节点带本地挖洞足迹（入边 BreakRun）与累计 DugCount；松弛时超 MaxDigCells 的挖边直接剪掉；
+    /// BreakCells 沿父链聚合每条 BreakRef>=0 的边载荷（与 Kind 解耦）。
     /// </summary>
     internal sealed class AStar
     {
-        /// <summary>松弛改善阈值：小于它就不改父指针，避免浮点抖动导致同节点无限重复入堆（AbstractNodeCostSearch.java:83）。</summary>
-        private const float MinimumImprovement = 0.01f;
+        /// <summary>松弛改善阈值（double，避免 float ulp 抖动导致同节点无限重复入堆）。</summary>
+        private const double MinimumImprovement = 0.01;
 
-        /// <summary>时间片取样间隔（2 的幂，用位与取模）：Stopwatch 调用本身不为零，不能每节点都取。</summary>
+        /// <summary>时间片取样间隔（2 的幂）。</summary>
         private const int TimeCheckInterval = 64;
 
-        /// <summary>节点：一个格子一个，全部装进数组里复用，避免每次 new 对象。</summary>
+        /// <summary>多档"努力程度"系数（AbstractNodeCostSearch.java:69）：每个系数各维护一个 best-so-far。</summary>
+        private static readonly double[] Coefficients = { 1.5, 2, 2.5, 3, 4, 5, 10 };
+
+        /// <summary>partial 最小进展（格，曼哈顿）：起点→best 不到 5 格的"部分路径"没有意义（MIN_DIST_PATH=5）。</summary>
+        private const int MinDistPath = 5;
+
+        /// <summary>
+        /// W2 潜水氧气闸：连续水下格上限。依据 Body::HandleCirculation IL_0000-0045（Lead 复核定标）：
+        /// bloodOxygen += deltaTime × (respiratoryRate×0.01×flag − 0.5)，flag = breathing &amp;&amp; (!inWater || hasScubaGear)
+        /// ⇒ 水下无潜水装备时净衰减 0.5/s，氧气上限 100 → 排空约 200s。规划预算取容量的 25%（50s），
+        /// 按保守泳速 1 格/s 折算 = 50 个连续液体格；超过的液体边松弛时直接剪掉（与 DugCount 同层）。
+        /// 水面横穿同样计数（inWater 由 HandlePhysics 按身体入水写，不区分头部），50 格足够横穿正常湖面。
+        /// </summary>
+        private const int MaxSubmergedRun = 50;
+
+        /// <summary>节点：一个格子一个，全部装进数组里复用。</summary>
         private struct Node
         {
             public int X;
             public int Y;
 
-            /// <summary>起点到本节点（PathNode.cost，初值 COST_INF）。</summary>
-            public float Cost;
+            /// <summary>起点到本节点（double，初值 COST_INF）。</summary>
+            public double Cost;
 
-            /// <summary>缓存的启发式（PathNode.estimatedCostToGoal：构造时算一次，之后不变）。</summary>
-            public float EstToGoal;
+            /// <summary>缓存的启发式（构造时算一次，之后不变）。</summary>
+            public double EstToGoal;
 
-            /// <summary>堆排序键 = Cost + EstToGoal * weight（PathNode.combinedCost）。</summary>
-            public float Combined;
+            /// <summary>堆排序键 = Cost + EstToGoal * weight。</summary>
+            public double Combined;
 
             public int ParentIndex;
 
-            /// <summary>-1 = 不在 open set：出堆即关闭，出堆后又被改善的节点会重新插入（Baritone 也没有 closed 集合）。</summary>
+            /// <summary>-1 = 不在 open set：出堆即关闭。</summary>
             public int HeapPos;
 
-            /// <summary>走到本格用的是哪种动作（WallSlide / WallJump / Break 的读数与可视化靠它）。</summary>
+            /// <summary>走到本格用的是哪种动作（读数与可视化）。</summary>
             public MoveKind Kind;
 
-            /// <summary>本格的 Break 边要挖的格在 _breakRuns 里的下标；-1 = 这条边不用挖。</summary>
+            /// <summary>本格入边要挖的格在 _breakRuns 里的下标；-1 = 这条边不用挖。它也是本节点的本地足迹（D1）。</summary>
             public int BreakRef;
+
+            /// <summary>起点到本节点累计挖格数（父累计 + 本边 run.Count，不去重、保守）：搜索层预算闸门（D3）。</summary>
+            public int DugCount;
+
+            /// <summary>W2：连续水下格计数（入边目标是液体则父+1，否则清零）：氧气闸。</summary>
+            public int SubmergedRun;
         }
 
         private readonly PathGoal _goal;
         private readonly MoveSet _moves;
         private readonly float _weight;
+        private readonly int _maxDigCells;
+        private readonly int _startX;
+        private readonly int _startY;
 
         private Node[] _nodes = new Node[1024];
         private int _nodeCount;
 
-        /// <summary>二叉堆，下标 1.._heapCount 有效（下标 0 不用，照抄 BinaryHeapOpenSet）。</summary>
         private int[] _heap = new int[1024];
         private int _heapCount;
 
         private readonly Dictionary<long, int> _cellToNode = new Dictionary<long, int>(1024);
 
-        /// <summary>
-        /// Break 边的被挖格单独放池里，不塞进 Node：一个 BreakRun 是 16 字节，30 万节点上限下 Node 数组
-        /// 会多出约 5MB，而 Break 边在整张表里只占极小一部分。重松弛时旧条目不回收（只增不减），
-        /// 数量级 = Break 边的松弛次数，远小于节点数。
-        /// </summary>
+        /// <summary>Break 边的被挖格池（只增不减，重松弛不回收旧条目）。</summary>
         private readonly List<BreakRun> _breakRuns = new List<BreakRun>(16);
 
-        /// <summary>FillResult 里给 BreakCells 去重用（"同格去重"）。只在回溯时用一次。</summary>
         private readonly HashSet<long> _breakSeen = new HashSet<long>();
         private readonly List<MoveEdge> _edges = new List<MoveEdge>(24);
         private readonly List<int> _chain = new List<int>(64);
@@ -89,9 +109,22 @@ namespace Live.Modules.World.Path
 
         private SearchPhase _phase;
         private int _goalNode = -1;
+
+        /// <summary>每个系数一个 best-so-far（松弛时更新）。</summary>
+        private readonly int[] _bestNodes = new int[Coefficients.Length];
+        private readonly double[] _bestH = new double[Coefficients.Length];
+
+        /// <summary>Finish 选定的 partial 终点（交付/诊断用）。</summary>
         private int _bestNode = -1;
-        private float _bestEst = float.MaxValue;
-        private float _startEst;
+
+        /// <summary>
+        /// 纯进展 best（Lead R8 补）：只按 EstToGoal 最小记录，不看代价。多系数 best 的 est+cost/coeff
+        /// 在「唯一通路是昂贵挖掘」时被起点附近的廉价节点垄断（挖价≈160×走价，cost 项压倒 est 进展），
+        /// 全部系数 best 进展 <5 → 明明挖出去几十格也报 Failed/best=none（实机 9317 节点 failed 的根因）。
+        /// Finish 在系数 best 全部不达标时用它兜底交付 partial。
+        /// </summary>
+        private int _bestProgressNode = -1;
+        private double _bestProgressEst = double.MaxValue;
         private int _expanded;
 
         internal AStar(IPathWorld world, PathGoal goal, MoveCosts costs, float heuristicWeight, float suffocateWeight,
@@ -99,16 +132,23 @@ namespace Live.Modules.World.Path
         {
             _goal = goal;
             _moves = new MoveSet(world, costs, suffocateWeight, minX, maxX, minY, maxY);
-            // weight > 1 = 加权 A*：允许次优换速度，界面上要提示（PATHFINDING 一·1.4 的 costHeuristic 同构）
             _weight = heuristicWeight > 0f ? heuristicWeight : 1f;
+            _maxDigCells = Mathf.Max(0, costs.MaxDigCells);
+            _startX = start.x;
+            _startY = start.y;
+
+            for (int i = 0; i < Coefficients.Length; i++)
+            {
+                _bestNodes[i] = -1;
+                _bestH[i] = double.MaxValue;
+            }
 
             int startNode = GetOrCreate(start.x, start.y);
-            _nodes[startNode].Cost = 0f;
+            _nodes[startNode].Cost = 0d;
             _nodes[startNode].Combined = _nodes[startNode].EstToGoal * _weight;
-            _startEst = _nodes[startNode].EstToGoal;
+            _nodes[startNode].SubmergedRun = _moves.LiquidCell(start.x, start.y) ? 1 : 0;
             HeapInsert(startNode);
 
-            // 起点已经在目标里：给出一条只有一个格的路径，不浪费一次 Tick
             _phase = IsGoalNode(startNode) ? SearchPhase.Found : SearchPhase.Searching;
             if (_phase == SearchPhase.Found) _goalNode = startNode;
         }
@@ -125,16 +165,12 @@ namespace Live.Modules.World.Path
 
         internal int WallJumpLevels { get { return _moves.WallJumpLevels; } }
 
-        /// <summary>四方向判据计数：partial/failed 的诊断摘要读它。</summary>
         internal BlockStats Blocks { get { return _moves.Blocks; } }
 
-        /// <summary>本次搜索真正发出去的边（按 MoveKind 计数）：partial/failed 摘要读它。</summary>
         internal string Accepted { get { return _moves.AcceptedDescribe(); } }
 
-        /// <summary>某格四邻的判据明细（诊断用，只在摘要里跑一次，不参与搜索）。</summary>
         internal string Diagnose(int x, int y) { return _moves.DiagnoseAt(x, y); }
 
-        /// <summary>best-so-far 的格子（没走到目标时"最远走到哪"）：诊断摘要用。</summary>
         internal bool TryGetBest(out Vector2Int cell)
         {
             if (_bestNode < 0)
@@ -146,10 +182,6 @@ namespace Live.Modules.World.Path
             return true;
         }
 
-        /// <summary>
-        /// 推进搜索：最多展开 maxNodesThisTick 个节点，且本次调用耗时不超过 timeBudgetMs。
-        /// 还有活干就返回 Searching（PathService 下帧继续），否则返回终态。
-        /// </summary>
         internal SearchPhase Step(int maxNodesThisTick, int maxNodesTotal, double timeBudgetMs)
         {
             if (_phase != SearchPhase.Searching) return _phase;
@@ -167,7 +199,6 @@ namespace Live.Modules.World.Path
                 _expanded++;
                 tickExpanded++;
 
-                // 目标判定在出堆之后、扩展之前（AStarPathFinder.java:95-101）
                 if (IsGoalNode(current))
                 {
                     _goalNode = current;
@@ -175,11 +206,8 @@ namespace Live.Modules.World.Path
                     return _phase;
                 }
 
-                TrackBest(current);
-
                 if (_nodeCount >= maxNodesTotal)
                 {
-                    // 总节点超限：不再造新节点，直接收尾（有 best-so-far 就交 partial）
                     _phase = Finish();
                     return _phase;
                 }
@@ -187,12 +215,10 @@ namespace Live.Modules.World.Path
                 Relax(current);
             }
 
-            // 开放集空 = 连能扩展的节点都没有了
             _phase = Finish();
             return _phase;
         }
 
-        /// <summary>把终点（found）或 best-so-far（partial）的回溯链写进 into。</summary>
         internal void FillResult(PathResult into)
         {
             into.Clear();
@@ -200,7 +226,28 @@ namespace Live.Modules.World.Path
 
             int end = _phase == SearchPhase.Found ? _goalNode : (_phase == SearchPhase.Partial ? _bestNode : -1);
             if (end < 0) return;
+            FillChain(into, end, _phase == SearchPhase.Found);
+        }
 
+        /// <summary>
+        /// F1 搜索中实时预览：把**纯进展 best 节点**（_bestProgressNode = 离目标最近的已探索点）的父链
+        /// 导出为预览路径（Found=false）。预览语义 = 扫描前沿；成本折中是终态交付的事，系数循环仅终态用
+        /// （Lead run2 定夺：默认代价下系数 best 恒为起点旁廉价格，不能当预览）。
+        /// 不受 MIN_DIST_PATH 门槛——起点即 best 时预览 = 1 格存根，合法；不改 _phase/_bestNode，
+        /// 终态照旧被 FillResult 覆盖。契约：searching 期间 Result 可能非空（预览），状态码六值不变。
+        /// </summary>
+        internal void FillPreview(PathResult into)
+        {
+            into.Clear();
+            into.NodesExpanded = _expanded;
+            int end = _bestProgressNode;
+            if (end < 0) return;
+            FillChain(into, end, false);
+        }
+
+        /// <summary>链 walk + BreakCells 聚合（FillResult / FillPreview 共用）。严格按父链一环一环走，不跳环。</summary>
+        private void FillChain(PathResult into, int end, bool found)
+        {
             _chain.Clear();
             for (int i = end; i >= 0; i = _nodes[i].ParentIndex)
             {
@@ -208,33 +255,27 @@ namespace Live.Modules.World.Path
                 if (_chain.Count > _nodeCount) break;   // 防御：父指针成环时不要死循环
             }
 
-            // 上溯得到的是终点→起点，倒序写入（Path.java:79-86, 103-105）。
-            // 严格按父链一环一环走，不跳环：每一格就是链上的一节。只有"一条边跨多格"是设计上的原子动作
-            // （坠落/下滑/挖隧道），中间那些格是空气或要被挖开的方块 —— 后者由 BreakCells 如实报出来。
             _breakSeen.Clear();
             for (int i = _chain.Count - 1; i >= 0; i--)
             {
                 int node = _chain[i];
                 into.Cells.Add(new Vector2Int(_nodes[node].X, _nodes[node].Y));
 
-                // i 的父格是链上的 i+1：这一格是通过 i+1 → i 那条边进来的，它的被挖格属于这一段。
-                // 判据用 Kind（这条边的动作）而不是 BreakRef：动作是语义，池下标只是载荷。
-                if (i < _chain.Count - 1 && _nodes[node].Kind == MoveKind.Break)
+                // D4：BreakCells 与 Kind 解耦 —— 沿父链聚合每条 BreakRef>=0 的边载荷（无论 Kind），同格去重。
+                if (i < _chain.Count - 1 && _nodes[node].BreakRef >= 0)
                     AppendBreaks(into, _nodes[node].BreakRef);
             }
 
-            into.Cost = _nodes[end].Cost;
-            into.Found = _phase == SearchPhase.Found;
+            into.Cost = (float)_nodes[end].Cost;
+            into.Found = found;
         }
 
-        /// <summary>记一条 Break 边要挖的格，返回它在池里的下标（池只增不减，见 _breakRuns 注释）。</summary>
         private int AllocBreak(BreakRun run)
         {
             _breakRuns.Add(run);
             return _breakRuns.Count - 1;
         }
 
-        /// <summary>按路径顺序追加被挖格，同格只留第一次（一条路径理论上不该重复挖同一格，去重是防御）。</summary>
         private void AppendBreaks(PathResult into, int refIndex)
         {
             if (refIndex < 0 || refIndex >= _breakRuns.Count) return;
@@ -253,46 +294,98 @@ namespace Live.Modules.World.Path
         {
             int cx = _nodes[current].X;
             int cy = _nodes[current].Y;
-            _moves.Collect(cx, cy, _edges);
 
-            float baseCost = _nodes[current].Cost;
+            // 本节点的本地挖洞足迹 = 入边 BreakRun（D1）。别的节点挖的洞对本节点不可见。
+            BreakRun foot = _nodes[current].BreakRef >= 0 ? _breakRuns[_nodes[current].BreakRef] : default(BreakRun);
+            _moves.Collect(cx, cy, foot, _edges);
+
+            double baseCost = _nodes[current].Cost;
+            int baseDug = _nodes[current].DugCount;
             for (int i = 0; i < _edges.Count; i++)
             {
                 MoveEdge edge = _edges[i];
-                int neighbor = GetOrCreate(edge.X, edge.Y);
-                float tentative = baseCost + edge.Cost;
 
-                // 改善不足就不动：这也是"同一节点反复出入堆"的刹车（AbstractNodeCostSearch.java:83）
+                // D3：挖格预算进搜索层。累计 DugCount 超限的边直接剪掉（不去重、保守）。
+                int newDug = baseDug + edge.Breaks.Count;
+                if (_maxDigCells > 0 && newDug > _maxDigCells) continue;
+
+                // W2 氧气闸：连续水下格超限的液体边直接剪掉（与挖格预算同层）。
+                int newRun = _moves.LiquidCell(edge.X, edge.Y) ? _nodes[current].SubmergedRun + 1 : 0;
+                if (newRun > MaxSubmergedRun) continue;
+
+                int neighbor = GetOrCreate(edge.X, edge.Y);
+                double tentative = baseCost + edge.Cost;
+
                 if (!(_nodes[neighbor].Cost - tentative > MinimumImprovement)) continue;
 
                 _nodes[neighbor].Cost = tentative;
                 _nodes[neighbor].ParentIndex = current;
                 _nodes[neighbor].Combined = tentative + _nodes[neighbor].EstToGoal * _weight;
-                // 动作与被挖格跟着父指针一起换：回溯时这条边就是最终路径上的一段
                 _nodes[neighbor].Kind = edge.Kind;
                 _nodes[neighbor].BreakRef = edge.Breaks.Count > 0 ? AllocBreak(edge.Breaks) : -1;
+                _nodes[neighbor].DugCount = newDug;
+                _nodes[neighbor].SubmergedRun = newRun;
 
-                // 已在堆里 -> decrease-key；否则插入（出堆后又被改善的节点会重新插入，Baritone 同）
                 if (_nodes[neighbor].HeapPos != -1) SiftUp(_nodes[neighbor].HeapPos);
                 else HeapInsert(neighbor);
+
+                TrackBest(neighbor);
             }
         }
 
-        /// <summary>best-so-far：记录"已探索节点里离目标最近的那个"（AStarPathFinder.java:176-185 的单系数版）。</summary>
+        /// <summary>best-so-far（松弛时、多系数）：heuristic_i = EstToGoal + Cost / coefficient_i（AbstractNodeCostSearch.java:176-185）。</summary>
         private void TrackBest(int index)
         {
-            float est = _nodes[index].EstToGoal;
-            if (!(_bestEst - est > MinimumImprovement)) return;
-            _bestEst = est;
-            _bestNode = index;
+            double est = _nodes[index].EstToGoal;
+            double cost = _nodes[index].Cost;
+            for (int i = 0; i < Coefficients.Length; i++)
+            {
+                double h = est + cost / Coefficients[i];
+                if (_bestH[i] - h > MinimumImprovement)
+                {
+                    _bestH[i] = h;
+                    _bestNodes[i] = index;
+                }
+            }
+            if (_bestProgressEst - est > MinimumImprovement)
+            {
+                _bestProgressEst = est;
+                _bestProgressNode = index;
+            }
         }
 
         private SearchPhase Finish()
         {
-            // 只有当 best-so-far 真的比起点更靠近目标时才交出去：原地打转的"部分路径"没有意义
-            // （Baritone 在这里用 MIN_DIST_PATH = 5 过滤，本实现单系数、partial 是最后退路，故只要求有进展）
-            if (_bestNode >= 0 && _startEst - _nodes[_bestNode].EstToGoal > MinimumImprovement) return SearchPhase.Partial;
+            int n = PickBestNode(true);
+            if (n >= 0)
+            {
+                _bestNode = n;
+                return SearchPhase.Partial;
+            }
             return SearchPhase.Failed;
+        }
+
+        /// <summary>
+        /// 共享 best picker（F1 抽取，终态/预览同一套逻辑）：按系数从低到高（路径质量从好到差）取第一个
+        /// 达标的 best-so-far；系数 best 全被廉价近点垄断时用纯进展兜底（挖出去几十格也是进展）。
+        /// applyMinDist=true 终态（MIN_DIST_PATH=5）；false 预览（有 1 格进展也画）。纯函数，不改任何状态。
+        /// </summary>
+        private int PickBestNode(bool applyMinDist)
+        {
+            int threshold = applyMinDist ? MinDistPath : 1;
+            for (int i = 0; i < Coefficients.Length; i++)
+            {
+                int n = _bestNodes[i];
+                if (n < 0) continue;
+                int dist = Mathf.Abs(_nodes[n].X - _startX) + Mathf.Abs(_nodes[n].Y - _startY);
+                if (dist >= threshold) return n;
+            }
+            if (_bestProgressNode >= 0)
+            {
+                int dist = Mathf.Abs(_nodes[_bestProgressNode].X - _startX) + Mathf.Abs(_nodes[_bestProgressNode].Y - _startY);
+                if (dist >= threshold) return _bestProgressNode;
+            }
+            return -1;
         }
 
         private bool IsGoalNode(int index)
@@ -301,11 +394,10 @@ namespace Live.Modules.World.Path
             int y = _nodes[index].Y;
             if (!_goal.IsInGoal(x, y)) return false;
 
-            // 成功判据 = 落在目标内 && 真的能站住（有落脚面 / 液体里 / 挂在可攀物上）&& 放得下碰撞箱，
-            // 仅贴合格心不算成功。GoalRow 由此天然是「整行」目标：行内任何一格满足就算到达（Baritone
-            // GoalYLevel 同义）；GoalCell 只有一个点，端点目标用前者才不会逼玩家精确走到某一列。
+            // 成功判据 = 落在目标内 && 真的能站住 && 放得下碰撞箱（按本节点足迹复核）。
+            BreakRun foot = _nodes[index].BreakRef >= 0 ? _breakRuns[_nodes[index].BreakRef] : default(BreakRun);
             bool crouch;
-            return _moves.Standable(x, y) && _moves.TryPass(x, y, out crouch);
+            return _moves.Standable(x, y, foot) && _moves.TryPass(x, y, foot, out crouch);
         }
 
         private int GetOrCreate(int x, int y)
@@ -314,10 +406,9 @@ namespace Live.Modules.World.Path
             int index;
             if (_cellToNode.TryGetValue(key, out index)) return index;
 
-            float est = _goal.Heuristic(x, y) * _moves.HeuristicScale;
-            if (float.IsNaN(est) || float.IsInfinity(est))
+            double est = (double)_goal.Heuristic(x, y) * _moves.HeuristicScale;
+            if (double.IsNaN(est) || double.IsInfinity(est))
             {
-                // 启发式一旦是 NaN，堆比较会失序、整张搜索表当场废掉（PathNode.java:71-78 也是直接抛）
                 throw new InvalidOperationException("PathGoal.Heuristic returned " + est + " at " + x + "," + y);
             }
 
@@ -326,13 +417,15 @@ namespace Live.Modules.World.Path
             index = _nodeCount++;
             _nodes[index].X = x;
             _nodes[index].Y = y;
-            _nodes[index].Cost = float.MaxValue;
+            _nodes[index].Cost = double.MaxValue;
             _nodes[index].EstToGoal = est;
-            _nodes[index].Combined = float.MaxValue;
+            _nodes[index].Combined = double.MaxValue;
             _nodes[index].ParentIndex = -1;
             _nodes[index].HeapPos = -1;
             _nodes[index].Kind = MoveKind.Walk;
             _nodes[index].BreakRef = -1;
+            _nodes[index].DugCount = 0;
+            _nodes[index].SubmergedRun = 0;
             _cellToNode[key] = index;
             return index;
         }
@@ -346,7 +439,6 @@ namespace Live.Modules.World.Path
             SiftUp(_heapCount);
         }
 
-        /// <summary>decrease-key 只需要上浮：代价只会变小。</summary>
         private void SiftUp(int i)
         {
             while (i > 1)
@@ -383,7 +475,7 @@ namespace Live.Modules.World.Path
         private int HeapPopLowest()
         {
             int result = _heap[1];
-            _nodes[result].HeapPos = -1;      // 出堆即关闭：不另建 closed 集合
+            _nodes[result].HeapPos = -1;
 
             _heap[1] = _heap[_heapCount];
             _heap[_heapCount] = 0;
