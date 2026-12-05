@@ -170,6 +170,9 @@ namespace Live.Modules.World.Path
 
         private readonly int[] _accepted = new int[KindNames.Length];
 
+        /// <summary>被 Add() 不变量守卫静默丢弃的边数（非挖边落在真实实心格上）：诊断摘要用。</summary>
+        private int _guardDrops;
+
         /// <summary>
         /// 当前正在扩展的节点的**本地挖洞足迹**（D1）：= 该节点入边 BreakRun 载荷里的格（≤3）。
         /// 每次 Collect 入口重置；本次扩展里 KindAt/FitsAt/FootingAt/StandableAt/IsBreakableAt/IsWall
@@ -270,7 +273,9 @@ namespace Live.Modules.World.Path
                 if (_accepted[i] == 0) continue;
                 s = (s == null ? "" : s + " ") + KindNames[i] + "=" + _accepted[i];
             }
-            return s == null ? " edges=none" : " edges[" + s + "]";
+            string line = s == null ? " edges=none" : " edges[" + s + "]";
+            if (_guardDrops > 0) line += " guard=" + _guardDrops;   // 被不变量守卫丢掉的真·实心落点
+            return line;
         }
 
         /// <summary>可呼吸为 false 的液体的代价倍率（1 = 不加权，等价关闭）。</summary>
@@ -316,15 +321,21 @@ namespace Live.Modules.World.Path
 
             // 跨隙跳远物理化（D5）：t_air = 2v/g，maxGap = floor(WalkSpeed × t_air × 0.85)。
             // 无走速样本（WalkSpeed<=0）时 maxGap=1 ⇒ 禁用跨隙，绝不凭几何瞎跳。设置滑条仍作上限。
+            // 没有走速样本时（加载后还没走过路）不要一键禁用整组跨隙跳：退化成"只信设置滑条"，
+            // 否则滑条调到 3/8 都毫无效果（真机反馈过"跳距设了没用"）。
             float walkSpeed = Mathf.Max(0f, world.WalkSpeed);
             float tAir = 2f * v / g;
-            int physicalGap = walkSpeed > 0.01f ? Mathf.FloorToInt(walkSpeed * tAir * GapSafety) : 1;
+            int physicalGap = walkSpeed > 0.01f
+                ? Mathf.FloorToInt(walkSpeed * tAir * GapSafety)
+                : Mathf.Max(1, costs.MaxJumpGap);
             _maxGap = Mathf.Max(1, Mathf.Min(Mathf.Max(1, costs.MaxJumpGap), physicalGap));
 
             // 安全落高（D6）：v_safe = Max(2×actualJumpSpeed, 1.5×jumpSpeed) 由世界给出；h_safe = v_safe²/(2g)×0.85。
+            // 取不到安全落速时（Body 还没就绪）不能把上限算成 0：那会让"cells > 0"恒真，
+            // 所有自由落体与"挖穿地板坠落"边一起消失（基线此时坠落照常）。取不到就关掉这道闸。
             float vSafe = Mathf.Max(0f, world.SafeFallSpeed);
             float hSafe = vSafe * vSafe / (2f * g) * FallSafety;
-            _maxSafeFall = Mathf.FloorToInt(hSafe + 1e-3f);
+            _maxSafeFall = vSafe > 0.01f ? Mathf.FloorToInt(hSafe + 1e-3f) : int.MaxValue;
 
             _hardnessWeight = Mathf.Clamp01(costs.HardnessWeight);
             _healthRef = Mathf.Max(1f, costs.HealthReference);
@@ -641,17 +652,18 @@ namespace Live.Modules.World.Path
             if (!TryFall(sx, fromY, dir, out int landingY, out int cells, out bool landingCrouch)) return;
 
             bool slide = _costs.AllowWallSlide && WallAlongFull(sx, fromY, landingY);
-            if (!slide)
+            if (!slide && !_costs.AllowFall) return;
+
+            // 超过安全落高的坠落不丢边，改成加价：基线根本没有这道闸，直接剪会把深洞/竖井变成"无路径"。
+            // 想更保守就把安全落高系数调低，而不是让地形凭空消失。
+            float unsafeExtra = 0f;
+            if (!slide && cells > _maxSafeFall)
             {
-                if (!_costs.AllowFall) return;
-                if (cells > _maxSafeFall)
-                {
-                    _blocks.Note(dir, BlockReason.UnsafeFall);
-                    return;
-                }
+                _blocks.Note(dir, BlockReason.UnsafeFall);
+                unsafeExtra = _costs.FallCost * 3f * (cells - _maxSafeFall);
             }
 
-            float cost = slide ? _costs.WallSlideCost * cells : _costs.FallCost * cells;
+            float cost = slide ? _costs.WallSlideCost * cells : _costs.FallCost * cells + unsafeExtra;
             if (withWalk) cost += _costs.WalkCost;
             Add(into, sx, landingY, cost, slide ? MoveKind.WallSlide : MoveKind.Fall, landingCrouch);
         }
@@ -723,16 +735,17 @@ namespace Live.Modules.World.Path
         }
 
         /// <summary>
-        /// 整段贴墙（D6）：从 fromY 落到 toY 的每一格，两侧至少有一面墙。
-        /// 不再"任一格贴墙全程滑"——那会把半空无墙的一段也算成安全下滑。
+        /// 这一列下落途中是否有面可以贴：任一段贴墙即可（回归 12-01 基线口径）。
+        /// 曾经收紧成"整段每格都要贴墙"，结果最常见的下法——台沿外侧一格是墙、下面全空——
+        /// 从贴墙下滑退化成自由落体，再被落高闸门剪掉，这类下降就彻底没有边了。
         /// </summary>
         private bool WallAlongFull(int sx, int fromY, int toY)
         {
             for (int lvl = toY; lvl < fromY; lvl++)
             {
-                if (!IsWall(sx - 1, lvl) && !IsWall(sx + 1, lvl)) return false;
+                if (IsWall(sx - 1, lvl) || IsWall(sx + 1, lvl)) return true;
             }
-            return true;
+            return false;
         }
 
         /// <summary>判定一个邻格能不能通过，并把"被哪条判据挡住"记进计数（dir == None 时只判不记）。</summary>
@@ -785,13 +798,17 @@ namespace Live.Modules.World.Path
                     // 挖穿地板下面是空的：挖一格就掉进下层空洞。坠落段同样受安全落高/贴墙判据约束（D6）。
                     if (TryFall(nx, ny, ProbeDir.Down, out int landingY, out int fallCells, out bool fallCrouch))
                     {
+                        // 挖穿地板之后的坠落是挖掘的必然结果，不受 AllowFall 约束（关掉"允许下落"
+                        // 不该连"钻透地板进下层洞"一起禁用）；超安全落高同样只加价不丢边。
                         bool fallSlide = _costs.AllowWallSlide && WallAlongFull(nx, ny, landingY);
-                        bool fallOk = fallSlide || (_costs.AllowFall && fallCells <= _maxSafeFall);
-                        if (fallOk && Probe(nx, landingY, ProbeDir.Down, out bool landCrouch))
+                        float fallExtra = 0f;
+                        if (!fallSlide && fallCells > _maxSafeFall)
+                            fallExtra = _costs.FallCost * 3f * (fallCells - _maxSafeFall);
+                        if (Probe(nx, landingY, ProbeDir.Down, out bool landCrouch))
                         {
                             BreakRun run = new BreakRun { Count = k, X = x + dx, Y = y + dy, Dx = dx, Dy = dy };
                             Add(into, nx, landingY,
-                                DigSum(x, y, dx, dy, k) + _costs.BreakPenalty + _costs.FallCost * fallCells,
+                                DigSum(x, y, dx, dy, k) + _costs.BreakPenalty + _costs.FallCost * fallCells + fallExtra,
                                 MoveKind.Break, fallCrouch || landCrouch, run);
                             return;
                         }
@@ -921,7 +938,12 @@ namespace Live.Modules.World.Path
             // 不变量守卫（D1/P0 永久闸门）：非挖边只能落在**真实世界**可通行格（非实心）。
             // 真实实心格只能由自带 BreakRun 的挖边进入 ⇒ 路径上每个真实实心格必在 BreakCells 里，
             // 与启发式权重/重松弛无关。杜绝"父节点足迹里的实心格被子节点以走路价免费踏入、父指针换边后漏报挖格"。
-            if (breaks.Count == 0 && _world.KindOf(x, y) == CellKind.Solid) return;
+            if (breaks.Count == 0 && _world.KindOf(x, y) == CellKind.Solid)
+            {
+                // 静默丢边会让诊断日志显示"四方向 0 阻塞"而路径其实消失了：记一次账再丢。
+                _guardDrops++;
+                return;
+            }
 
             // W3 深度附加费：液体边代价 += SwimCost × 0.15 × 该格低于水面格数 ⇒ 沉底天然贵于水面横穿，绕路优先。
             if (_world.KindOf(x, y) == CellKind.Liquid)

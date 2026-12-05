@@ -173,12 +173,15 @@ namespace Live.Modules.World.Path
 
         internal bool TryGetBest(out Vector2Int cell)
         {
-            if (_bestNode < 0)
+            // 终态之前 _bestNode 还没赋值（只在 Finish 里写），失败摘要就会恒打 best=none、
+            // 连带跳过 DumpOnce/Diagnose —— 恰恰是最需要现场的那种失败。这里回退到实时进展节点。
+            int best = _bestNode >= 0 ? _bestNode : _bestProgressNode;
+            if (best < 0)
             {
                 cell = default(Vector2Int);
                 return false;
             }
-            cell = new Vector2Int(_nodes[_bestNode].X, _nodes[_bestNode].Y);
+            cell = new Vector2Int(_nodes[best].X, _nodes[best].Y);
             return true;
         }
 
