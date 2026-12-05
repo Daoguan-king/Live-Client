@@ -220,16 +220,27 @@ namespace Live.Modules.Combat
         }
 
         /// <summary>
-        /// 弹道视线检查：用 TurretScript::Shoot 自己那条射线的层（Ground/Body/Limb/Descriptor，
-        /// IL_0011-003c，与 ShootMask 同源），也就是子弹真正会撞上的东西。
+        /// 弹道视线检查：口径照抄 TurretScript::Shoot 的伤害循环，判据是「这发子弹会不会停在这里」，
+        /// 不是「射线 hit 到了什么」。
         ///
-        /// 为什么不能用 LineBlocked：那是 Body::Attack 的近战视线（IL_0582-0595，GetMask 只传 "Ground"），
-        /// 只挡地形、挡不住中间站着的生物/肢体/可命中装饰物 —— 隔着人开枪时「看得见」但子弹打在别人身上。
-        /// 打枪按子弹 mask 判，穿墙（Ground 方块）/隔人都不再出手。
+        /// 射线层仍是 Ground/Body/Limb/Descriptor（IL_0011-003c，与 ShootMask 同源），但 Shoot 遍历
+        /// RaycastAll 的全部命中时只在一处结束射线：
+        ///   · Ground(6)：WorldGeneration::DamageBlock + hitPoint = hit.point，随后 br IL_06c1 退出整个循环
+        ///     （两条分支各有一份同样的判据：IL_0302-0317 与 IL_031c-037d 的 ldc.i4.6 / bne.un / br IL_06c1）；
+        ///   · 其余层：结算完继续下一条命中（IL_06b1 是循环自增）。玩家开枪时 Body/Limb 连伤害都不结算：
+        ///     GunScript::Fire 的 ignoreBody = !suicide（IL_01f4-01f9），Shoot 在 IL_03b0-03b6 据此直接跳过。
+        /// 所以**只有 Ground 层的命中会挡住子弹**。沙藤/攀爬绳这类 Climbable 的根物体在 Descriptor(10)、
+        /// BoxCollider2D 非 trigger（resources.assets：sandvinerope path_id 3790、spicevine 4012、
+        /// mushroomrope 3791、spicevineceiling 3427），射线打得到它但它不是 Ground，Shoot 直接穿过去。
+        /// 旧实现把 Body/Limb/Descriptor 命中一律当遮挡，这就是「沙藤后方的目标被跳过」的根因。
         ///
-        /// 两条豁免与 LineBlocked 相同，但 Tolerance 只对 Ground 生效：瞄点 0.35m 内的 Ground 命中是目标
-        /// 贴着的安装面（地板/墙），放行；同样的距离上出现 Body/Limb/Descriptor 命中就是遮挡，一律拦。
-        /// 目标自身的层级（本体/子物体/父链）永远放行，否则线会撞在目标自己身上。
+        /// trigger 不单独作为放行条件：Shoot 只比较 layer（ldc.i4.6），Ground 层上的 trigger（捕兽夹/
+        /// 尖刺 stabber/铁丝网这类 27 个实例）同样会结束射线；非 Ground 的 trigger 已被 layer 判据放行。
+        /// 反过来按 isTrigger 放行，会在这类贴地陷阱上造成「以为能打、子弹其实停在陷阱」的新误判。
+        ///
+        /// 两条豁免保留且只对 Ground 生效：命中点距瞄点 0.35m 内的是目标贴着的安装面（地板/墙）；
+        /// 目标自身的层级（本体/子物体/父链）永远放行，否则线会撞在目标自己身上（shadecrawler 整只在
+        /// Ground 层，命中它的近侧表面不是遮挡）。射手自身最先过滤（起点常在自己的碰撞体内部）。
         /// </summary>
         internal static bool LineBlockedShot(Vector2 origin, Vector2 point, Transform owner)
         {
@@ -238,6 +249,7 @@ namespace Live.Modules.Combat
             int count = Physics2D.LinecastNonAlloc(origin, point, HitBuffer, mask);
             float tolSqr = LineTolerance * LineTolerance;
             int ground = GroundLayer;
+            if (ground < 0) return false;
             Transform shooter = ShooterRoot();
             for (int i = 0; i < count; i++)
             {
@@ -245,7 +257,9 @@ namespace Live.Modules.Combat
                 if (hit.collider == null) continue;
                 if (Owned(shooter, hit.collider.transform)) continue;   // 先滤自己，再滤目标自身
                 if (Owned(owner, hit.collider.transform)) continue;
-                if (ground >= 0 && hit.collider.gameObject.layer == ground && (hit.point - point).sqrMagnitude <= tolSqr) continue;
+                // 非 Ground 命中（Body 9 / Limb 8 / Descriptor 10，含 Climbable）不结束 Shoot 的射线。
+                if (hit.collider.gameObject.layer != ground) continue;
+                if ((hit.point - point).sqrMagnitude <= tolSqr) continue; // 目标贴着的安装面
                 return true;
             }
             return false;
