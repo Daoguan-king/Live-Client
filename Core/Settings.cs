@@ -11,7 +11,25 @@ namespace Live.Core
     {
         public string Key { get; }
         public string Label { get; set; }
-        public Func<bool> Visible { get; set; } = () => true;
+
+        /// <summary>
+        /// 可见性回调（默认 null = 恒可见）。由 GUI 设置面板在每次测量与绘制时求值：
+        /// 返回 false 的项不占行高、不绘制、不参与命中判定（因此也点不到），但值照旧保存。
+        /// </summary>
+        public Func<bool> Visible { get; set; }
+
+        /// <summary>可见性求值：没有回调 = 恒可见，否则实时调用回调。</summary>
+        public bool IsVisible() => Visible == null || Visible();
+
+        /// <summary>
+        /// 依赖声明（模块构造函数里 Add(...) 之后调用）：父开关为 false 时本项隐藏。
+        /// 沿父链求值——父项自己被隐藏时，本项一并隐藏，所以子项只需声明直接父项。
+        /// </summary>
+        public void DependsOn(BoolSetting parent)
+        {
+            if (parent == null) return;
+            Visible = () => parent.Value && parent.IsVisible();
+        }
 
         /// <summary>GUI 修改值后触发，用于自动保存。</summary>
         public event Action Changed;
@@ -87,6 +105,24 @@ namespace Live.Core
         }
 
         public string DisplayValue => _value.ToString("F" + Decimals, CultureInfo.InvariantCulture) + Suffix;
+
+        /// <summary>手动输入的起始文本：裸数字（不带后缀），点开即全选，直接打字即可替换。</summary>
+        public string EditText => _value.ToString("F" + Decimals, CultureInfo.InvariantCulture);
+
+        /// <summary>
+        /// 把输入框文本写回值：忽略首尾空白与可选后缀；非数字返回 false（保持原值），
+        /// 越界由 Value 的 setter 钳到 [Min, Max] 并按 Decimals 取整。
+        /// </summary>
+        public bool SetFromText(string raw)
+        {
+            string text = raw == null ? string.Empty : raw.Trim();
+            if (!string.IsNullOrEmpty(Suffix) && text.EndsWith(Suffix, StringComparison.Ordinal))
+                text = text.Substring(0, text.Length - Suffix.Length).Trim();
+            if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
+                return false;
+            Value = v;
+            return true;
+        }
 
         public override string Serialize() => _value.ToString("R", CultureInfo.InvariantCulture);
         public override void Deserialize(string raw)

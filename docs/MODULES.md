@@ -37,7 +37,7 @@
 | 无限体力 | `Stamina` | 每帧把玩家体力回填到设定值，跑跳、攻击、手摇都不再消耗。 |
 | 保持温度 | `Temperature` | 每帧把玩家 `Body.temperature` 钳在滑条值（32–41 ℃，默认 37）。体温是摄氏 Single，游戏自己按 `MoveTowards(37, 0.05)` 回归；本模块只覆盖玩家。关闭时还原进入前的温度。 |
 | 万灵药 | `Immortal` | 一次性全身治疗，成功后自动关闭。**默认只治伤**：单肢走游戏自己的 `Limb::Heal()`（肌肉/皮肤回满、骨折与脱臼计时器归零、感染/出血/疼痛/碎片清零），另补 `bandageSlowAmount = 0`，再写 21 个躯干字段（脑/血容量/血氧/血压/心率/血管/呼吸/中风/栓塞/气胸/脓毒/感染/**辐射病**/内出血/创伤/听力/爪/毁容/失明等）；**不碰**饥饿、口渴、体温、体重、精力、心情、意识、体力这些常规数值，也不拆掉药物组件。勾选「包括体重、饱食度等」才改走完整 `Body::Heal(false)`（等价旧版）。内部 Name 仍是 `Immortal`，改名会丢旧配置。 |
-| 脆皮生物 | `FragileCreatures` | 把指定生物的血量钳到 1（摸一下就死）。血量载体是 `BuildingEntity.health`（`_health < 0.5` 才判死，所以写 1 不会自杀，之后任何伤害必死）；每 0.5s 只往下钳、绝不抬高，`indestructible` 跳过。选择器按「动物 / 其他实体」分组，候选取自当前场景真实存在的实体，名单为空时默认处理所有 `animal` 标记为真的生物。关闭不还原（写回等于把它们救活）。 |
+| 脆皮生物 | `FragileCreatures` | 把指定生物的血量钳到 1（摸一下就死）。血量载体是 `BuildingEntity.health`（`_health < 0.5` 才判死，所以写 1 不会自杀，之后任何伤害必死）；每 0.5s 只往下钳、绝不抬高，`indestructible` 跳过。选择器按「动物 / 其他实体」分组，候选取自当前场景真实存在的实体；**名单为空 = 没有目标**（清空即停止钳制）。所有被钳实体都会按 `InstanceID` 记录钳制前原值，并在「清空名单 / 移出名单 / 实体销毁 / 关闭模块」四条路径上立即写回、写回后从字典移除（幂等）。商人带 `TraderScript` 时下限取 200.01：它的脚本以 `health >= 200` 判存活（`TraderScript::OnWillRenderObject` IL_0869-0879），钳到 1 会直接进尸体分支。 |
 | 永不耳鸣 | `NoTinnitus` | 三处一起压：每帧把 `Body.hearingLoss` 清零（它经 `HandleAmbientSound` 换算成 `SoundCutoff` 低通，是「闷响」的来源）、把 `PlayerCamera.globalMuteTime`（爆炸致聋计时，按 -15 dB/s 压全局音量）清零、吞掉 `Sound.Play("tinnitus")` 这一个音效字符串（全程序集只有 3 个播放点）。 |
 
 | 抗辐射 | `Radiation` | 把玩家辐射钳到滑条值，单位就是界面上的 **gy**（0–30，默认 0）。内部 `Body.radiationSickness` 是 0–100，`WoundView::UpdateView` 里乘 0.3 再格式化成 `{0:0.0}gy`，所以写入是 `gy / 0.3`；游戏拿**原字段**判闪红——`radiationSickness` > 25（界面约 7.5gy）就闪红（`WoundView::UpdateView` IL_0c78-0c84：ldfld radiationSickness / ldc.r4 25 / cgt），30gy（= 100）才是满格。关闭时还原进入前的值。 |

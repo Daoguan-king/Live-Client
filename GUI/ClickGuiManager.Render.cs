@@ -61,7 +61,7 @@ namespace Live.GUI
 
             try
             {
-                CommitText();
+                CommitEdit();
                 _ctx.ClearTransient();
                 _ctx.MouseTarget = null;
                 _pendingTop = null;
@@ -97,7 +97,7 @@ namespace Live.GUI
             Visible = false;
             try
             {
-                CommitText();
+                CommitEdit();
                 _ctx.ClearTransient();
                 _ctx.MouseTarget = null;
                 _pendingTop = null;

@@ -94,8 +94,8 @@ namespace Live.GUI
 
         public bool Visible { get; private set; }
 
-        /// <summary>true 时 Plugin.Update() 跳过模块快捷键派发（键位/文本编辑期间）。</summary>
-        public bool CapturingKey => _ctx.Capture != CaptureKind.None || _ctx.EditingText != null;
+        /// <summary>true 时 Plugin.Update() 跳过模块快捷键派发（键位捕获/文本或滑条数值编辑期间）。</summary>
+        public bool CapturingKey => _ctx.Capture != CaptureKind.None || _ctx.EditTarget != null;
 
         /// <summary>
         /// 正在编辑的文本框处于「Ctrl+A 全选」状态：下一次输入/退格整体替换缓冲区，
@@ -125,7 +125,7 @@ namespace Live.GUI
                 return;
             }
 
-            CommitText(); // 关闭时提交正在编辑的文本框，避免输入被静默丢弃
+            CommitEdit(); // 关闭时提交正在编辑的值，避免输入被静默丢弃
             _ctx.ClearTransient();
             _ctx.MouseTarget = null;
             _pendingTop = null;

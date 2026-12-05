@@ -7,7 +7,7 @@ namespace Live.GUI
     /// 模块设置弹层（Wurst 的 Popup）：在展开的模块行下方绘制该模块全部 Setting。
     /// 六种设置各自的手绘控件：
     ///   BoolSetting   绿/红开关方块，点整行切换
-    ///   SliderSetting 标签+当前值，滑条支持拖动与点击定位
+    ///   SliderSetting 标签+当前值，滑条支持拖动与点击定位；点右侧数值文本进入手动输入（Enter 提交 / Esc 取消）
     ///   EnumSetting   下拉框，展开后逐项点选
     ///   TextSetting   输入框，点击进入编辑（Esc 取消 / Enter 提交）
     ///   KeybindSetting 按钮，点击后捕获任意键（Esc 解绑为该键位空）
@@ -35,8 +35,7 @@ namespace Live.GUI
 
         private static bool IsVisible(Live.Core.Setting s)
         {
-            if (s == null) return false;
-            return s.Visible == null || s.Visible();
+            return s != null && s.IsVisible();
         }
 
         internal static float Measure(GuiContext ctx, string owner, System.Collections.Generic.IReadOnlyList<Live.Core.Setting> settings)
@@ -161,11 +160,50 @@ namespace Live.GUI
             if (Hit(ctx, area, mouse, interactive)) setting.Value = !setting.Value;
         }
 
+        /// <summary>
+        /// 滑条 + 右侧数值。拖动/点击滑轨照旧；点数值文本进入手动输入——复用 GuiContext 的编辑态
+        /// （与 TextSetting 同一套 Enter 提交/Esc 取消/点别处提交），起始文本是裸数字并全选，
+        /// 因此「点 + 直接打字」即可精确到任意值。编辑期间 ClickGuiManager.CapturingKey 为真，
+        /// 模块热键整段被吞掉（Plugin.cs:105）。
+        /// </summary>
         private static void DrawSlider(GuiContext ctx, SliderSetting setting, string owner, Rect area,
             Rect valueRect, Vector2 mouse, bool interactive)
         {
-            Draw.TextScrolled(valueRect, setting.DisplayValue, GuiStyles.Right, Theme.Text,
-                owner + "/" + setting.Key + "/value", interactive && area.Contains(mouse));
+            bool editing = ctx.IsEditing(setting);
+            float fieldHeight = Theme.TextBoxHeight;
+            Rect field = new Rect(valueRect.x, area.y + (Rh - fieldHeight) * 0.5f, valueRect.width, fieldHeight);
+
+            float caretScroll = 0f;
+            if (editing)
+            {
+                caretScroll = DrawEditField(ctx, field, ctx.EditBuffer);
+            }
+            else
+            {
+                bool hovered = interactive && valueRect.Contains(mouse);
+                Draw.TextScrolled(valueRect, setting.DisplayValue, GuiStyles.Right,
+                    hovered ? Theme.Enabled : Theme.Text,
+                    owner + "/" + setting.Key + "/value", hovered);
+
+                if (Hit(ctx, valueRect, mouse, interactive))
+                {
+                    ctx.EditTarget = setting;
+                    ctx.EditBuffer = setting.EditText;
+                    ctx.EditCaret = ctx.EditBuffer.Length;
+                    ctx.EditFrame = Time.frameCount;
+                    ClickGuiManager.SelectAll = true; // 全选：第一次输入即替换旧值
+                    editing = true;
+                }
+            }
+
+            // 编辑中再点一下数值框：收拢选区并把光标落到点击处（不重置缓冲区）。
+            if (editing && Hit(ctx, field, mouse, interactive))
+            {
+                ctx.EditCaret = CaretFromMouse(ctx.EditBuffer ?? string.Empty, GuiStyles.Left,
+                    mouse.x - ValueTextRect(field).x + caretScroll);
+                ctx.EditFrame = Time.frameCount;
+                ClickGuiManager.SelectAll = false;
+            }
 
             float trackHeight = Mathf.Max(Theme.OutlineWidth * 2f, Rh * 0.42f);
             Rect track = new Rect(area.x + Pad, area.y + Rh + (Rh * 0.95f - trackHeight) * 0.5f,
@@ -231,54 +269,75 @@ namespace Live.GUI
         private static void DrawText(GuiContext ctx, string owner, TextSetting setting, Rect area, Rect valueRect,
             Vector2 mouse, bool interactive)
         {
-            bool editing = ReferenceEquals(ctx.EditingText, setting);
+            bool editing = ctx.IsEditing(setting);
             float fieldHeight = Theme.TextBoxHeight;
             Rect field = new Rect(valueRect.x, area.y + (Rh - fieldHeight) * 0.5f, valueRect.width, fieldHeight);
 
-            Draw.Fill(field, Theme.WithAlpha(Color.black, 0.6f));
-            Draw.Border(field, editing ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f), Theme.OutlineWidth);
-
-            string text = editing ? (ctx.EditBuffer ?? string.Empty) : setting.Value;
-            Rect textRect = new Rect(field.x + Theme.Padding, field.y,
-                Mathf.Max(0f, field.width - Theme.Padding * 3f), field.height);
-            // 编辑中：Ctrl+A 全选时整行铺强调色底，文字仍静态绘制（滚动会和光标打架）。
-            if (editing && ClickGuiManager.SelectAll)
-                Draw.Fill(textRect, Theme.WithAlpha(Theme.Accent, 0.35f));
-
-            float caretX = 0f;
             float caretScroll = 0f;
             if (editing)
             {
-                // 编辑态自己维护光标：caret 落在 EditCaret 处，超出可见宽度时整行左移（滚动由 caret 驱动）。
-                int caret = Mathf.Clamp(ctx.EditCaret, 0, text.Length);
-                caretX = Draw.Measure(text.Substring(0, caret), GuiStyles.Left).x;
-                float viewWidth = Mathf.Max(1f, textRect.width - Theme.OutlineWidth * 2f);
-                caretScroll = Mathf.Max(0f, caretX + Theme.OutlineWidth * 2f - viewWidth);
-
-                Draw.TextOffset(textRect, text, GuiStyles.Left, Theme.Text, caretScroll);
-                Draw.Caret(new Rect(textRect.x + caretX - caretScroll + Theme.OutlineWidth, textRect.y + Rh * 0.12f,
-                    Mathf.Max(1f, Theme.OutlineWidth), Mathf.Max(1f, textRect.height - Rh * 0.24f)), Theme.Enabled);
+                caretScroll = DrawEditField(ctx, field, ctx.EditBuffer);
             }
             else
             {
-                Draw.TextScrolled(textRect, text, GuiStyles.Left, Theme.Text,
+                Draw.Fill(field, Theme.WithAlpha(Color.black, 0.6f));
+                Draw.Border(field, Theme.WithAlpha(Theme.TextDim, 0.6f), Theme.OutlineWidth);
+                Draw.TextScrolled(ValueTextRect(field), setting.Value, GuiStyles.Left, Theme.Text,
                     owner + "/" + setting.Key + "/field", interactive && field.Contains(mouse));
             }
 
-            if (Hit(ctx, field, mouse, interactive) || Hit(ctx, new Rect(area.x + Pad, area.y, area.width - Pad * 2f, Rh), mouse, interactive))
+            if (!Hit(ctx, field, mouse, interactive) &&
+                !Hit(ctx, new Rect(area.x + Pad, area.y, area.width - Pad * 2f, Rh), mouse, interactive))
+                return;
+
+            // 已经在编辑这一项：单击只挪光标，绝不把缓冲区重置回已存值（旧版点一下就吞掉已输入内容）。
+            if (!editing)
             {
-                // 已经在编辑这一项：单击只挪光标，绝不把缓冲区重置回已存值（旧版点一下就吞掉已输入内容）。
-                if (!editing)
-                {
-                    ctx.EditingText = setting;
-                    ctx.EditBuffer = setting.Value ?? string.Empty;
-                    caretScroll = 0f;
-                }
-                ctx.EditCaret = CaretFromMouse(ctx.EditBuffer ?? string.Empty, GuiStyles.Left,
-                    mouse.x - textRect.x + caretScroll);
+                ctx.EditTarget = setting;
+                ctx.EditBuffer = setting.Value ?? string.Empty;
+                ctx.EditCaret = ctx.EditBuffer.Length;
                 ctx.EditFrame = Time.frameCount;
                 ClickGuiManager.SelectAll = false;
+                caretScroll = 0f;
             }
+            ctx.EditCaret = CaretFromMouse(ctx.EditBuffer ?? string.Empty, GuiStyles.Left,
+                mouse.x - ValueTextRect(field).x + caretScroll);
+            ctx.EditFrame = Time.frameCount;
+            ClickGuiManager.SelectAll = false;
+        }
+
+        /// <summary>输入框里可写文字的矩形（左右各留边距，caret 不会压描边）。</summary>
+        private static Rect ValueTextRect(Rect field)
+        {
+            return new Rect(field.x + Theme.Padding, field.y,
+                Mathf.Max(0f, field.width - Theme.Padding * 3f), field.height);
+        }
+
+        /// <summary>
+        /// 编辑态输入框的绘制（TextSetting 与滑条数值共用）：底色 + 强调描边 + 缓冲区 + 闪烁 caret。
+        /// 返回 caret 的横向滚动量，供「编辑中点击」把鼠标 x 换算回字符索引。
+        /// </summary>
+        private static float DrawEditField(GuiContext ctx, Rect field, string buffer)
+        {
+            Draw.Fill(field, Theme.WithAlpha(Color.black, 0.6f));
+            Draw.Border(field, Theme.Accent, Theme.OutlineWidth);
+
+            string text = buffer ?? string.Empty;
+            Rect textRect = ValueTextRect(field);
+            // 编辑中：Ctrl+A 全选时整行铺强调色底，文字仍静态绘制（滚动会和光标打架）。
+            if (ClickGuiManager.SelectAll)
+                Draw.Fill(textRect, Theme.WithAlpha(Theme.Accent, 0.35f));
+
+            // 编辑态自己维护光标：caret 落在 EditCaret 处，超出可见宽度时整行左移（滚动由 caret 驱动）。
+            int caret = Mathf.Clamp(ctx.EditCaret, 0, text.Length);
+            float caretX = Draw.Measure(text.Substring(0, caret), GuiStyles.Left).x;
+            float viewWidth = Mathf.Max(1f, textRect.width - Theme.OutlineWidth * 2f);
+            float caretScroll = Mathf.Max(0f, caretX + Theme.OutlineWidth * 2f - viewWidth);
+
+            Draw.TextOffset(textRect, text, GuiStyles.Left, Theme.Text, caretScroll);
+            Draw.Caret(new Rect(textRect.x + caretX - caretScroll + Theme.OutlineWidth, textRect.y + Rh * 0.12f,
+                Mathf.Max(1f, Theme.OutlineWidth), Mathf.Max(1f, textRect.height - Rh * 0.24f)), Theme.Enabled);
+            return caretScroll;
         }
 
         /// <summary>把框内 x 坐标换成最近的字符边界索引（单击定位光标；空串/越界自然落在 0 或末尾）。</summary>

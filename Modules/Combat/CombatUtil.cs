@@ -73,6 +73,18 @@ namespace Live.Modules.Combat
             }
         }
 
+        /// <summary>Ground 层的层号（=2 不成立时 NameToLayer 返回 -1，用 -2 作「未取」哨兵）。</summary>
+        private static int _groundLayer = -2;
+
+        private static int GroundLayer
+        {
+            get
+            {
+                if (_groundLayer == -2) _groundLayer = LayerMask.NameToLayer("Ground");
+                return _groundLayer;
+            }
+        }
+
         internal static bool InShootMask(int layer)
         {
             return (ShootMask & (1 << layer)) != 0;
@@ -133,6 +145,26 @@ namespace Live.Modules.Combat
         }
 
         /// <summary>
+        /// 瞄准点 + 「这一发真的能扣到血」的碰撞体门禁。游戏扣血只认**命中碰撞体自己所在
+        /// GameObject** 上的 BuildingEntity：
+        ///   · TurretScript::Shoot IL_01fb-0207：hit.collider.TryGetComponent&lt;BuildingEntity&gt;(out V_6)，
+        ///     brfalse IL_031c —— 拿不到就跳到「只有 Ground 方块才 DamageBlock」的分支，装饰物一点血都不掉；
+        ///   · Body::Attack IL_08a8-08b4：hit.transform.TryGetComponent&lt;BuildingEntity&gt;(out V_19)，同一条。
+        /// 所以「BuildingEntity 挂父物体、可命中碰撞体挂子物体」这类目标有 health 却打不坏（子弹打在子物体
+        /// 碰撞体上，TryGetComponent 为空）。这种候选必须在选靶阶段就丢掉，否则本模块只是对着它空放。
+        /// collider 为空 / 不在射线层 / 命中体不带自己的 BuildingEntity 时返回 false。
+        /// </summary>
+        internal static bool TryAimPointBuilding(Collider2D col, Vector2 muzzle, out Vector2 point)
+        {
+            point = default(Vector2);
+            Collider2D shot = ShotCollider(col);
+            if (shot == null) return false;
+            if (shot.GetComponent<BuildingEntity>() == null) return false;
+            point = AimPoint(shot, muzzle);
+            return true;
+        }
+
+        /// <summary>
         /// 视线检查（照抄 AimTargets.LineBlocked / Body::Attack IL_0582-0595）：只被 Ground 挡。
         /// 命中点落在瞄点 LineTolerance 内 → 目标自己贴着的墙/天花板；命中物属于目标自己的层级 → 目标自身
         /// 就在 Ground 层（shadecrawler 这类）。两条都放行。
@@ -174,6 +206,47 @@ namespace Live.Modules.Combat
             return true;
         }
 
+        /// <summary>
+        /// 弹道视线检查：用 TurretScript::Shoot 自己那条射线的层（Ground/Body/Limb/Descriptor，
+        /// IL_0011-003c，与 ShootMask 同源），也就是子弹真正会撞上的东西。
+        ///
+        /// 为什么不能用 LineBlocked：那是 Body::Attack 的近战视线（IL_0582-0595，GetMask 只传 "Ground"），
+        /// 只挡地形、挡不住中间站着的生物/肢体/可命中装饰物 —— 隔着人开枪时「看得见」但子弹打在别人身上。
+        /// 打枪按子弹 mask 判，穿墙（Ground 方块）/隔人都不再出手。
+        ///
+        /// 两条豁免与 LineBlocked 相同，但 Tolerance 只对 Ground 生效：瞄点 0.35m 内的 Ground 命中是目标
+        /// 贴着的安装面（地板/墙），放行；同样的距离上出现 Body/Limb/Descriptor 命中就是遮挡，一律拦。
+        /// 目标自身的层级（本体/子物体/父链）永远放行，否则线会撞在目标自己身上。
+        /// </summary>
+        internal static bool LineBlockedShot(Vector2 origin, Vector2 point, Transform owner)
+        {
+            int mask = ShootMask;
+            if (mask == 0) return false;
+            int count = Physics2D.LinecastNonAlloc(origin, point, HitBuffer, mask);
+            float tolSqr = LineTolerance * LineTolerance;
+            int ground = GroundLayer;
+            for (int i = 0; i < count; i++)
+            {
+                RaycastHit2D hit = HitBuffer[i];
+                if (hit.collider == null) continue;
+                if (Owned(owner, hit.collider.transform)) continue;
+                if (ground >= 0 && hit.collider.gameObject.layer == ground && (hit.point - point).sqrMagnitude <= tolSqr) continue;
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>Better 的弹道版：距离上限 + 更近 + （needLos 时）LineBlockedShot 不挡。给打枪的模块用。</summary>
+        internal static bool BetterShot(Vector2 from, Vector2 point, Transform owner, bool needLos, ref float bestSqr)
+        {
+            Vector2 to = point - from;
+            float sqr = to.sqrMagnitude;
+            if (sqr <= 0.0001f || sqr >= bestSqr) return false;
+            if (needLos && LineBlockedShot(from, point, owner)) return false;
+            bestSqr = sqr;
+            return true;
+        }
+
         // ── 出手 ────────────────────────────────────────────────────
 
         /// <summary>
@@ -209,6 +282,27 @@ namespace Live.Modules.Combat
             // 近战方向 = (targetLookPos - limbs[1]).normalized（Body::Attack IL_00be-00e8），
             // 不写 targetLookPos 就成了朝鼠标方向空挥，所以「转向目标」关掉时近战直接不出手。
             if (!turn) return false;
+            Look(body, point);
+            body.UseItemInHand();
+            return true;
+        }
+
+        /// <summary>
+        /// 空手出手（AutoBreak「空手也破坏」用）。走 Body::UseItemInHand() 的空手分支：
+        ///   IL_0007 conscious → IL_0011 HoldingItem(handSlot) brfalse IL_005d → Body::DoUnarmedAttack()。
+        /// 也就是游戏自己的空手攻击，不是本模块另造一套：DoUnarmedAttack 组一个 AttackInfo
+        /// （IL_0008 damage 30、IL_0013 structuralDamage 20、IL_001e distance 4.5、IL_0034 cooldown 0.2、
+        /// IL_005a piercing false）再调 Body::Attack；Body::Attack 是 BuildingEntity::set_health 的写点之一
+        /// （AsmScan calls "BuildingEntity::set_health" 列出 Body::Attack），所以空手真能打掉建筑血量。
+        /// 门禁：conscious（IL_0008）+ attackCooldown &lt;= 0（Body::Attack IL_000c-0016）+ 必须转向目标，
+        /// 因为挥击方向 = (targetLookPos - limbs[1]).normalized（IL_00be-00e8），不转就是朝鼠标空挥。
+        /// </summary>
+        internal static bool TryAttackEmptyHands(Body body, Vector2 point, bool turn)
+        {
+            if (body == null) return false;
+            if (!body.conscious) return false;
+            if (!turn) return false;
+            if (body.attackCooldown > 0f) return false;
             Look(body, point);
             body.UseItemInHand();
             return true;

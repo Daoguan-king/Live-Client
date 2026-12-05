@@ -167,7 +167,8 @@ namespace Live.Modules.Combat
 
                 // 生物瞄胸口（与 AimTargets 的 HeightOffset 同一规则），四肢在 Limb/Body 层，射线打得到。
                 Vector2 p = (Vector2)b.transform.position + Vector2.up * CombatUtil.HeightOffset;
-                if (!CombatUtil.Better(from, p, b.transform, true, ref bestSqr)) continue;
+                // 杀戮光环用枪开火，视线判据必须与子弹一致（四层 mask），不能沿用近战那条只挡地形的视线。
+                if (!CombatUtil.BetterShot(from, p, b.transform, true, ref bestSqr)) continue;
 
                 point = p;
                 found = true;
@@ -187,7 +188,7 @@ namespace Live.Modules.Combat
 
                 Vector2 p;
                 if (!CombatUtil.TryAimPoint(col, from, out p)) continue;   // 不在射线层的 collider 打不中，跳过
-                if (!CombatUtil.Better(from, p, t, true, ref bestSqr)) continue;
+                if (!CombatUtil.BetterShot(from, p, t, true, ref bestSqr)) continue;
 
                 point = p;
                 found = true;

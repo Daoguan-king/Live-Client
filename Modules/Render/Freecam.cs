@@ -15,8 +15,13 @@ namespace Live.Modules.Render
     /// 相机是怎么被从 body 上摘下来的：
     ///   · PlayerCamera::HandleCameraPosition 的 IL_019c-01c1：PlayerCamera.isFreecam 为真时
     ///     target = ConsoleScript.instance.freecamPos（Vector2 隐式转 Vector3）、lookOffset = 0、speed /= 4；
-    ///     IL_022a-0234 再用 Vector2.Lerp 把 transform.position 拉向 target，并按 WorldGeneration 宽高
-    ///     与 Camera.main.orthographicSize 钳制到地图内。⇒ isFreecam 一置真，相机就不再跟随本体。
+    ///     IL_022a-0234 再用 Vector2.Lerp 把 transform.position 拉向 target。⇒ isFreecam 一置真，相机就不再跟随本体。
+    ///   · 相机钳制（IL_0239-02ce，落在 transform.position 上，不在 freecamPos 上）：
+    ///       limitY = WorldGeneration.world.height * 0.5 - Camera.main.orthographicSize
+    ///       limitX = WorldGeneration.world.width  * 0.5 - Camera.main.orthographicSize * Camera.main.aspect
+    ///     IL_0293-02bc 对 position.y / position.x 各做一次 Mathf.Clamp(v, -limit, +limit)，范围关于原点对称。
+    ///     坐标系原点即地图中心：ConsoleScript::ParsePosition 的 IL_0058-0095 用
+    ///     Random.Range(-1,1) * world.halfWidth / halfHeight 取随机点，不存在任何偏移量。
     ///   · ConsoleScript::Update 的 IL_0090-0176：isFreecam 为真时读方向键（273/274/275/276，Shift=304 加速）
     ///     累加到 freecamPos。⇒ 本模块只做两件事：置 PlayerCamera.isFreecam = true，并用 WASD 直接写 freecamPos。
     ///
@@ -27,6 +32,13 @@ namespace Live.Modules.Render
     ///   · 所以冻结本体只需 Body.forceNoMovement = true（游戏自己的过场冻结机制，唯一写点是
     ///     BlueHeart / EndLabScript / WorldGeneration 等过场协程）；同时每帧清 moveDir 兜底。
     ///   · 本模块从不写 rb.velocity / gravityScale / Time.timeScale，这三项没有需要还原的状态。
+    ///
+    /// 已修的 Bug（边界不同步）：freecamPos 是**未钳制**的目标点 —— 游戏自己的箭头键输入（ConsoleScript::Update
+    ///   IL_0090-0176）和本模块的 WASD 都往它上面累加，而 transform.position 却在上面那段里被钳到 ±limit。
+    ///   于是出窍后按到地图边缘，相机停在 ±limit 不再前进，freecamPos 却继续往界外跑：操纵与视野错位，
+    ///   而且这段偏移会一直累积，越往界外按偏得越远。现在 Tick 每帧把 freecamPos 回钳到同一范围
+    ///   （ClampToCameraBounds，范围逐帧由 WorldGeneration + Camera.main 现取，与游戏 IL 同一表达式、
+    ///   同一坐标系，不硬编码 0..width），越界那一帧就把目标点钉回边界值，相机 Lerp 的终点因此和钳制后的位置一致。
     ///
     /// 已修的 Bug：旧版 SuppressAfterInput 只要 Active 就冻结（不看是否已 Engage），而 Engage 又无条件调
     ///   CaptureBody 重新采样 forceNoMovement。OnEnable 到第一次 Tick 之间只要 HandleInput 跑过一次，
@@ -147,10 +159,37 @@ namespace Live.Modules.Render
                     delta.y *= _vertical.ValueF * Time.unscaledDeltaTime;
                     console.freecamPos += delta;
                 }
+
+                // 回写：相机 transform 被游戏钳在 ±limit 内，freecamPos 不受约束 —— 到边界后继续按方向键
+                // 目标点会一直往界外漂，画面却停住。这里每帧把目标点钉回同一范围（含游戏自己箭头键写进去的值）。
+                // 未越界时 Vector2 的 != 走近似相等，不会每帧无谓写字段。
+                Vector2 bounded = ClampToCameraBounds(console.freecamPos);
+                if (bounded != console.freecamPos) console.freecamPos = bounded;
             }
 
             Freeze(camera.body);
             RecordTrail(camera.transform.position);
+        }
+
+        /// <summary>
+        /// 把自由相机目标点回钳到 PlayerCamera::HandleCameraPosition 用的同一范围（IL_0239-02ce）：
+        ///   limitY = WorldGeneration.world.height * 0.5 - Camera.main.orthographicSize
+        ///   limitX = WorldGeneration.world.width  * 0.5 - Camera.main.orthographicSize * Camera.main.aspect
+        /// 表达式与游戏逐字一致（世界坐标以地图中心为原点，ParsePosition 的 random 分支可证），
+        /// 范围每帧现取 —— orthographicSize 被别的模块（如 Fov）改动时也自动同源，不硬编码 0..width。
+        /// 只算数，不写任何游戏字段；world / 主相机缺失时原样返回（换图/进菜单期间不做无依据的钳制）。
+        /// </summary>
+        private static Vector2 ClampToCameraBounds(Vector2 pos)
+        {
+            WorldGeneration world = WorldGeneration.world;
+            Camera view = Camera.main;
+            if (world == null || view == null) return pos;
+
+            float limitY = world.height * 0.5f - view.orthographicSize;
+            float limitX = world.width * 0.5f - view.orthographicSize * view.aspect;
+            pos.y = Mathf.Clamp(pos.y, -limitY, limitY);
+            pos.x = Mathf.Clamp(pos.x, -limitX, limitX);
+            return pos;
         }
 
         private void Engage(PlayerCamera camera)

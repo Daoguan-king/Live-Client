@@ -242,20 +242,29 @@ namespace Live.Modules.Render
             _items = Add(new BoolSetting("items", L.T("物品", "Items"), true));
             _itemColor = Add(new ColorSetting("itemColor", L.T("物品颜色", "Item color"), Theme.Hex("#FFD24A")));
             _carried = Add(new BoolSetting("carried", L.T("显示身上/背包物品", "Show carried/backpack items"), false));
+            // 依赖声明（Core/Settings.cs 的 Setting.DependsOn）：父开关关掉后，子项在设置面板里隐藏且不占行高，
+            // 值照旧保存在配置里，重新打开父开关即恢复。
+            _itemColor.DependsOn(_items);
+            _carried.DependsOn(_items);
 
             _bodies = Add(new BoolSetting("bodies", L.T("生物", "Creatures"), true));
             _bodyColor = Add(new ColorSetting("bodyColor", L.T("生物颜色", "Creature color"), Theme.Hex("#FF5A5A")));
+            _bodyColor.DependsOn(_bodies);
 
             _traps = Add(new BoolSetting("traps", L.T("陷阱", "Traps"), true));
             _trapColor = Add(new ColorSetting("trapColor", L.T("陷阱颜色", "Trap color"), Theme.Hex("#FF9F43")));
             // 默认关：多一列读数会挤掉 170px 标签里的陷阱名，只有想看冷却的玩家才打开。
             _trapCooldown = Add(new BoolSetting("trapCooldown", L.T("陷阱冷却时间", "Trap cooldown"), false));
+            _trapColor.DependsOn(_traps);
+            _trapCooldown.DependsOn(_traps);
 
             _players = Add(new BoolSetting("players", L.T("玩家（本体标记）", "Players (self marker)"), false));
             _playerColor = Add(new ColorSetting("playerColor", L.T("玩家颜色", "Player color"), Theme.Hex("#00D9FF")));
+            _playerColor.DependsOn(_players);
 
             _containers = Add(new BoolSetting("containers", L.T("容器", "Containers"), true));
             _containerColor = Add(new ColorSetting("containerColor", L.T("容器颜色", "Container color"), Theme.Hex("#C08BFF")));
+            _containerColor.DependsOn(_containers);
 
             // 特殊水晶（第七层起生成的那种）：效果名由 EntityCache.Crystals 预先拼好，这里只负责画。
             // 做成 Esp 的子开关而不是独立模块：它复用 EntityCache 的 0.5s 快照、Esp 的范围/投影/标签尺寸，
@@ -264,6 +273,8 @@ namespace Live.Modules.Render
             _crystalColor = Add(new ColorSetting("crystalColor", L.T("水晶颜色", "Crystal color"), Theme.Hex("#4DE1FF")));
             _crystalThroughWall = Add(new BoolSetting("crystalThroughWall",
                 L.T("水晶穿透墙体", "Crystals through walls"), true));
+            _crystalColor.DependsOn(_crystals);
+            _crystalThroughWall.DependsOn(_crystals);
 
             _range = Add(new SliderSetting("range", L.T("范围", "Range"), 60.0, 5.0, 150.0, 0, " m"));
 
@@ -271,6 +282,12 @@ namespace Live.Modules.Render
             _healthColor = Add(new ColorSetting("healthColor", L.T("血条颜色", "Health color"), Theme.Hex("#00D900")));
             _healthWidth = Add(new SliderSetting("healthWidth", L.T("血条宽度", "Bar width"), 26.0, 6.0, 80.0, 0, " px"));
             _healthHeight = Add(new SliderSetting("healthHeight", L.T("血条高度", "Bar height"), 3.0, 1.0, 8.0, 0, " px"));
+            // 血条只画在生物/敌对生物的方框上（Esp.cs:364、366 传 health=true，509 才读 _health），
+            // 所以整个血条组挂在「生物」下；颜色/宽高再挂在自己的父开关下（链式求值）。
+            _health.DependsOn(_bodies);
+            _healthColor.DependsOn(_health);
+            _healthWidth.DependsOn(_health);
+            _healthHeight.DependsOn(_health);
         }
 
         public override string Name => "Esp";

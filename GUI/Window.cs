@@ -52,8 +52,14 @@ namespace Live.GUI
         internal string OpenEnum;
         internal string DragSlider;
 
-        internal TextSetting EditingText;
+        /// <summary>当前进入编辑态的设置项：TextSetting（文本）或 SliderSetting（数值直接输入），同一时刻只有一个。</summary>
+        internal Live.Core.Setting EditTarget;
         internal string EditBuffer = string.Empty;
+
+        internal bool IsEditing(Live.Core.Setting setting)
+        {
+            return setting != null && ReferenceEquals(EditTarget, setting);
+        }
 
         /// <summary>编辑态光标索引（0..EditBuffer.Length）：方向键/Home/End/Delete 与插入都靠它。</summary>
         internal int EditCaret;
@@ -116,7 +122,7 @@ namespace Live.GUI
             ExpandedColors.Clear();
             DragSlider = null;
             DragWindow = null;
-            EditingText = null;
+            EditTarget = null;
             EditBuffer = string.Empty;
             EditCaret = 0;
             Capture = CaptureKind.None;

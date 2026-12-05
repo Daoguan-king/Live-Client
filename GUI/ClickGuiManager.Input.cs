@@ -116,10 +116,12 @@ namespace Live.GUI
                 return;
             }
 
+            // 隐藏项不再吃键盘：父开关把正在编辑的设置项隐藏时（模块代码直接改父项），放弃这次编辑。
+            if (_ctx.EditTarget != null && !_ctx.EditTarget.IsVisible()) CancelEdit();
+
             if (e.type != EventType.KeyDown) return;
 
-            TextSetting editing = _ctx.EditingText;
-            if (editing == null)
+            if (_ctx.EditTarget == null)
             {
                 // 没有捕获、也不在编辑：ESC 直接关掉 GUI（与开关键等价）。
                 // 捕获态（上方）与编辑态（下方）都各自消费 ESC，不会被这里截走。
@@ -155,16 +157,13 @@ namespace Live.GUI
             switch (e.keyCode)
             {
                 case KeyCode.Escape:
-                    // 取消编辑：丢弃缓冲区，不写回 Setting.Value。
-                    _ctx.EditingText = null;
-                    _ctx.EditBuffer = string.Empty;
-                    _ctx.EditCaret = 0;
-                    SelectAll = false;
+                    // 取消编辑：丢弃缓冲区，不写回 Setting.Value（滑条也保持原值）。
+                    CancelEdit();
                     e.Use();
                     return;
                 case KeyCode.Return:
                 case KeyCode.KeypadEnter:
-                    CommitText();
+                    CommitEdit();
                     e.Use();
                     return;
                 case KeyCode.LeftArrow:
@@ -241,13 +240,13 @@ namespace Live.GUI
             _ctx.EditCaret = caret + insert.Length;
         }
 
-        /// <summary>点击到别处：提交文本输入、取消未完成的键位捕获。</summary>
+        /// <summary>点击到别处：提交正在编辑的值（文本/滑条数值）、取消未完成的键位捕获。</summary>
         private void HandleClickAway(Event e)
         {
             if (e.type != EventType.MouseDown) return;
             if (Time.frameCount == _ctx.EditFrame && Time.frameCount == _ctx.CaptureFrame) return;
 
-            if (_ctx.EditingText != null && Time.frameCount != _ctx.EditFrame) CommitText();
+            if (_ctx.EditTarget != null && Time.frameCount != _ctx.EditFrame) CommitEdit();
             if (_ctx.Capture != CaptureKind.None && Time.frameCount != _ctx.CaptureFrame)
             {
                 _ctx.Capture = CaptureKind.None;
@@ -255,11 +254,24 @@ namespace Live.GUI
             }
         }
 
-        private void CommitText()
+        /// <summary>
+        /// 提交编辑：TextSetting 原样写回文本；SliderSetting 走 SetFromText（非数字保持原值、
+        /// 越界由 Value 的 setter 钳到 [Min, Max]）。两条路径都不会抛出。
+        /// </summary>
+        private void CommitEdit()
         {
-            TextSetting editing = _ctx.EditingText;
-            if (editing != null) editing.Value = _ctx.EditBuffer ?? string.Empty;
-            _ctx.EditingText = null;
+            Live.Core.Setting target = _ctx.EditTarget;
+            string buffer = _ctx.EditBuffer ?? string.Empty;
+            if (target is TextSetting text) text.Value = buffer;
+            else if (target is SliderSetting slider) slider.SetFromText(buffer);
+
+            CancelEdit();
+        }
+
+        /// <summary>丢弃编辑态（不写回值）：Esc、隐藏、关闭 GUI 都走这里。</summary>
+        private void CancelEdit()
+        {
+            _ctx.EditTarget = null;
             _ctx.EditBuffer = string.Empty;
             _ctx.EditCaret = 0;
             SelectAll = false;

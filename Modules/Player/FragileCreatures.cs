@@ -48,15 +48,18 @@ namespace Live.Modules.Player
     ///   · 扫描用 PlayerUtil.All&lt;T&gt;()（Object::FindObjectsOfType），未激活的 GameObject 不在结果里：
     ///     远处/未唤醒的敌人会在激活后的下一个 0.5s 拍被钳上，之前那一小段时间是正常血量。
     ///   · 恢复：每只被钳实体在第一次钳制前记录 health 原值（Dictionary&lt;InstanceID, 原值&gt;），
-    ///     在模块关闭 / 目标被移出名单时写回；实体被销毁（Unity 假 null）时丢弃记录。
+    ///     在名单变化（移出 / 清空）或模块关闭时立刻写回；实体被销毁（Unity 假 null）时丢弃记录。
     ///     记录只保留一份原值，重复钳制不会把 1 当成原值（幂等）；销毁的实体在下一拍清掉，不持有引用。
+    ///   · 空名单 = 没有目标，不是「全部动物」：IdPicker 的「清空」唯一结果就是空名单，而清空必须等号于
+    ///     「立即把所有被改写的血量写回原值」。若空名单仍表示「全部 animal」，清空后同一拍 Apply 就会把
+    ///     它们重新钳回去——这是旧实现的漏洞（清空看着像没恢复）。
     ///
     /// 目标选择：IdPicker（Live/Modules/Misc/IdPicker.cs，internal 静态类，未改动）——
     ///   分类下拉是「动物」/「其他实体」，条目下拉是该类里出现过的 prefab id，显示为本地化名。
     ///   候选来自当前场景里真实存在的 BuildingEntity（游戏没有建筑 prefab 注册表：types 'Building|Prefab|Database|Spawn'
     ///   只返回 BuildingEntity、CaveTickSpawner（+ 其 &lt;SpawnSpiders&gt;d__3）、GuardSpawner，都不含 prefab 列表），
     ///   所以进新层、遇到新生物时列表会自动重建。
-    ///   名单为空 = 全部 animal == true 的实体（默认行为）；非空 = 只处理命中的 id（也接受命中本地化名）。
+    ///   名单非空 = 只处理命中的 id（也接受命中本地化名）；名单为空 = 没有目标（清空即恢复）。
     /// </summary>
     public sealed class FragileCreatures : ModuleBase
     {
@@ -73,7 +76,8 @@ namespace Live.Modules.Player
 
         private const float Interval = 0.5f;
 
-        private static string[] Selected = new string[0];
+        /// <summary>上一次看到的名单快照；Sync 靠它判断「名单变了没有」。</summary>
+        private string[] _selected = new string[0];
 
         private readonly TextSetting _targets;
         private readonly IdPicker _pick;
@@ -112,19 +116,21 @@ namespace Live.Modules.Player
             "每 0.5s 扫描一次场景里的 BuildingEntity；已经是下限或更低的不会被抬高（抬高等于替敌人回血）。" +
             "目标用选择器维护：先选分类（动物 / 其他实体），再选条目，按「加入 / 移出」维护，「清空」一次清掉；" +
             "候选项来自当前场景里真实存在的实体（进新层、遇到新生物时自动重建），显示名是游戏本地化名。" +
-            "名单为空时默认处理所有 animal 标记为真的动物；名单非空时只处理命中的 prefab id。" +
-            "首次钳制前记录每只生物的原值；关闭模块或把目标移出名单时写回，实体被销毁时丢弃记录（重复钳制不会把 1 当原值）。" +
+            "只处理名单里命中的 prefab id；名单为空（包括点「清空」）时没有任何目标。" +
+            "首次钳制前记录每只生物的原值；把目标移出名单、点「清空」或关闭模块时立即写回原值并把记录移出字典，" +
+            "实体被销毁时丢弃记录（重复钳制不会把 1 当原值，重复清空也不会重复写）。" +
             "不覆盖 indestructible（打不死）的实体；血量不在 BuildingEntity 上的对象不在本模块范围内。",
             "Clamps selected creatures down to a safe floor: 1 HP for ordinary creatures (any hit kills); 200.01 HP for " +
             "traders, because TraderScript treats health >= 200 as alive and a 1 HP trader turns itself into a corpse. " +
             "Every 0.5s the scene's BuildingEntity components are scanned; health at or below the floor is never raised back " +
             "(raising would heal the enemy). Targets use the picker: pick a category (animals / other entities), pick an entry, " +
             "then Add / Remove; entries come from entities actually present in the scene (rebuilt when a new layer spawns new " +
-            "creatures) and are shown under their localized name. An empty list means every entity with the animal flag; a " +
-            "non-empty list restricts the module to the matching prefab ids. The original health is recorded before the first " +
-            "clamp and written back when the module is disabled or the target is removed; destroyed entities are dropped, and " +
-            "repeated clamping never mistakes 1 for the original. Indestructible entities are skipped, and anything whose health " +
-            "does not live on BuildingEntity is out of scope.");
+            "creatures) and are shown under their localized name. Only ids matching the list are processed; an empty list " +
+            "(including right after Clear) means no targets at all. The original health is recorded before the first clamp and " +
+            "written back immediately when the target is removed, the list is cleared, or the module is disabled, and the " +
+            "record is dropped from the dictionary; destroyed entities are dropped, repeated clamping never mistakes 1 for the " +
+            "original, and repeated clearing never writes twice. Indestructible entities are skipped, and anything whose " +
+            "health does not live on BuildingEntity is out of scope.");
 
         public override ModuleCategory Category => ModuleCategory.Player;
 
@@ -155,12 +161,30 @@ namespace Live.Modules.Player
             catch (Exception e) { PlayerLog.Once("FragileCreatures.Update", e); }
         }
 
-        /// <summary>选择器每拍同步：raw 变化才重解析，数据源签名变化才重建分组。</summary>
+        /// <summary>
+        /// 选择器每拍同步：raw 变化才重解析，数据源签名变化才重建分组。
+        /// 名单一变（「清空」按钮、上一项的「移出」、外部改写配置导致的重新 Parse、构建重建）
+        /// 就当场 Prune：被移出/被清空的目标立即写回原值，不等下一个 0.5s 的 Apply 拍。
+        /// </summary>
         private void Sync()
         {
             _pick.Sync();
-            string[] tokens = _pick.Tokens;
-            if (!ReferenceEquals(tokens, Selected)) Selected = tokens;
+            string[] tokens = _pick.Tokens ?? EmptySelection;
+            if (SameTokens(tokens, _selected)) return;
+            _selected = tokens;
+            Prune(tokens);
+        }
+
+        private static readonly string[] EmptySelection = new string[0];
+
+        /// <summary>按内容比较（IdPicker 每次变化都给新数组，但外部重建可能产生同内容副本）。</summary>
+        private static bool SameTokens(string[] a, string[] b)
+        {
+            if (a == null || b == null) return a == b;
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+                if (!string.Equals(a[i], b[i], StringComparison.OrdinalIgnoreCase)) return false;
+            return true;
         }
 
         /// <summary>0.5s 一次：扫描场景 → 更新 id 签名（供选择器重建）→ 记录原值并向下钳。</summary>
@@ -170,8 +194,10 @@ namespace Live.Modules.Player
             _scan = all ?? new BuildingEntity[0];
             RefreshIds();
 
-            string[] selected = Selected;
+            string[] selected = _selected;
             Prune(selected);
+            // 空名单 = 没有目标（清空即恢复）：不做扫描/钳制，避免清空后又被立刻钳回去。
+            if (selected.Length == 0) return;
 
             int changed = 0;
             for (int i = 0; i < _scan.Length; i++)
@@ -202,7 +228,8 @@ namespace Live.Modules.Player
 
         /// <summary>
         /// 丢弃已销毁实体的记录（Unity 销毁后 == null，下一拍就能摘掉，不长期持有引用）；
-        /// 目标被移出名单时立刻写回原值并丢弃记录。
+        /// 目标被移出名单、或名单被清空（selected 为空 = 没有目标）时立刻写回原值并丢弃记录。
+        /// 先写回再移除 ⇒ 重复清空不会重复写（幂等），写回过的值也不会被下一次钳制误当成原值。
         /// </summary>
         private void Prune(string[] selected)
         {
@@ -225,7 +252,10 @@ namespace Live.Modules.Player
             for (int i = 0; i < drop.Count; i++) _originals.Remove(drop[i]);
         }
 
-        /// <summary>模块关闭：把所有仍在的实体写回原值，然后清空记录（重复调用是空操作）。</summary>
+        /// <summary>
+        /// 模块关闭：把所有仍在的实体写回原值，然后清空记录（重复调用是空操作）。
+        /// 名单被清空的路径不靠这里——Sync 的 Prune 已经当场写回，这里只兜住「关闭」。
+        /// </summary>
         private void RestoreAll()
         {
             if (_originals.Count == 0) return;
@@ -327,7 +357,9 @@ namespace Live.Modules.Player
 
         private static bool IsTarget(BuildingEntity entity, string[] selected)
         {
-            if (selected == null || selected.Length == 0) return entity.animal;
+            // 空名单 = 没有目标。IdPicker 的「清空」唯一结果就是空名单，而清空必须等于
+            // 「立刻写回所有原值」；若空名单仍表示「全部 animal」，清空后下一拍就会被重新钳回去。
+            if (selected == null || selected.Length == 0) return false;
 
             string id = entity.id;
             if (!string.IsNullOrEmpty(id))
