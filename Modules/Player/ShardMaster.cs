@@ -15,11 +15,9 @@ namespace Live.Modules.Player
 
         public override string Name => "ShardMaster";
 
-        public override string DisplayName => Live.Core.L.T("拔片大师", "Shard Master");
+        public override string DisplayName => Live.Core.L.K("shardmaster");
 
-        public override string Description => Live.Core.L.T(
-            "拔弹片小游戏打开即完成：碎片一次性清空，小游戏自动关闭。",
-            "The shrapnel minigame finishes on open: shards are cleared and the minigame closes.");
+        public override string Description => Live.Core.L.K("shardmaster_des");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

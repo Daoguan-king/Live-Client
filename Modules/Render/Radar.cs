@@ -43,33 +43,33 @@ namespace Live.Modules.Render
 
         public Radar()
         {
-            _range = Add(new SliderSetting("range", L.T("范围", "Range"), 40.0, 1.0, 100.0, 0, " m"));
-            _posX = Add(new SliderSetting("posX", L.T("位置 X", "Position X"), 1.5, 0.0, 100.0, 1, "%"));
-            _posY = Add(new SliderSetting("posY", L.T("位置 Y", "Position Y"), 12.0, 0.0, 100.0, 1, "%"));
+            _range = Add(new SliderSetting("range", L.K("radar_range"), 40.0, 1.0, 100.0, 0, " m"));
+            _posX = Add(new SliderSetting("posX", L.K("radar_position_x"), 1.5, 0.0, 100.0, 1, "%"));
+            _posY = Add(new SliderSetting("posY", L.K("radar_position_y"), 12.0, 0.0, 100.0, 1, "%"));
             // 下限取 SizeBase：默认值 96 必须落在区间内，否则首帧就会被钳到 120 改变既有布局。
-            _size = Add(new SliderSetting("size", L.T("尺寸", "Size"), (double)SizeBase, (double)SizeBase, 520.0, 0, ""));
+            _size = Add(new SliderSetting("size", L.K("radar_size"), (double)SizeBase, (double)SizeBase, 520.0, 0, ""));
 
-            _items = Add(new BoolSetting("items", L.T("物品", "Items"), true));
-            _itemColor = Add(new ColorSetting("itemColor", L.T("物品颜色", "Item color"), Theme.Hex("#FFD24A")));
+            _items = Add(new BoolSetting("items", L.K("radar_items"), true));
+            _itemColor = Add(new ColorSetting("itemColor", L.K("radar_item_color"), Theme.Hex("#FFD24A")));
 
-            _bodies = Add(new BoolSetting("bodies", L.T("生物", "Creatures"), true));
-            _bodyColor = Add(new ColorSetting("bodyColor", L.T("生物颜色", "Creature color"), Theme.Hex("#FF5A5A")));
+            _bodies = Add(new BoolSetting("bodies", L.K("radar_creatures"), true));
+            _bodyColor = Add(new ColorSetting("bodyColor", L.K("radar_creature_color"), Theme.Hex("#FF5A5A")));
 
-            _traps = Add(new BoolSetting("traps", L.T("陷阱", "Traps"), true));
-            _trapColor = Add(new ColorSetting("trapColor", L.T("陷阱颜色", "Trap color"), Theme.Hex("#FF9F43")));
+            _traps = Add(new BoolSetting("traps", L.K("radar_traps"), true));
+            _trapColor = Add(new ColorSetting("trapColor", L.K("radar_trap_color"), Theme.Hex("#FF9F43")));
 
-            _players = Add(new BoolSetting("players", L.T("玩家（本体）", "Players (self)"), false));
-            _playerColor = Add(new ColorSetting("playerColor", L.T("玩家颜色", "Player color"), Theme.Hex("#00D9FF")));
+            _players = Add(new BoolSetting("players", L.K("radar_players_self"), false));
+            _playerColor = Add(new ColorSetting("playerColor", L.K("radar_player_color"), Theme.Hex("#00D9FF")));
 
-            _containers = Add(new BoolSetting("containers", L.T("容器", "Containers"), false));
-            _containerColor = Add(new ColorSetting("containerColor", L.T("容器颜色", "Container color"), Theme.Hex("#C08BFF")));
+            _containers = Add(new BoolSetting("containers", L.K("radar_containers"), false));
+            _containerColor = Add(new ColorSetting("containerColor", L.K("radar_container_color"), Theme.Hex("#C08BFF")));
         }
 
         public override string Name => "Radar";
 
-        public override string DisplayName => L.T("雷达", "Radar");
+        public override string DisplayName => L.K("radar");
 
-        public override string Description => L.T("小地图式实体雷达，可拖动", "Compact entity radar, draggable");
+        public override string Description => L.K("radar_des");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

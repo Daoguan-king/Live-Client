@@ -62,39 +62,24 @@ namespace Live.Modules.Combat
 
         public AutoBreak()
         {
-            _range = Add(new SliderSetting("range", L.T("范围 (m)", "Range (m)"), 6.0, 1.0, 15.0, 1));
-            _interval = Add(new SliderSetting("interval", L.T("攻击间隔", "Attack interval"), 0.25, 0.05, 2.0, 2, " s"));
-            _targets = Add(new EnumSetting("targets", L.T("目标类型", "Target type"), new[]
+            _range = Add(new SliderSetting("range", L.K("autobreak_range_m"), 6.0, 1.0, 15.0, 1));
+            _interval = Add(new SliderSetting("interval", L.K("autobreak_attack_interval"), 0.25, 0.05, 2.0, 2, " s"));
+            _targets = Add(new EnumSetting("targets", L.K("autobreak_target_type"), new[]
             {
-                L.T("全部可破坏物", "All breakables"),
-                L.T("仅危险装置", "Hazards only"),
-                L.T("仅容器", "Containers only")
+                L.K("autobreak_all_breakables"),
+                L.K("autobreak_hazards_only"),
+                L.K("autobreak_containers_only")
             }, 0));
-            _visible = Add(new BoolSetting("visibleOnly", L.T("只打视线内的", "Line of sight only"), true));
-            _turn = Add(new BoolSetting("turn", L.T("转向目标", "Turn to target"), true));
-            _empty = Add(new BoolSetting("emptyHands", L.T("空手也破坏", "Break with empty hands"), false));
+            _visible = Add(new BoolSetting("visibleOnly", L.K("autobreak_line_of_sight_only"), true));
+            _turn = Add(new BoolSetting("turn", L.K("autobreak_turn_to_target"), true));
+            _empty = Add(new BoolSetting("emptyHands", L.K("autobreak_break_with_empty_hands"), false));
         }
 
         public override string Name => "AutoBreak";
 
-        public override string DisplayName => L.T("自动破坏", "Auto Break");
+        public override string DisplayName => L.K("autobreak");
 
-        public override string Description => L.T(
-            "自动对准并攻击范围内的可破坏地面物件（陷阱、尖刺藤/地菱树、铅灌丛、物资箱等）：" +
-            "「可破坏」按 BuildingEntity 的 health / indestructible / cantHit / animal 字段判定，不按名字清单；" +
-            "瞄的碰撞体自己不带 BuildingEntity 的目标（子弹打了也不掉血）与维生舱加热器/泵/淋浴器一律不打。" +
-            "目标优先取共享快照（危险装置层 + 容器层），共享层没有的可破坏装饰物由 1s 一次的补充扫描补齐；" +
-            "枪用手里的枪开火并改写弹道方向，近战用手里的近战武器挥击（需要「转向目标」）。" +
-            "「只打视线内的」按子弹同一套层（Ground/Body/Limb/Descriptor）判定，关闭后可打被墙挡住的目标。" +
-            "「空手也破坏」开启后手里没东西也挥空手（游戏自己的空手攻击，需要「转向目标」）。",
-            "Automatically aims at and attacks breakable ground props in range (traps, spike plants, lead bushes, crates...): " +
-            "breakability is read from BuildingEntity health / indestructible / cantHit / animal, never from a name list. " +
-            "Targets whose aimed collider does not carry its own BuildingEntity (shots on them deal no damage) and the " +
-            "lifepod heater / pump / shower are skipped. Candidates come from the shared hazard and container snapshots first; " +
-            "breakable props no snapshot carries are picked up by a 1-second supplementary scan. Guns fire your own gun with the " +
-            "shot direction redirected, melee weapons swing via the game's own attack path (requires 'Turn to target'). " +
-            "'Line of sight only' uses the bullet's own layers (Ground/Body/Limb/Descriptor); turn it off to hit targets behind " +
-            "walls. 'Break with empty hands' swings the game's own unarmed attack when nothing is held (requires 'Turn to target').");
+        public override string Description => L.K("autobreak_des");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

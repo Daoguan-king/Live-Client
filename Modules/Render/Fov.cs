@@ -96,19 +96,16 @@ namespace Live.Modules.Render
 
         public Fov()
         {
-            _fov = Add(new SliderSetting("fov", L.T("视野角度", "Field of view"), 90.0, MinAngle, MaxAngle, 0, " deg"));
-            _readout = Add(new BoolSetting("readout", L.T("显示生效倍率", "Show multiplier"), true));
-            _maskScale = Add(new BoolSetting("maskScale", L.T("同步遮罩半径（视野盲区）", "Scale vision-mask radius"), true));
+            _fov = Add(new SliderSetting("fov", L.K("fov_field_of_view"), 90.0, MinAngle, MaxAngle, 0, " deg"));
+            _readout = Add(new BoolSetting("readout", L.K("fov_show_multiplier"), true));
+            _maskScale = Add(new BoolSetting("maskScale", L.K("fov_scale_vision_mask_radius"), true));
         }
 
         public override string Name => "Fov";
 
-        public override string DisplayName => L.T("视野", "Field of View");
+        public override string DisplayName => L.K("fov_2");
 
-        public override string Description => L.T(
-            "改变取景范围：滑条 60–140 表示视野角度（60° = 1.00×，90° = 1.73×，140° = 4.76×），每帧在游戏相机逻辑之后施加；" +
-            "相机上的视野外叠加层固定隐藏，视野遮罩半径可选同步，关闭立即还原。",
-            "Widens the framing: the slider is the field-of-view angle in degrees (60 = 1.00x, 90 = 1.73x, 140 = 4.76x), applied every frame after the game's own camera code. The out-of-view camera overlay is always hidden, the vision-mask radius can follow the FOV, and disabling restores everything.");
+        public override string Description => L.K("fov_des");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 
@@ -417,7 +414,7 @@ namespace Live.Modules.Render
                     _fov.Value, _appliedScale, camera.fieldOfView);
             }
 
-            if (_rewritten) text += L.T("  [被游戏改写]", "  [rewritten]");
+            if (_rewritten) text += L.K("fov_rewritten");
 
             try
             {

@@ -49,16 +49,14 @@ namespace Live.Modules.Combat
 
         public InfiniteAmmo()
         {
-            _fillEmpty = Add(new BoolSetting("fillEmpty", L.T("空弹匣也补满", "Refill empty magazines too"), true));
+            _fillEmpty = Add(new BoolSetting("fillEmpty", L.K("infiniteammo_refill_empty_magazines_too"), true));
         }
 
         public override string Name => "InfiniteAmmo";
 
-        public override string DisplayName => L.T("无限子弹", "Infinite Ammo");
+        public override string DisplayName => L.K("infiniteammo");
 
-        public override string Description => L.T(
-            "手上枪械的弹匣扣弹后立即补满，空弹匣同样补满（可关闭）。可拆卸弹匣枪按装弹时记下的弹匣真实容量补，背包里的空弹匣也会回满。只补玩家手里那把枪，不影响耐久与卡壳概率。",
-            "The gun in your hands is refilled right after a round is consumed, empty magazines included (toggleable). Detachable-magazine guns are refilled to the magazine capacity recorded when it was loaded, and empty magazines in your inventory are topped up. Only the held gun is touched; durability and jam chance stay untouched.");
+        public override string Description => L.K("infiniteammo_des");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

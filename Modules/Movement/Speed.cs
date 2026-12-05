@@ -19,16 +19,14 @@ namespace Live.Modules.Movement
 
         public Speed()
         {
-            _multiplier = Add(new SliderSetting("multiplier", L.T("速度倍率", "Speed multiplier"), 2.0, 0.5, 5.0, 1, "x"));
+            _multiplier = Add(new SliderSetting("multiplier", L.K("speed_speed_multiplier"), 2.0, 0.5, 5.0, 1, "x"));
         }
 
         public override string Name => "Speed";
 
-        public override string DisplayName => L.T("移动速度", "Speed");
+        public override string DisplayName => L.K("speed");
 
-        public override string Description => L.T(
-            "按倍率同时放大水平加速度与游戏限速（只放大加速度会被限速夹回）。仅玩家生效。",
-            "Scales the player's horizontal acceleration and the game's own speed cap together. Player only.");
+        public override string Description => L.K("speed_des");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

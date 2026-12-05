@@ -121,24 +121,22 @@ namespace Live.Modules.Render
 
         public Trajectories()
         {
-            _color = Add(new ColorSetting("color", L.T("线条颜色", "Line color"), Theme.Hex("#00D9FF")));
-            _spreadColor = Add(new ColorSetting("spreadColor", L.T("散射范围颜色", "Spread fan color"), Theme.Hex("#FFB020")));
-            _length = Add(new SliderSetting("length", L.T("最大射程", "Max range"), 40.0, 5.0, 120.0, 0, " m"));
-            _bounce = Add(new BoolSetting("bounce", L.T("考虑反弹（投掷物）", "Consider bounces (throwables)"), true));
-            _segments = Add(new SliderSetting("segments", L.T("反弹段数", "Bounce segments"), 2.0, 1.0, MaxBounces, 0));
-            _impact = Add(new BoolSetting("impact", L.T("落点标记", "Impact marker"), true));
-            _width = Add(new SliderSetting("width", L.T("线宽", "Line width"), 2.0, 1.0, 6.0, 0, "px"));
+            _color = Add(new ColorSetting("color", L.K("trajectories_line_color"), Theme.Hex("#00D9FF")));
+            _spreadColor = Add(new ColorSetting("spreadColor", L.K("trajectories_spread_fan_color"), Theme.Hex("#FFB020")));
+            _length = Add(new SliderSetting("length", L.K("trajectories_max_range"), 40.0, 5.0, 120.0, 0, " m"));
+            _bounce = Add(new BoolSetting("bounce", L.K("trajectories_consider_bounces_throwables"), true));
+            _segments = Add(new SliderSetting("segments", L.K("trajectories_bounce_segments"), 2.0, 1.0, MaxBounces, 0));
+            _impact = Add(new BoolSetting("impact", L.K("trajectories_impact_marker"), true));
+            _width = Add(new SliderSetting("width", L.K("trajectories_line_width"), 2.0, 1.0, 6.0, 0, "px"));
 
             _segments.Visible = () => _bounce.Value;
         }
 
         public override string Name => "Trajectories";
 
-        public override string DisplayName => L.T("轨迹预测", "Trajectories");
+        public override string DisplayName => L.K("trajectories");
 
-        public override string Description => L.T(
-            "持枪时按游戏真实枪口与朝向画弹道（霰弹枪额外画散射扇形）；手持投掷物时按游戏真实初速与重力画抛物线，标出落点，可选 1–4 段反弹。",
-            "With a gun, draws the game's real muzzle-to-impact line (shotguns also get the spread fan); holding a throwable draws the game's real throw arc from its own launch velocity and gravity, with an impact marker and optional 1-4 bounce segments.");
+        public override string Description => L.K("trajectories_des");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

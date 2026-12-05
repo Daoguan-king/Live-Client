@@ -4,10 +4,14 @@ using System.Collections.Generic;
 namespace Live.Core
 {
     /// <summary>
-    /// 轻量本地化：调用处直接给出中/英两份文案；真实文案可由 BepInEx/config/Live/lang/*.json 覆盖（见 LangTable）。
-    /// 查找顺序：L.Override 的进程内覆盖 → 当前语言的外部语言表 → 调用点内联参数（回退，界面永远不会空白）。
+    /// 轻量本地化 v2（《我的世界》模组式）：
+    ///   · 文案的唯一文本源是编进 DLL 的语言文件（Live/Lang/{zh-CN,en}.json，csproj 里 EmbeddedResource）；
+    ///   · 调用点写语义键 —— L.K("noclip")，不再内联中英双份；
+    ///   · 运行期拼串（键无法静态化，例如 "已清理 " + n + " 个物品"）继续用 L.T(中文, English)，
+    ///     L.T 的查找顺序仍是「进程内 Override → 语言表（外部覆盖层可用中文原文作键）→ 内联参数」。
+    /// 查找顺序（L.K）：嵌入表 → BepInEx/config/Live/lang/*.json 覆盖 → 另一语言 → 键名本身（只记一条日志）。
     /// 语言在启动时由 Plugin 从配置读出（早于模块构造），运行期切换对「绘制时解析」的文案立即生效；
-    /// 在模块构造函数里一次性写死的设置项标签由 Plugin.ReloadForLanguage 重建模块刷新，这一条写进了设置项说明。
+    /// 在模块构造函数里一次性写死的设置项标签由 Plugin.ReloadForLanguage 重建模块刷新。
     /// </summary>
     public static class L
     {
@@ -36,8 +40,36 @@ namespace Live.Core
         private static readonly Dictionary<string, string> Overrides = new Dictionary<string, string>();
 
         /// <summary>
+        /// 语义键取文案（v2 的主入口）。键由英文原文按固定规则生成（见 Live/Lang 的说明与迁移报告），
+        /// 值来自嵌入语言表，可被 config/Live/lang/*.json 覆盖。两门语言都没有这个键时返回键名本身，
+        /// 并按「每键一次」记日志 —— 界面不会空白，也不会每帧刷屏。
+        /// </summary>
+        public static string K(string key) => LangTable.Resolve(key, _language == Lang.Chinese);
+
+        /// <summary>
+        /// 参数化取文案：L.Kf("removed_items", 3)。等价于 string.Format(L.K(key), args)，
+        /// 给「模板里带 {0} 占位符」的整句用；占位符写坏时记一条日志并返回未格式化的模板（不抛异常）。
+        /// 键缺失时 L.K 返回键名，键名本身不含占位符，因此 Kf 直接返回键名。
+        /// </summary>
+        public static string Kf(string key, params object[] args)
+        {
+            string format = K(key);
+            if (args == null || args.Length == 0) return format;
+            try
+            {
+                return string.Format(format, args);
+            }
+            catch (FormatException e)
+            {
+                LangTable.ReportFormatError(key, e);
+                return format;
+            }
+        }
+
+        /// <summary>
         /// 兼容原有调用形态：中文/英文原文照旧传进来，调用点不用改。
         /// 命中外部语言表就用表里的译文，未命中回退到参数本身；表缺文件/损坏时行为与改造前完全一致。
+        /// 只留给无法静态化的运行期拼串（含 + / 插值 / 变量的调用点）。
         /// </summary>
         public static string T(string zh, string en)
         {

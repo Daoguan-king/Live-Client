@@ -63,20 +63,18 @@ namespace Live.Modules.Render
 
         public ExplosiveTimer()
         {
-            _color = Add(new ColorSetting("color", L.T("文字颜色", "Text color"), Theme.Hex("#FF5A3C")));
-            _size = Add(new SliderSetting("size", L.T("文字大小", "Text size"), 12.0, 8.0, 28.0, 0, "px"));
-            _showMines = Add(new BoolSetting("mines", L.T("地雷引信", "Mine fuse"), true));
-            _showGunmines = Add(new BoolSetting("gunmines", L.T("枪雷冷却", "Gunmine cooldown"), true));
-            _showDynamite = Add(new BoolSetting("dynamite", L.T("炸药棒引信", "Dynamite fuse"), true));
+            _color = Add(new ColorSetting("color", L.K("explosivetimer_text_color"), Theme.Hex("#FF5A3C")));
+            _size = Add(new SliderSetting("size", L.K("explosivetimer_text_size"), 12.0, 8.0, 28.0, 0, "px"));
+            _showMines = Add(new BoolSetting("mines", L.K("explosivetimer_mine_fuse"), true));
+            _showGunmines = Add(new BoolSetting("gunmines", L.K("explosivetimer_gunmine_cooldown"), true));
+            _showDynamite = Add(new BoolSetting("dynamite", L.K("explosivetimer_dynamite_fuse"), true));
         }
 
         public override string Name => "ExplosiveTimer";
 
-        public override string DisplayName => L.T("爆炸物倒计时", "Explosive Timer");
+        public override string DisplayName => L.K("explosivetimer");
 
-        public override string Description => L.T(
-            "在已放置的地雷上画出剩余引信（0.8s）、在枪雷上画出剩余冷却（6s）、在已点燃的炸药棒（含刚扔出去的）上画出剩余引信（5.0s）。",
-            "Draws the remaining fuse (0.8s) on mines, the remaining cooldown (6s) on gunmines, and the remaining fuse (5.0s) on lit dynamite, including sticks you just threw.");
+        public override string Description => L.K("explosivetimer_des");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

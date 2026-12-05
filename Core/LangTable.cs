@@ -1,32 +1,42 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using BepInEx;
 
 namespace Live.Core
 {
     /// <summary>
-    /// 外部语言表：把 L.T(中文, English) 的文案搬到 BepInEx/config/Live/lang/{zh-CN,en}.json，调用点一行都不用改。
-    ///   · 键 = 调用点的中文原文，值 = 该语言的文本；查找顺序见 L.T：进程内 Override → 本表 → 调用点内联参数。
-    ///   · 缺文件/空文件：先把 LangSeed 里的模板写盘（首次运行）；写不出来就只走回退路径。
-    ///   · JSON 损坏：保留已解析出的条目，同一文件只记一条日志，其余条目继续回退到内联文案 —— 不崩、不空白。
-    ///   · 改中文原文会让旧键失配；失配即回退，界面仍显示正确文案，只是丢掉这一条自定义译文。
-    /// 运行期只读；切换语言时由 L.Language 调 Refresh() 重读，用户手改的文件无需重启游戏。
+    /// 语言表 v2。文案的唯一文本源是编进 DLL 的嵌入资源（Live/Lang/zh-CN.json、en.json），
+    /// 键是代码里的语义键（L.K("noclip")、L.K("noclip_des")、L.K("keybind")…），值是该语言的整句文本。
+    /// 覆盖层：BepInEx/config/Live/lang/{zh-CN,en}.json 若存在，同名键覆盖嵌入表（翻译者不改 DLL 就能试词）；
+    ///   该目录不再自动生成模板 —— 嵌入表就是模板，导出/比对走工程里的 Live/Lang。
+    /// 回退链（L.K）：当前语言嵌入表 → 当前语言外部覆盖 → 另一语言的同键 → 键名本身（每键只记一条日志）。
+    /// 坏 JSON：只丢掉解析失败之后的条目，已解析的继续生效，每个文件只记一条日志 —— 不崩、不空白。
+    /// 旧版（v1）以「中文原文」为键的外部文件照样能读：那些键会盖住同名条目，并继续为 L.T 的老调用点服务。
     /// </summary>
     internal static class LangTable
     {
         private const string Folder = "lang";
         private const string ChineseFile = "zh-CN.json";
         private const string EnglishFile = "en.json";
+        private const string ChineseResource = "Live.Lang.zh-CN.json";
+        private const string EnglishResource = "Live.Lang.en.json";
 
+        private static readonly Dictionary<string, string> ZhBase = new Dictionary<string, string>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, string> EnBase = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly Dictionary<string, string> Zh = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly Dictionary<string, string> En = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly ModuleLog Log = new ModuleLog("[Lang]");
 
-        private static bool _loaded;
+        /// <summary>已经报过缺键的键（zh/en 各算一条），同一键只记一次日志。</summary>
+        private static readonly HashSet<string> Missed = new HashSet<string>(StringComparer.Ordinal);
 
-        /// <summary>语言表目录：BepInEx/config/Live/lang。</summary>
+        private static bool _loaded;
+        private static bool _embedded;
+
+        /// <summary>语言表目录：BepInEx/config/Live/lang（可选覆盖层）。</summary>
         internal static string FolderPath => Path.Combine(Paths.ConfigPath, "Live", Folder);
 
         internal static int ChineseCount => Zh.Count;
@@ -38,82 +48,173 @@ namespace Live.Core
         {
             if (_loaded) return;
             _loaded = true;
+            LoadEmbedded();
             Reload();
         }
 
-        /// <summary>切换语言时重读一次：文件是用户手改的，改完切语言就要生效。</summary>
+        /// <summary>切换语言时重读一次：覆盖层是用户手改的，改完切语言就要生效。</summary>
         internal static void Refresh()
         {
             if (!_loaded) { Initialize(); return; }
             Reload();
         }
 
-        /// <summary>命中返回译文，未命中/空值返回 null，由 L.T 回退到内联参数。</summary>
-        internal static string Get(string key, bool chinese)
+        /// <summary>
+        /// L.K 的落地：命中返回原文（空字符串也算命中 —— 有些片段本来就只有中文侧有内容）。
+        /// 当前语言没有就试另一语言；两门都没有才返回键名本身，并只记一条日志。
+        /// </summary>
+        internal static string Resolve(string key, bool chinese)
         {
-            if (!_loaded) Initialize();
-            if (key == null || key.Length == 0) return null;
-
-            Dictionary<string, string> map = chinese ? Zh : En;
-            if (map.Count == 0) return null;
+            if (key == null) return string.Empty;
+            if (key.Length == 0) return key;
 
             string value;
-            if (!map.TryGetValue(key, out value)) return null;
-            return string.IsNullOrWhiteSpace(value) ? null : value;
+            if (TryGet(key, chinese, out value)) return value;
+            if (TryGet(key, !chinese, out value)) { Miss(key, chinese); return value; }
+
+            Miss(key, chinese);
+            return key;
+        }
+
+        /// <summary>命中返回译文，未命中/空值返回 null，由 L.T 回退到内联参数（保持 v1 语义）。</summary>
+        internal static string Get(string key, bool chinese)
+        {
+            string value;
+            return TryGet(key, chinese, out value) && !string.IsNullOrWhiteSpace(value) ? value : null;
+        }
+
+        /// <summary>键存在即 true（值可以是空串）；不存在才 false。</summary>
+        internal static bool TryGet(string key, bool chinese, out string value)
+        {
+            if (!_loaded) Initialize();
+            value = null;
+            if (key == null || key.Length == 0) return false;
+
+            Dictionary<string, string> map = chinese ? Zh : En;
+            return map.TryGetValue(key, out value);
+        }
+
+        /// <summary>Kf 的占位符写坏时记一条（每个键一次），调用点继续显示未格式化的模板。</summary>
+        internal static void ReportFormatError(string key, Exception e)
+        {
+            Log.Once("Format:" + key, e);
+        }
+
+        private static void Miss(string key, bool chinese)
+        {
+            if (Missed.Add((chinese ? "zh:" : "en:") + key))
+                Log.Info("缺键 " + (chinese ? "zh-CN" : "en") + "：" + key + "（回退到" + (chinese ? "英文" : "中文") + "，两门都缺则显示键名）");
+        }
+
+        /// <summary>嵌入表只读一次：它在 DLL 里，不会变。</summary>
+        private static void LoadEmbedded()
+        {
+            if (_embedded) return;
+            _embedded = true;
+            int zh = ReadResource(ChineseResource, ChineseFile, ZhBase);
+            int en = ReadResource(EnglishResource, EnglishFile, EnBase);
+            if (zh == 0 && en == 0)
+                Log.Once("Embedded", new InvalidOperationException(
+                    "DLL 里找不到嵌入语言表（" + ChineseResource + " / " + EnglishResource +
+                    "）：全部文案回退到键名或内联参数，请检查 Live.csproj 的 EmbeddedResource"));
+        }
+
+        private static int ReadResource(string resourceName, string fileName, Dictionary<string, string> into)
+        {
+            try
+            {
+                Stream stream = OpenResource(resourceName, fileName);
+                if (stream == null)
+                {
+                    Log.Once("Resource:" + resourceName, new FileNotFoundException(
+                        "嵌入资源缺失：" + resourceName, fileName));
+                    return 0;
+                }
+
+                using (stream)
+                using (StreamReader reader = new StreamReader(stream, Encoding.UTF8, true))
+                {
+                    Parse(reader.ReadToEnd(), resourceName, into);
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Once("EmbeddedRead:" + resourceName, e);
+            }
+
+            return into.Count;
+        }
+
+        /// <summary>优先按 LogicalName 取；工程改名/前缀变化时再按文件名后缀兜底匹配一次。</summary>
+        private static Stream OpenResource(string resourceName, string fileName)
+        {
+            Assembly assembly = typeof(LangTable).Assembly;
+            Stream stream = assembly.GetManifestResourceStream(resourceName);
+            if (stream != null) return stream;
+
+            string[] names = assembly.GetManifestResourceNames();
+            for (int i = 0; i < names.Length; i++)
+            {
+                if (names[i] == fileName || names[i].EndsWith("." + fileName, StringComparison.OrdinalIgnoreCase))
+                    return assembly.GetManifestResourceStream(names[i]);
+            }
+
+            return null;
         }
 
         private static void Reload()
         {
+            LoadEmbedded();
             Zh.Clear();
             En.Clear();
+            Copy(ZhBase, Zh);
+            Copy(EnBase, En);
 
             string folder = null;
-            int zh = 0;
-            int en = 0;
+            int zhOverride = 0;
+            int enOverride = 0;
             try
             {
                 folder = FolderPath;
-                Directory.CreateDirectory(folder);
-                zh = Load(Path.Combine(folder, ChineseFile), LangSeed.Chinese, Zh);
-                en = Load(Path.Combine(folder, EnglishFile), LangSeed.English, En);
+                zhOverride = Overlay(Path.Combine(folder, ChineseFile), Zh);
+                enOverride = Overlay(Path.Combine(folder, EnglishFile), En);
             }
             catch (Exception e)
             {
                 Log.Once("Reload", e);
             }
 
-            Log.Info("语言表 " + zh + " 条中文 / " + en + " 条英文" + (folder == null ? "" : "（" + folder + "）"));
+            Log.Info("语言表 嵌入 " + ZhBase.Count + "/" + EnBase.Count + " 条，外部覆盖 " +
+                     zhOverride + "/" + enOverride + " 条" + (folder == null ? "" : "（" + folder + "）"));
         }
 
-        /// <summary>读一个文件；缺文件或空文件先补写模板。返回该表最终条目数。</summary>
-        private static int Load(string path, string template, Dictionary<string, string> into)
+        /// <summary>覆盖层：文件不存在或为空 = 没有覆盖（不算错误）。返回该文件成功覆盖的条目数。</summary>
+        private static int Overlay(string path, Dictionary<string, string> into)
         {
             try
             {
-                if (!File.Exists(path) || new FileInfo(path).Length == 0)
-                {
-                    try
-                    {
-                        File.WriteAllText(path, template, new UTF8Encoding(true));
-                        Log.Info("已生成语言表模板：" + path);
-                    }
-                    catch (Exception e)
-                    {
-                        // 写不出来（目录被占、只读盘……）：整个文件走内联回退，这类失败每个文件只记一条。
-                        Log.Once("Missing:" + path, new FileNotFoundException(
-                            "语言表不可用，全部回退到代码内联文案（模板写入失败：" + e.GetType().Name + ": " + e.Message + "）", path));
-                        return 0;
-                    }
-                }
+                if (!File.Exists(path) || new FileInfo(path).Length == 0) return 0;
 
-                Parse(File.ReadAllText(path, Encoding.UTF8), path, into);
+                string text = File.ReadAllText(path, Encoding.UTF8);
+                // 只有 BOM/空白的文件与「文件不存在」等价：没有覆盖，也不算坏 JSON。
+                if (SkipWhite(text, 0, text.Length) >= text.Length) return 0;
+
+                Dictionary<string, string> parsed = new Dictionary<string, string>(StringComparer.Ordinal);
+                Parse(text, path, parsed);
+                Copy(parsed, into);
+                return parsed.Count;
             }
             catch (Exception e)
             {
-                Log.Once("Read:" + path, e);
+                Log.Once("Overlay:" + path, e);
             }
 
-            return into.Count;
+            return 0;
+        }
+
+        private static void Copy(Dictionary<string, string> from, Dictionary<string, string> to)
+        {
+            foreach (KeyValuePair<string, string> pair in from) to[pair.Key] = pair.Value;
         }
 
         /// <summary>扁平对象 {"键":"值"}；字符串以外的值整段跳过，坏一处不拖垮整表。</summary>

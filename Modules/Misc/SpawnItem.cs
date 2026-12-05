@@ -32,20 +32,18 @@ namespace Live.Modules.Misc
         public SpawnItem()
         {
             // 键名 / 显示名不变：category / item；两级下拉走 CategoryPicker（与 Search/Xray/IdPicker 同一份）。
-            _picker = new CategoryPicker("SpawnItem", "category", L.T("分类", "Category"),
-                "item", L.T("物品", "Item"), s => Add(s), PickerSignature, BuildItemGroups);
-            _count = Add(new SliderSetting("count", L.T("数量", "Amount"), 1, 1, 10, 0));
+            _picker = new CategoryPicker("SpawnItem", "category", L.K("spawnitem_category"),
+                "item", L.K("spawnitem_item"), s => Add(s), PickerSignature, BuildItemGroups);
+            _count = Add(new SliderSetting("count", L.K("spawnitem_amount"), 1, 1, 10, 0));
             Add(new ActionSetting("spawn", SpawnText, Generate));
             SyncDatabase();
         }
 
         public override string Name => "SpawnItem";
 
-        public override string DisplayName => L.T("刷物品", "Item Spawner");
+        public override string DisplayName => L.K("spawnitem");
 
-        public override string Description => L.T(
-            "在玩家前方生成指定物品（分类 → 物品 → 数量），按原版 spawn 命令补耐久与弹药。",
-            "Spawns the selected item in front of the player (category → item → amount); durability and ammo are filled like the vanilla spawn command.");
+        public override string Description => L.K("spawnitem_des");
 
         public override ModuleCategory Category => ModuleCategory.Misc;
 
@@ -80,10 +78,10 @@ namespace Live.Modules.Misc
         {
             // 设置弹层每次绘制都会取一次按钮文字，顺带把数据库 / 下拉同步好（版本号未变时开销为一次比较）。
             SyncDatabase();
-            if (!Enabled) return L.T("未启用", "Disabled");
-            if (PlayerBody() == null) return L.T("未进入游戏", "Not in game");
-            if (_failed) return L.T("生成失败（见日志）", "Spawn failed (see log)");
-            return L.T("生成", "Spawn");
+            if (!Enabled) return L.K("spawnitem_disabled");
+            if (PlayerBody() == null) return L.K("spawnitem_not_in_game");
+            if (_failed) return L.K("spawnitem_spawn_failed_see_log");
+            return L.K("spawnitem_spawn");
         }
 
         private void Generate()

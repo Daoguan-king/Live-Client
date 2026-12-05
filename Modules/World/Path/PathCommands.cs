@@ -37,7 +37,7 @@ namespace Live.Modules.World.Path
             catch (Exception e)
             {
                 WorldLog.Once("PathCommands.Execute", e);
-                output.Add(L.T("命令执行失败：", "command failed: ") + e.Message);
+                output.Add(L.K("command_failed") + e.Message);
             }
 
             // 逐行落进游戏控制台：与旧的逐行日志同一形态（#help 的列表尤其需要多行）。
@@ -58,7 +58,7 @@ namespace Live.Modules.World.Path
             string[] args = Split(line);
             if (args.Length == 0)
             {
-                message = L.T("命令为空", "empty command");
+                message = L.K("empty_command");
                 return false;
             }
 
@@ -73,7 +73,7 @@ namespace Live.Modules.World.Path
             catch (Exception e)
             {
                 WorldLog.Once("PathCommands.TryExecuteLine", e);
-                output.Add(L.T("命令执行失败：", "command failed: ") + e.Message);
+                output.Add(L.K("command_failed") + e.Message);
                 ok = false;
             }
 
@@ -100,14 +100,13 @@ namespace Live.Modules.World.Path
             string name = args[0].TrimStart('#').ToLowerInvariant();
             if (name.Length == 0)
             {
-                output.Add(L.T("空命令名", "empty command name"));
+                output.Add(L.K("empty_command_name"));
                 return false;
             }
 
             if (!Baritone.Active && name != "help" && name != "stop")
             {
-                output.Add(L.T("寻路模块未启用：先在世界分类里打开「寻路」（Baritone）",
-                               "pathfinder module is off: enable Pathfinder under World first"));
+                output.Add(L.K("pathfinder_module_is_off_enable_pathfinder_under_world_first"));
                 return false;
             }
 
@@ -122,7 +121,7 @@ namespace Live.Modules.World.Path
                 case "help": return Help(output);
                 case "cells": return Cells(args, output);
                 default:
-                    output.Add(L.T("未知命令 #", "unknown command #") + name + "，" + L.T("输入 #help 查看列表", "type #help"));
+                    output.Add(L.K("unknown_command") + name + "，" + L.K("type_help"));
                     return false;
             }
         }
@@ -131,18 +130,18 @@ namespace Live.Modules.World.Path
         {
             if (args.Length < 3)
             {
-                output.Add(L.T("参数不足：用法 #goto x y", "not enough arguments: #goto x y"));
+                output.Add(L.K("not_enough_arguments_goto_x_y"));
                 return false;
             }
 
             if (!int.TryParse(args[1], out int x) || !int.TryParse(args[2], out int y))
             {
-                output.Add(L.T("#goto 需要两个整数：x y", "#goto needs two integers: x y"));
+                output.Add(L.K("goto_needs_two_integers_x_y"));
                 return false;
             }
 
             if (!PathGoals.Cell(x, y, out string message)) { output.Add(message); return false; }
-            output.Add(L.T("寻路目标：格 ", "path goal: cell ") + x + "," + y);
+            output.Add(L.K("path_goal_cell") + x + "," + y);
             return true;
         }
 
@@ -150,7 +149,7 @@ namespace Live.Modules.World.Path
         {
             // 与面板「顶部 / 底部」同一口径：沿玩家所在列找第一个站得住的端点格（不是世界边界那一行）。
             if (!PathGoals.Edge(top, out string message)) { output.Add(message); return false; }
-            output.Add(L.T("寻路目标：", "path goal: ") + PathService.GoalLabel);
+            output.Add(L.K("path_goal") + PathService.GoalLabel);
             return true;
         }
 
@@ -159,15 +158,14 @@ namespace Live.Modules.World.Path
             string fragment = Fragment(args);
             if (fragment.Length == 0)
             {
-                output.Add(L.T("参数不足：用法 #item 名字片段", "not enough arguments: #item name fragment"));
+                output.Add(L.K("not_enough_arguments_item_name_fragment"));
                 return false;
             }
 
             if (!PathGoals.Item(fragment, out string label, out string message)) { output.Add(message); return false; }
-            output.Add(L.T("寻路目标：", "path goal: ") + label);
+            output.Add(L.K("path_goal") + label);
             if (Baritone.FollowEnabled)
-                output.Add(L.T("跟随已开启：到达后自动切到同类里最近的下一个（#stop 结束）",
-                               "follow on: after arriving, switch to the nearest next one (#stop ends)"));
+                output.Add(L.K("follow_on_after_arriving_switch_to_the_nearest_next_one_stop_end"));
             return true;
         }
 
@@ -176,15 +174,14 @@ namespace Live.Modules.World.Path
             string fragment = Fragment(args);
             if (fragment.Length == 0)
             {
-                output.Add(L.T("参数不足：用法 #entity 名字片段", "not enough arguments: #entity name fragment"));
+                output.Add(L.K("not_enough_arguments_entity_name_fragment"));
                 return false;
             }
 
             if (!PathGoals.Entity(fragment, out string label, out string message)) { output.Add(message); return false; }
-            output.Add(L.T("寻路目标：", "path goal: ") + label);
+            output.Add(L.K("path_goal") + label);
             if (Baritone.FollowEnabled)
-                output.Add(L.T("跟随已开启：到达后自动切到同类里最近的下一个（#stop 结束）",
-                               "follow on: after arriving, switch to the nearest next one (#stop ends)"));
+                output.Add(L.K("follow_on_after_arriving_switch_to_the_nearest_next_one_stop_end"));
             return true;
         }
 
@@ -192,7 +189,7 @@ namespace Live.Modules.World.Path
         {
             Baritone.FollowCancel();
             PathService.Stop();
-            output.Add(L.T("寻路已停止", "pathfinding stopped"));
+            output.Add(L.K("pathfinding_stopped"));
             return true;
         }
 
@@ -208,16 +205,15 @@ namespace Live.Modules.World.Path
             radius = Mathf.Clamp(radius, 4, 40);
 
             IPathWorld world = PathWorldSeam.World;
-            if (world == null) { output.Add(L.T("世界未就绪", "world not ready")); return false; }
+            if (world == null) { output.Add(L.K("world_not_ready")); return false; }
             if (!PathWorldSeam.TryPlayerCell(out Vector2Int from))
             {
-                output.Add(L.T("找不到玩家位置", "player not found"));
+                output.Add(L.K("player_not_found"));
                 return false;
             }
 
             DumpCells(from, radius);
-            output.Add(L.T("已把半径 ", "dumped radius ") + radius + L.T(" 格的判据图写进日志（图例见 #help）",
-                " cells to the log (legend in #help)"));
+            output.Add(L.K("dumped_radius") + radius + L.K("cells_to_the_log_legend_in_help"));
             return true;
         }
 
@@ -249,16 +245,15 @@ namespace Live.Modules.World.Path
 
         private static bool Help(List<string> output)
         {
-            output.Add(L.T("寻路命令（名字不区分大小写）：", "pathfinding commands (case-insensitive):"));
-            output.Add("  #goto x y        " + L.T("走到格 (x, y)", "go to cell (x, y)"));
-            output.Add("  #top            " + L.T("走到本层顶部", "go to the top row"));
-            output.Add("  #bottom         " + L.T("走到本层底部", "go to the bottom row"));
-            output.Add("  #item 名字片段   " + L.T("走到最近的匹配物品旁（到达后跟随下一个）", "go next to the nearest matching item (then follow)"));
-            output.Add("  #entity 名字片段 " + L.T("走到最近的匹配生物旁（到达后跟随下一个）", "go next to the nearest matching creature (then follow)"));
-            output.Add("  #stop           " + L.T("停止当前寻路 / 跟随", "stop the current search / follow"));
-            output.Add("  #help           " + L.T("显示这份列表", "show this list"));
-            output.Add("  #cells [半径]   " + L.T("把周围判据图打进日志（@ 你 / # 可挖 / X 不可挖 / ! 危险 / x 放不下 / . 可站 / 空格 悬空）",
-                "dump nearby cell criteria to the log (@ you / # breakable / X not / ! danger / x no-fit / . standable / blank airborne)"));
+            output.Add(L.K("pathfinding_commands_case_insensitive"));
+            output.Add("  #goto x y        " + L.K("go_to_cell_x_y"));
+            output.Add("  #top            " + L.K("go_to_the_top_row"));
+            output.Add("  #bottom         " + L.K("go_to_the_bottom_row"));
+            output.Add("  #item 名字片段   " + L.K("go_next_to_the_nearest_matching_item_then_follow"));
+            output.Add("  #entity 名字片段 " + L.K("go_next_to_the_nearest_matching_creature_then_follow"));
+            output.Add("  #stop           " + L.K("stop_the_current_search_follow"));
+            output.Add("  #help           " + L.K("show_this_list"));
+            output.Add("  #cells [半径]   " + L.K("dump_nearby_cell_criteria_to_the_log_you_breakable_x_not_danger"));
             return true;
         }
 
@@ -324,19 +319,19 @@ namespace Live.Modules.World.Path
         {
             if (!PathWorldSeam.TryBounds(out int minX, out int maxX, out int minY, out int maxY))
             {
-                message = L.T("世界未就绪", "world not ready");
+                message = L.K("world_not_ready");
                 return false;
             }
 
             if (x < minX || x > maxX || y < minY || y > maxY)
             {
-                message = L.T("坐标超出世界范围：x ", "out of world: x ") + minX + ".." + maxX
-                        + L.T("，y ", ", y ") + minY + ".." + maxY;
+                message = L.K("out_of_world_x") + minX + ".." + maxX
+                        + L.K("y") + minY + ".." + maxY;
                 return false;
             }
 
             Baritone.FollowCancel();
-            PathService.SetGoal(new GoalCell(x, y), L.T("格 ", "cell ") + x + "," + y);
+            PathService.SetGoal(new GoalCell(x, y), L.K("cell_2") + x + "," + y);
             message = "";
             return true;
         }
@@ -346,18 +341,18 @@ namespace Live.Modules.World.Path
         {
             if (!PathWorldSeam.TryBounds(out int minX, out int maxX, out int minY, out int maxY))
             {
-                message = L.T("世界未就绪", "world not ready");
+                message = L.K("world_not_ready");
                 return false;
             }
 
             if (y < minY || y > maxY)
             {
-                message = L.T("行超出世界范围：y ", "row out of world: y ") + minY + ".." + maxY;
+                message = L.K("row_out_of_world_y") + minY + ".." + maxY;
                 return false;
             }
 
             Baritone.FollowCancel();
-            PathService.SetGoal(new GoalRow(y), L.T("行 ", "row ") + y);
+            PathService.SetGoal(new GoalRow(y), L.K("row") + y);
             message = "";
             return true;
         }
@@ -373,7 +368,7 @@ namespace Live.Modules.World.Path
 
             Baritone.FollowCancel();
             PathService.SetGoal(new GoalRow(row),
-                (top ? L.T("顶部第 ", "top row ") : L.T("底部第 ", "bottom row ")) + row + L.T(" 行", ""));
+                (top ? L.K("top_row") : L.K("bottom_row")) + row + L.K("t_b9f4e52f"));
             message = "";
             return true;
         }
@@ -399,17 +394,17 @@ namespace Live.Modules.World.Path
         internal static bool Item(string token, out string label, out string message)
         {
             label = "";
-            message = L.T("缺少物品名", "missing item name");
+            message = L.K("missing_item_name");
             if (string.IsNullOrEmpty(token)) return false;
             if (!PathWorldSeam.TryPlayerFoot(out Vector2 _))
             {
-                message = L.T("世界未就绪", "world not ready");
+                message = L.K("world_not_ready");
                 return false;
             }
 
             if (!NearestItem(token, null, null, out PathTarget target))
             {
-                message = L.T("附近没有匹配的物品：", "no matching item nearby: ") + token;
+                message = L.K("no_matching_item_nearby") + token;
                 return false;
             }
 
@@ -491,17 +486,17 @@ namespace Live.Modules.World.Path
         internal static bool Entity(string fragment, out string label, out string message)
         {
             label = "";
-            message = L.T("缺少名字片段", "missing name fragment");
+            message = L.K("missing_name_fragment");
             if (string.IsNullOrEmpty(fragment)) return false;
             if (!PathWorldSeam.TryPlayerFoot(out Vector2 _))
             {
-                message = L.T("世界未就绪", "world not ready");
+                message = L.K("world_not_ready");
                 return false;
             }
 
             if (!NearestEntity(fragment, null, null, out PathTarget target))
             {
-                message = L.T("附近没有匹配的生物：", "no matching creature nearby: ") + fragment;
+                message = L.K("no_matching_creature_nearby") + fragment;
                 return false;
             }
 

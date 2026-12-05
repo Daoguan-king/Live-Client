@@ -19,16 +19,14 @@ namespace Live.Modules.Movement
 
         public JumpHeight()
         {
-            _multiplier = Add(new SliderSetting("multiplier", L.T("跳跃倍率", "Jump multiplier"), 1.5, 0.5, 5.0, 1, "x"));
+            _multiplier = Add(new SliderSetting("multiplier", L.K("jumpheight_jump_multiplier"), 1.5, 0.5, 5.0, 1, "x"));
         }
 
         public override string Name => "JumpHeight";
 
-        public override string DisplayName => L.T("跳跃高度", "Jump Height");
+        public override string DisplayName => L.K("jumpheight");
 
-        public override string Description => L.T(
-            "按倍率放大玩家的起跳初速度。仅玩家生效；负重(hasCargo)分支仍按游戏原逻辑跳过乘算。",
-            "Scales the player's take-off speed. Player only.");
+        public override string Description => L.K("jumpheight_des");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

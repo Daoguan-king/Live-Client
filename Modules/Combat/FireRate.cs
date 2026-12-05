@@ -30,16 +30,14 @@ namespace Live.Modules.Combat
 
         public CustomFireRate()
         {
-            _multiplier = Add(new SliderSetting("multiplier", L.T("射速倍率", "Fire rate multiplier"), 2.0, 1.0, 5.0, 1, "x"));
+            _multiplier = Add(new SliderSetting("multiplier", L.K("customfirerate_fire_rate_multiplier"), 2.0, 1.0, 5.0, 1, "x"));
         }
 
         public override string Name => "CustomFireRate";
 
-        public override string DisplayName => L.T("自定义射速", "Custom Fire Rate");
+        public override string DisplayName => L.K("customfirerate");
 
-        public override string Description => L.T(
-            "开火时把 desiredGasTime（枪机复进间隔）按倍率缩短，适用于半自动/全自动枪械；泵动枪节奏由拉栓决定。",
-            "Scales down desiredGasTime during Fire for semi-auto and automatic guns; pump guns are gated by racking.");
+        public override string Description => L.K("customfirerate_des");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

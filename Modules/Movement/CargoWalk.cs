@@ -20,12 +20,9 @@ namespace Live.Modules.Movement
 
         public override string Name => "CargoWalk";
 
-        public override string DisplayName => L.T("负重行走", "Cargo Walk");
+        public override string DisplayName => L.K("cargowalk");
 
-        public override string Description => L.T(
-            "不再因为负重/超重而减速（临时清除 overEncumberance 与负重速度系数，逐帧计算不写存档）。" +
-            "注意：游戏本来就不会因为手持集装箱(hasCargo)而降低行走速度，那部分无需处理。",
-            "Removes the weight/over-encumbrance movement penalty. Carrying cargo itself never slowed walking in this game.");
+        public override string Description => L.K("cargowalk_des");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

@@ -33,13 +33,13 @@ namespace Live.Modules.Player
         internal static bool SmartStop = true;
 
         private readonly Live.Core.SliderSetting _calls =
-            new Live.Core.SliderSetting("calls", Live.Core.L.T("每帧最多缠绕", "Max wraps per frame"), 1, 1, 3, 0);
+            new Live.Core.SliderSetting("calls", Live.Core.L.K("bandagemaster_max_wraps_per_frame"), 1, 1, 3, 0);
 
         private readonly Live.Core.BoolSetting _consume =
-            new Live.Core.BoolSetting("consume", Live.Core.L.T("消耗绷带", "Consume bandage"), false);
+            new Live.Core.BoolSetting("consume", Live.Core.L.K("bandagemaster_consume_bandage"), false);
 
         private readonly Live.Core.BoolSetting _smart =
-            new Live.Core.BoolSetting("smart", Live.Core.L.T("缠到止住出血就停", "Stop once bleeding is covered"), true);
+            new Live.Core.BoolSetting("smart", Live.Core.L.K("bandagemaster_stop_once_bleeding_is_covered"), true);
 
         public BandageMaster()
         {
@@ -50,11 +50,9 @@ namespace Live.Modules.Player
 
         public override string Name => "BandageMaster";
 
-        public override string DisplayName => Live.Core.L.T("包扎大师", "Bandage Master");
+        public override string DisplayName => Live.Core.L.K("bandagemaster");
 
-        public override string Description => Live.Core.L.T(
-            "包扎按该部位出血量缠：缠到覆盖当前出血（小出血一两次、大出血多次）立即停手，剩余绷带留给人手；无伤可缠时不做任何动作。关闭「缠到止住出血就停」则恢复旧行为（每帧固定缠绕到绷带用完）。包扎本身不再让玩家摄入阿片。",
-            "Wraps only as much as the limb's bleeding needs: it stops as soon as the current bleed is covered (one or two wraps for light bleeding, many for heavy), leaving the rest of the bandage for manual use, and does nothing when there is nothing to wrap. Turning off \"Stop once bleeding is covered\" restores the old behavior (fixed wraps per frame until the bandage is used up). Bandaging adds no opiates.");
+        public override string Description => Live.Core.L.K("bandagemaster_des");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

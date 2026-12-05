@@ -16,11 +16,9 @@ namespace Live.Modules.Player
 
         public override string Name => "AutoClean";
 
-        public override string DisplayName => Live.Core.L.T("我有洁癖", "Auto Clean");
+        public override string DisplayName => Live.Core.L.K("autoclean");
 
-        public override string Description => Live.Core.L.T(
-            "污垢值恒为 0：血迹与脏污不会显示，也不会影响情绪与商人互动。",
-            "Dirtiness stays at 0: blood and grime never show up or affect mood or trader interactions.");
+        public override string Description => Live.Core.L.K("autoclean_des");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

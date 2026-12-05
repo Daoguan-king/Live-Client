@@ -28,19 +28,15 @@ namespace Live.Modules.Misc
 
         public LanguageSwitch()
         {
-            _language = Add(new EnumSetting("language", L.T("语言", "Language"), new[] { L.T("（启用后加载）", "(loads on enable)") }));
-            _apply = Add(new ActionSetting("apply", () => L.T("切换（会重载场景）", "Apply (reloads scene)"), ApplyLanguage));
+            _language = Add(new EnumSetting("language", L.K("languageswitch_language"), new[] { L.K("languageswitch_loads_on_enable") }));
+            _apply = Add(new ActionSetting("apply", () => L.K("languageswitch_apply_reloads_scene"), ApplyLanguage));
         }
 
         public override string Name => "LanguageSwitch";
 
-        public override string DisplayName => L.T("切换语言", "Language Switch");
+        public override string DisplayName => L.K("languageswitch");
 
-        public override string Description => L.T(
-            "运行时切换游戏语言。切换会让游戏重载当前场景（场景里的东西与模组缓存全部重建），" +
-            "这是游戏自己的切换方式；语言文件与游戏版本不一致时原版会标记 Outdated。",
-            "Switch the game language at runtime. The game reloads the current scene, which is the game's " +
-            "own behavior; language files built for another version are marked Outdated by the game.");
+        public override string Description => L.K("languageswitch_des");
 
         public override ModuleCategory Category => ModuleCategory.Misc;
 
@@ -75,7 +71,7 @@ namespace Live.Modules.Misc
                 }
 
                 _language.SetOptions(names.Count == 0
-                    ? new[] { L.T("（无语言文件）", "(no language files)") }
+                    ? new[] { L.K("languageswitch_no_language_files") }
                     : names.ToArray());
 
                 if (names.Count == 0) MiscLog.Info("LanguageSwitch: Lang 目录里没有可用语言文件。");

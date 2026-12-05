@@ -81,8 +81,7 @@ namespace Live.GUI
 
             try
             {
-                Notifications.Show(L.T("界面渲染异常，GUI 已自动关闭（操作已恢复）",
-                    "GUI render error: closed, controls restored"), false);
+                Notifications.Show(L.K("gui_render_error_closed_controls_restored"), false);
             }
             catch (Exception inner)
             {
@@ -179,8 +178,8 @@ namespace Live.GUI
 
             bool capturing = ctx.Capture == CaptureKind.OpenKey;
             string text = capturing
-                ? L.T("按下新开关键…（Esc 取消）", "Press new key... (Esc to cancel)")
-                : L.T("开关键 [", "Open key [") + KeybindSetting.KeyName(_openKey) + L.T("] · 点击改绑", "] click to rebind");
+                ? L.K("press_new_key_esc_to_cancel")
+                : L.K("open_key") + KeybindSetting.KeyName(_openKey) + L.K("click_to_rebind");
 
             // 尺寸全部由 Theme 派生：缩放时提示条高度/字号/边距同步变化。
             float height = Theme.FooterHeight;

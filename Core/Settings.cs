@@ -246,7 +246,7 @@ namespace Live.Core
 
         public KeybindSetting(string key, string label, KeyCode value = KeyCode.None) : base(key, label) => _value = value;
 
-        public string DisplayValue => _value == KeyCode.None ? L.T("无", "NONE") : KeyName(_value);
+        public string DisplayValue => _value == KeyCode.None ? L.K("none") : KeyName(_value);
 
         public static string KeyName(KeyCode k)
         {

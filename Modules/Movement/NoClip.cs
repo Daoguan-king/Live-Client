@@ -22,11 +22,9 @@ namespace Live.Modules.Movement
 
         public override string Name => "NoClip";
 
-        public override string DisplayName => L.T("穿墙", "No Clip");
+        public override string DisplayName => L.K("noclip");
 
-        public override string Description => L.T(
-            "关闭玩家所有碰撞体，可穿过地形与墙面。关闭时若发现角色卡在地形里或已掉出地图，会回到开启时的安全位置。",
-            "Disables the player's colliders so you can pass through terrain; a recorded safe position is restored if you end up stuck.");
+        public override string Description => L.K("noclip_des");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

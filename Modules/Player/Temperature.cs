@@ -29,7 +29,7 @@ namespace Live.Modules.Player
         internal static Body Bound;
 
         private readonly Live.Core.SliderSetting _target =
-            new Live.Core.SliderSetting("target", Live.Core.L.T("目标体温", "Target temperature"), 37, 32, 41, 1, "\u00b0C");
+            new Live.Core.SliderSetting("target", Live.Core.L.K("temperature_target_temperature"), 37, 32, 41, 1, "\u00b0C");
 
         public Temperature()
         {
@@ -38,11 +38,9 @@ namespace Live.Modules.Player
 
         public override string Name => "Temperature";
 
-        public override string DisplayName => Live.Core.L.T("保持体温", "Keep Temperature");
+        public override string DisplayName => Live.Core.L.K("temperature");
 
-        public override string Description => Live.Core.L.T(
-            "每帧把玩家体温钉在设定值（游戏量纲为摄氏，正常 37；32 以下掉饥饿、41 以上开始失血，滑块已限制在该安全区间）。关闭时还原开启前的体温。",
-            "Pins body temperature to the chosen value every frame (the game's unit is Celsius; 37 is normal, below 32 drains hunger and above 41 starts blood loss, so the slider is limited to that safe band). Disabling restores the temperature from before it was enabled.");
+        public override string Description => Live.Core.L.K("temperature_des");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

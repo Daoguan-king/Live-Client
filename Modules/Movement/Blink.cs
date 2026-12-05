@@ -20,11 +20,9 @@ namespace Live.Modules.Movement
 
         public override string Name => "Blink";
 
-        public override string DisplayName => L.T("定点传送", "Blink");
+        public override string DisplayName => L.K("blink");
 
-        public override string Description => L.T(
-            "传送到鼠标所指的世界位置，传送后自动关闭。默认快捷键 F。",
-            "Teleports to the mouse world position, then switches itself off. Default key F.");
+        public override string Description => L.K("blink_des");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

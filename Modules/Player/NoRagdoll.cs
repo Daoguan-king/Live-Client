@@ -14,11 +14,9 @@ namespace Live.Modules.Player
 
         public override string Name => "NoRagdoll";
 
-        public override string DisplayName => Live.Core.L.T("不倒地", "No Ragdoll");
+        public override string DisplayName => Live.Core.L.K("noragdoll");
 
-        public override string Description => Live.Core.L.T(
-            "玩家永不进入布娃娃状态：陷阱、爆炸冲击、休克击倒都会被忽略（死亡时仍然正常倒地）。",
-            "The player never enters ragdoll from traps, impacts or shock; the death ragdoll is left untouched.");
+        public override string Description => Live.Core.L.K("noragdoll_des");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

@@ -14,11 +14,9 @@ namespace Live.Modules.Player
 
         public override string Name => "AmputateMaster";
 
-        public override string DisplayName => Live.Core.L.T("截肢大师", "Amputate Master");
+        public override string DisplayName => Live.Core.L.K("amputatemaster");
 
-        public override string Description => Live.Core.L.T(
-            "截肢小游戏瞬间完成：切到第一刀就判定断肢，后续清理流程仍由游戏执行。",
-            "The amputation minigame completes instantly; the game still runs its own cleanup steps.");
+        public override string Description => Live.Core.L.K("amputatemaster_des");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

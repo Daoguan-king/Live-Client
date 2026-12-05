@@ -109,7 +109,7 @@ namespace Live.Utils
                     UnityEngine.GUI.Label(new Rect(rect.x + AccentWidth, rect.y, rect.width - AccentWidth, rect.height),
                         (entry.Neutral
                             ? string.Empty
-                            : entry.Enabled ? Live.Core.L.T("[ 开启 ] ", "[ ON ] ") : Live.Core.L.T("[ 关闭 ] ", "[ OFF ]")) + entry.Text, _label);
+                            : entry.Enabled ? Live.Core.L.K("on_2") : Live.Core.L.K("off_2")) + entry.Text, _label);
                 }
 
                 _errorLogged = false;

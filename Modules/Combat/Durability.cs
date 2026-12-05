@@ -27,16 +27,14 @@ namespace Live.Modules.Combat
 
         public Durability()
         {
-            _container = Add(new BoolSetting("container", L.T("也保护背包内物品（老化/腐坏）", "Also protect inventory items (aging/rot)"), true));
+            _container = Add(new BoolSetting("container", L.K("durability_also_protect_inventory_items_aging_rot"), true));
         }
 
         public override string Name => "Durability";
 
-        public override string DisplayName => L.T("不掉耐久", "No Durability Loss");
+        public override string DisplayName => L.K("durability");
 
-        public override string Description => L.T(
-            "玩家自己开枪与受击造成的耐久损失归零；背包与穿戴物品也不会随时间老化腐坏（可关闭）。电池电量与水量不受影响，敌方与 AI 不受影响。",
-            "Your own gunfire and incoming hits no longer wear your gear, and carried/worn items stop aging (toggleable). Battery charge and water levels are untouched; enemies and AI are unaffected.");
+        public override string Description => L.K("durability_des");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

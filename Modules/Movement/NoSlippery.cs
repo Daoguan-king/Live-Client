@@ -18,11 +18,9 @@ namespace Live.Modules.Movement
 
         public override string Name => "NoSlippery";
 
-        public override string DisplayName => L.T("不脚滑", "No Slippery");
+        public override string DisplayName => L.K("noslippery");
 
-        public override string Description => L.T(
-            "站在冰面等 slippery 方块上不再打滑（清除游戏每帧算出的 slippery 状态）。液体造成的打滑不受影响。",
-            "Removes the ice/slippery movement penalty. Liquid slip is untouched.");
+        public override string Description => L.K("noslippery_des");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

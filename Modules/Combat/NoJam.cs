@@ -18,11 +18,9 @@ namespace Live.Modules.Combat
 
         public override string Name => "NoJam";
 
-        public override string DisplayName => L.T("不卡壳", "No Jam");
+        public override string DisplayName => L.K("nojam");
 
-        public override string Description => L.T(
-            "枪械永不卡壳：卡壳判定恒为 0，并修复已经发生的卡壳残留（枪机停在半程、枪膛里留着抛不出的弹壳）。",
-            "Guns never jam: the jam roll is forced to 0 and leftover jam states (half-cycled bolt, casing stuck in the chamber) are repaired.");
+        public override string Description => L.K("nojam_des");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

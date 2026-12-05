@@ -146,7 +146,7 @@ namespace Live.GUI
             GD.Fill(new Rect(panel.x, panel.y, panel.width, Theme.TitleBarHeight), Theme.TitleBackground);
             GD.Text(new Rect(panel.x + Theme.Padding, panel.y,
                     Mathf.Max(0f, panel.width - Theme.Padding * 2f), Theme.TitleBarHeight),
-                L.T("调试", "Debug"), GuiStyles.Center, Theme.Text);
+                L.K("debug"), GuiStyles.Center, Theme.Text);
 
             float left = panel.x + Theme.Padding;
             float inner = Mathf.Max(1f, panel.width - Theme.Padding * 2f);
@@ -157,11 +157,11 @@ namespace Live.GUI
 
             float gap = Theme.Padding;
             float buttonWidth = Mathf.Max(1f, (inner - gap * 2f) / 3f);
-            if (Button(new Rect(left, cursor, buttonWidth, Theme.ButtonHeight), L.T("复制全部", "Copy all"))) CopyAll();
-            if (Button(new Rect(left + buttonWidth + gap, cursor, buttonWidth, Theme.ButtonHeight), L.T("清空", "Clear")))
+            if (Button(new Rect(left, cursor, buttonWidth, Theme.ButtonHeight), L.K("copy_all"))) CopyAll();
+            if (Button(new Rect(left + buttonWidth + gap, cursor, buttonWidth, Theme.ButtonHeight), L.K("clear")))
                 DebugBuffer.Clear();
             if (Button(new Rect(left + (buttonWidth + gap) * 2f, cursor, buttonWidth, Theme.ButtonHeight),
-                    L.T("关闭", "Close"))) Close();
+                    L.K("close"))) Close();
             cursor += Theme.ButtonHeight + Theme.Padding;
 
             DrawLogList(new Rect(left, cursor, inner, LogRows * Theme.OptionRowHeight));
@@ -210,7 +210,7 @@ namespace Live.GUI
             {
                 GD.Text(new Rect(area.x + Theme.Padding, area.y,
                         Mathf.Max(0f, area.width - Theme.Padding * 2f), rowHeight),
-                    L.T("（暂无日志）", "(no log entries)"), GuiStyles.Left, Theme.TextDim);
+                    L.K("no_log_entries"), GuiStyles.Left, Theme.TextDim);
             }
             else
             {
@@ -277,11 +277,11 @@ namespace Live.GUI
                     if (list[i] != null && list[i].Enabled) enabled++;
                 }
             }
-            _lineModules = L.T("模块 ", "Modules ") + enabled + " / " + total + " " + L.T("已启用", "enabled");
+            _lineModules = L.K("modules") + enabled + " / " + total + " " + L.K("enabled");
 
-            _lineLanguage = L.T("语言 ", "Language ") + (L.Language == L.Lang.Chinese ? "中文" : "English");
+            _lineLanguage = L.K("language_2") + (L.Language == L.Lang.Chinese ? "中文" : "English");
 
-            _lineVersion = L.T("版本 ", "Version ") + "BepInEx " + BepInExVersionText + " · Live " + LivePlugin.Version;
+            _lineVersion = L.K("version") + "BepInEx " + BepInExVersionText + " · Live " + LivePlugin.Version;
 
             float dt = Time.unscaledDeltaTime;
             if (dt > 1e-4f)
@@ -289,14 +289,14 @@ namespace Live.GUI
                 float instant = 1f / dt;
                 _fps = _fps <= 0.01f ? instant : Mathf.Lerp(_fps, instant, 0.15f);
             }
-            _lineFps = L.T("FPS ", "FPS ") + Mathf.RoundToInt(_fps) + "  (" + (dt * 1000f).ToString("0.0") + " ms)";
+            _lineFps = L.K("fps") + Mathf.RoundToInt(_fps) + "  (" + (dt * 1000f).ToString("0.0") + " ms)";
 
             Vector2Int cell;
             _lineCell = HudLayer.InGame && PathWorldSeam.TryPlayerCell(out cell)
-                ? L.T("坐标 ", "Cell ") + "(" + cell.x + ", " + cell.y + ")"
-                : L.T("坐标 —（世界未就绪）", "Cell — (world not ready)");
+                ? L.K("cell") + "(" + cell.x + ", " + cell.y + ")"
+                : L.K("cell_world_not_ready");
 
-            _lineBuffer = L.T("日志 ", "Log ") + DebugBuffer.Count + " / " + DebugBuffer.Capacity + L.T(" 条", "");
+            _lineBuffer = L.K("log") + DebugBuffer.Count + " / " + DebugBuffer.Capacity + L.K("t_4a628212");
         }
 
         private static string ReadBepInExVersion()
@@ -363,12 +363,12 @@ namespace Live.GUI
             catch (Exception exception)
             {
                 LogOnce(exception);
-                Notifications.Show(L.T("复制失败（剪贴板不可用）", "copy failed (clipboard unavailable)"), false);
+                Notifications.Show(L.K("copy_failed_clipboard_unavailable"), false);
                 return;
             }
 
-            Notifications.Show(L.T("调试日志已复制（", "debug log copied (") + DebugBuffer.Count +
-                              L.T(" 条）", " entries)"), true);
+            Notifications.Show(L.K("debug_log_copied") + DebugBuffer.Count +
+                              L.K("entries"), true);
         }
 
         private static void LogOnce(Exception exception)

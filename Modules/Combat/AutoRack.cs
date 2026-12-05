@@ -16,16 +16,14 @@ namespace Live.Modules.Combat
 
         public AutoRack()
         {
-            _delay = Add(new SliderSetting("delay", L.T("每步延迟", "Step delay"), 0.05, 0.0, 1.0, 2, " s"));
+            _delay = Add(new SliderSetting("delay", L.K("autorack_step_delay"), 0.05, 0.0, 1.0, 2, " s"));
         }
 
         public override string Name => "AutoRack";
 
-        public override string DisplayName => L.T("自动拉栓", "Auto Rack");
+        public override string DisplayName => L.K("autorack");
 
-        public override string Description => L.T(
-            "泵动枪开火后自动完成「拉栓—推回」两段动作；半自动/全自动由游戏本身循环，无需干预。",
-            "Automatically pumps pump-action guns after each shot; semi-auto and auto guns already cycle on their own.");
+        public override string Description => L.K("autorack_des");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

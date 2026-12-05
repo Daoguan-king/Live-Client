@@ -101,36 +101,16 @@ namespace Live.Modules.Player
 
         public FragileCreatures()
         {
-            _targets = Add(new TextSetting("targets", L.T("目标生物", "Targets"), ""));
+            _targets = Add(new TextSetting("targets", L.K("targets"), ""));
             _pick = new IdPicker("FragileCreatures.targets", "targets", _targets, Signature, BuildGroups, s => Add(s));
             Sync();
         }
 
         public override string Name => "FragileCreatures";
 
-        public override string DisplayName => L.T("脆皮生物", "Fragile Creatures");
+        public override string DisplayName => L.K("fragile_creatures");
 
-        public override string Description => L.T(
-            "把选中生物的血量向下钳到安全下限：普通生物 1 血（任何一次伤害都会打死）；商人 200.01 血——" +
-            "TraderScript 用 health >= 200 判存活，钳到 1 会被它自己写成尸体，200.01 仍是一击必杀。" +
-            "每 0.5s 扫描一次场景里的 BuildingEntity；已经是下限或更低的不会被抬高（抬高等于替敌人回血）。" +
-            "目标用选择器维护：先选分类（动物 / 其他实体），再选条目，按「加入 / 移出」维护，「清空」一次清掉；" +
-            "候选项来自当前场景里真实存在的实体（进新层、遇到新生物时自动重建），显示名是游戏本地化名。" +
-            "只处理名单里命中的 prefab id；名单为空（包括点「清空」）时没有任何目标。" +
-            "首次钳制前记录每只生物的原值；把目标移出名单、点「清空」或关闭模块时立即写回原值并把记录移出字典，" +
-            "实体被销毁时丢弃记录（重复钳制不会把 1 当原值，重复清空也不会重复写）。" +
-            "不覆盖 indestructible（打不死）的实体；血量不在 BuildingEntity 上的对象不在本模块范围内。",
-            "Clamps selected creatures down to a safe floor: 1 HP for ordinary creatures (any hit kills); 200.01 HP for " +
-            "traders, because TraderScript treats health >= 200 as alive and a 1 HP trader turns itself into a corpse. " +
-            "Every 0.5s the scene's BuildingEntity components are scanned; health at or below the floor is never raised back " +
-            "(raising would heal the enemy). Targets use the picker: pick a category (animals / other entities), pick an entry, " +
-            "then Add / Remove; entries come from entities actually present in the scene (rebuilt when a new layer spawns new " +
-            "creatures) and are shown under their localized name. Only ids matching the list are processed; an empty list " +
-            "(including right after Clear) means no targets at all. The original health is recorded before the first clamp and " +
-            "written back immediately when the target is removed, the list is cleared, or the module is disabled, and the " +
-            "record is dropped from the dictionary; destroyed entities are dropped, repeated clamping never mistakes 1 for the " +
-            "original, and repeated clearing never writes twice. Indestructible entities are skipped, and anything whose " +
-            "health does not live on BuildingEntity is out of scope.");
+        public override string Description => L.K("clamps_selected_creatures_down_to_a_safe_floor_1_hp_for_ordinary");
 
         public override ModuleCategory Category => ModuleCategory.Player;
 
@@ -341,8 +321,8 @@ namespace Live.Modules.Player
 
             animals.Sort(CompareEntry);
             others.Sort(CompareEntry);
-            picker.Group(L.T("动物", "Animals"), animals);
-            picker.Group(L.T("其他实体", "Other entities"), others);
+            picker.Group(L.K("animals"), animals);
+            picker.Group(L.K("other_entities"), others);
         }
 
         private static int CompareEntry(IdPicker.Entry a, IdPicker.Entry b)

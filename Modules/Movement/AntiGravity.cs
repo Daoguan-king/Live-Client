@@ -35,17 +35,15 @@ namespace Live.Modules.Movement
         public AntiGravity()
         {
             _gravity = Add(new SliderSetting("gravity",
-                L.T("目标重力倍率（0 = 悬浮，1 = 原版）", "Target gravity scale (0 = float, 1 = vanilla)"),
+                L.K("antigravity_target_gravity_scale_0_float_1_vanilla"),
                 0.0, -1.0, 1.0, 2));
         }
 
         public override string Name => "AntiGravity";
 
-        public override string DisplayName => L.T("反重力", "Anti Gravity");
+        public override string DisplayName => L.K("antigravity");
 
-        public override string Description => L.T(
-            "把玩家自己的重力倍率改成滑条值（不影响其它角色）：0 = 悬浮，1 = 原版，负数 = 反重力上升（游戏世界重力为 -55 m/s²，故 -1 约等于向上 55 m/s²）。不写速度，因此仍可用原有键位水平移动、也还能正常起跳。关闭时恢复开启前的重力值。",
-            "Replaces the player's own gravity scale with the slider value (other bodies untouched): 0 floats, 1 is vanilla, negative pushes upward (world gravity is -55 m/s², so -1 ≈ 55 m/s² upward). Velocity is never written, so normal movement and jumping still work. Turning it off restores the gravity value measured when it was turned on.");
+        public override string Description => L.K("antigravity_des");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

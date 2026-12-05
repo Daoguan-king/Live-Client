@@ -87,7 +87,7 @@ namespace Live.Modules.Misc
             if (_category != null) _category.Changed += OnCategoryChanged;
         }
 
-        internal static string Placeholder => L.T("（未加载）", "(not loaded)");
+        internal static string Placeholder => L.K("not_loaded");
 
         internal int CategoryIndex => _category == null ? 0 : _category.Index;
 
@@ -276,13 +276,13 @@ namespace Live.Modules.Misc
             _build = build;
             _labels = labels ?? new Labels();
 
-            if (_labels.List == null) _labels.List = (raw != null ? raw.Label : null) ?? L.T("已选", "Selected");
-            if (_labels.Category == null) _labels.Category = L.T("分类", "Category");
-            if (_labels.Item == null) _labels.Item = L.T("条目", "Item");
-            if (_labels.Add == null) _labels.Add = L.T("加入：", "Add: ");
-            if (_labels.Remove == null) _labels.Remove = L.T("移出：", "Remove: ");
-            if (_labels.Clear == null) _labels.Clear = L.T("清空", "Clear");
-            if (_labels.Empty == null) _labels.Empty = L.T("（空）", "(empty)");
+            if (_labels.List == null) _labels.List = (raw != null ? raw.Label : null) ?? L.K("selected");
+            if (_labels.Category == null) _labels.Category = L.K("category");
+            if (_labels.Item == null) _labels.Item = L.K("item");
+            if (_labels.Add == null) _labels.Add = L.K("add");
+            if (_labels.Remove == null) _labels.Remove = L.K("remove");
+            if (_labels.Clear == null) _labels.Clear = L.K("clear");
+            if (_labels.Empty == null) _labels.Empty = L.K("empty");
 
             // 隐藏存储项：id 以逗号分隔落盘（键名沿用旧配置的 key），界面只由下面几个控件维护。
             if (_raw != null) _raw.Visible = () => false;
@@ -375,7 +375,7 @@ namespace Live.Modules.Misc
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < _ids.Count; i++)
             {
-                if (i > 0) sb.Append(L.T("、", ", "));
+                if (i > 0) sb.Append(L.K("t_6486d4e8"));
                 sb.Append(DisplayOf(_ids[i]));
                 if (sb.Length > 96)
                 {

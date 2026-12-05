@@ -118,30 +118,19 @@ namespace Live.Modules.Player
 
         public InjectionHud()
         {
-            _size = Add(new SliderSetting("size", L.T("缩放", "Scale"), 1.0, 0.6, 2.5, 2, "x"));
-            _posX = Add(new SliderSetting("posX", L.T("位置 X", "Position X"), 1.5, 0.0, 100.0, 1, "%"));
-            _posY = Add(new SliderSetting("posY", L.T("位置 Y", "Position Y"), 45.0, 0.0, 100.0, 1, "%"));
+            _size = Add(new SliderSetting("size", L.K("scale"), 1.0, 0.6, 2.5, 2, "x"));
+            _posX = Add(new SliderSetting("posX", L.K("position_x"), 1.5, 0.0, 100.0, 1, "%"));
+            _posY = Add(new SliderSetting("posY", L.K("position_y"), 45.0, 0.0, 100.0, 1, "%"));
             // 键名从 keepLast 换成 keepLastRecord：旧实现的 keepLast 默认 true，那正是「打开注射界面就看见上一次记录」
             // 的来源；换个键让老配置里的 true 不再复活这个行为，新行为从默认关闭起步。
-            _keepLast = Add(new BoolSetting("keepLastRecord", L.T("注射结束后保留记录", "Keep record after injection ends"), false));
+            _keepLast = Add(new BoolSetting("keepLastRecord", L.K("keep_record_after_injection_ends"), false));
         }
 
         public override string Name => "InjectionHud";
 
-        public override string DisplayName => L.T("注射剂量 HUD", "Injection Dose HUD");
+        public override string DisplayName => L.K("injection_dose_hud");
 
-        public override string Description => L.T(
-            "一打开注射小游戏就显示这支注射器的剂量（ml）：第一行「剩余/总量mL」，第二行「已注射：合计mL」，" +
-            "再按药剂逐条「药剂名：XXmL」。总量在进入界面时取容器内的实际液体量（WaterContainerItem.CurrentTotal），" +
-            "剩余 = 总量 - 本次已注入；还没注射时合计为 0.0mL、药剂列表为空。" +
-            "界面关闭后 0.4s 内仍显示一次按下注射的读数；打开「注射结束后保留记录」才会继续显示这一支的结果。" +
-            "鼠标靠近时整体淡出。",
-            "Appears as soon as the syringe minigame opens: a first line Remaining/Total mL, a second line " +
-            "Injected: total mL, then one row per liquid (name: amount mL). The total is the container's actual " +
-            "liquid (CurrentTotal) read when the minigame opens, before anything is drained; remaining = total - " +
-            "injected, and before you inject the total reads 0.0 mL with no liquid rows. The reading survives 0.4s " +
-            "after the interface closes, and Keep record after injection ends makes it persist. Fades out while " +
-            "the mouse is near.");
+        public override string Description => L.K("appears_as_soon_as_the_syringe_minigame_opens_a_first_line_remai");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 
@@ -295,7 +284,7 @@ namespace Live.Modules.Player
             float remaining = Mathf.Max(0f, _sessionTotal - injected);
 
             Push("", One(remaining) + "/" + Ml(_sessionTotal), Theme.Accent);
-            Push(L.T("已注射：", "Injected:"), Ml(injected), Theme.TextDim);
+            Push(L.K("injected"), Ml(injected), Theme.TextDim);
 
             for (int i = 0; i < Current.Count && _rows < MaxRows; i++)
                 Push(Current[i].Name + "：", Ml(Current[i].Ml), Theme.Text);

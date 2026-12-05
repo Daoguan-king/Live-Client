@@ -132,10 +132,10 @@ namespace Live.Core
         public static string DumpText()
         {
             StringBuilder builder = new StringBuilder(Capacity * 48);
-            builder.AppendLine(L.T("Live 调试日志", "Live debug log") + "  " +
+            builder.AppendLine(L.K("live_debug_log") + "  " +
                                DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
-            builder.AppendLine(L.T("容量 ", "capacity ") + Capacity + L.T(" 条，现存 ", ", present ") +
-                               Count + L.T(" 条，已覆盖 ", ", overwritten ") + Dropped + L.T(" 条", ""));
+            builder.AppendLine(L.K("capacity") + Capacity + L.K("present") +
+                               Count + L.K("overwritten") + Dropped + L.K("t_4a628212"));
 
             lock (Sync)
             {

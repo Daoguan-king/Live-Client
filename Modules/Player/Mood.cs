@@ -54,7 +54,7 @@ namespace Live.Modules.Player
         internal static Body Bound;
 
         private readonly Live.Core.SliderSetting _target =
-            new Live.Core.SliderSetting("target", Live.Core.L.T("目标心情", "Target mood"), 100, -100, 100, 1);
+            new Live.Core.SliderSetting("target", Live.Core.L.K("mood_target_mood"), 100, -100, 100, 1);
 
         public Mood()
         {
@@ -63,11 +63,9 @@ namespace Live.Modules.Player
 
         public override string Name => "Mood";
 
-        public override string DisplayName => Live.Core.L.T("保持心情", "Keep Mood");
+        public override string DisplayName => Live.Core.L.K("mood");
 
-        public override string Description => Live.Core.L.T(
-            "把玩家心情钉在设定值，界面显示值与设定值完全一致（-100 到 100）：不仅写 Body::happiness，还接管推导值 Body::get_totalHappiness，疼痛/失血/饥饿/惊恐等修正不再拉低显示值。副作用：这些修正同样作用于游戏判定（心情高时移速加成、不会因抑郁用不了物品、洗脑/惊恐期也保持满心情）。关闭时还原开启前的心情。",
-            "Pins the player's mood to the chosen value so the HUD shows exactly that number (-100 to 100): it drives both Body::happiness and the derived Body::get_totalHappiness, so pain / blood loss / hunger / horror deductions no longer pull the displayed value down. Side effects: those deductions also feed gameplay checks (higher movement speed, no depression-based item lockout, full mood even while mind-wiped or horrified). Disabling restores the mood from before it was enabled.");
+        public override string Description => Live.Core.L.K("mood_des");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

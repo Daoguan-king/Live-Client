@@ -48,18 +48,18 @@ namespace Live.Modules.World
 
         public SkipLayer()
         {
-            _layer = Add(new SliderSetting("layer", L.T("目标层数", "Target layer"), 2.0, 1.0, MaxLayer, 0));
-            _arm = Add(new BoolSetting("arm", L.T("① 解锁跳层", "1) Unlock layer jump"), false));
-            _jump = Add(new BoolSetting("jump", L.T("② 执行跳层（点一下开始生成）", "2) Jump now"), false));
+            _layer = Add(new SliderSetting("layer", L.K("skiplayer_target_layer"), 2.0, 1.0, MaxLayer, 0));
+            _arm = Add(new BoolSetting("arm", L.K("skiplayer_1_unlock_layer_jump"), false));
+            _jump = Add(new BoolSetting("jump", L.K("skiplayer_2_jump_now"), false));
             _cleanItems = Add(new BoolSetting("cleanItems",
-                L.T("跳层后清理世界物品（补偿游戏漏清的旧物品）", "Clean up leftover world items after the jump"), false));
+                L.K("skiplayer_clean_up_leftover_world_items_after_the_jump"), false));
             _arm.Changed += OnArmChanged;
             _jump.Changed += OnJumpChanged;
         }
 
         public override string Name => "SkipLayer";
 
-        public override string DisplayName => L.T("跳层", "Skip Layer");
+        public override string DisplayName => L.K("skiplayer");
 
         public override string Description => L.T(
             "用游戏自己的 RegenerateWorld 直接把世界重生成到指定层。需要两次确认才会执行，层数上限 " + MaxLayer +
@@ -110,7 +110,7 @@ namespace Live.Modules.World
             if (_suppress) return;
             _armed = _arm.Value;
             if (_armed)
-                Notifications.Show(L.T("已解锁：再勾选②执行跳层", "Unlocked: tick ② to jump"), true);
+                Notifications.Show(L.K("skiplayer_unlocked_tick_to_jump"), true);
         }
 
         /// <summary>只置位：真正启动协程留到下一帧 OnUpdate（IMGUI 一帧多次回调，不能在里面半途改世界）。</summary>
@@ -125,8 +125,8 @@ namespace Live.Modules.World
         {
             bool armed = _armed;
             ResetButtons();
-            if (!armed) { Notifications.Show(L.T("请先勾选①解锁跳层", "Tick ① to unlock first"), false); return; }
-            if (_gen != null) { Notifications.Show(L.T("上一次跳层仍在进行", "A jump is still in progress"), false); return; }
+            if (!armed) { Notifications.Show(L.K("skiplayer_tick_to_unlock_first"), false); return; }
+            if (_gen != null) { Notifications.Show(L.K("skiplayer_a_jump_is_still_in_progress"), false); return; }
 
             WorldGeneration world = WorldGeneration.world;
             string reason;
@@ -178,7 +178,7 @@ namespace Live.Modules.World
                 world.biomeDepth = previousDepth;
                 Stop("start failed");
                 WorldLog.Once("SkipLayer.Start", e);
-                Notifications.Show(L.T("跳层启动失败（详见日志）", "Could not start the layer jump (see log)"), false);
+                Notifications.Show(L.K("skiplayer_could_not_start_the_layer_jump_see_log"), false);
                 return;
             }
 
@@ -190,12 +190,12 @@ namespace Live.Modules.World
         private static string Blocker(out PlayerCamera camera)
         {
             camera = PlayerCamera.main;
-            if (camera == null || camera.body == null) return L.T("玩家角色尚未就绪", "Player body not ready");
+            if (camera == null || camera.body == null) return L.K("skiplayer_player_body_not_ready");
             // RegenerateWorld 第一条语句就是 GlobalDark.main.Darken()（IL_003b-0040）：没有它协程会立刻中断，
             // 而 doingRegen 已经在 IL_002f 被闩成 true —— 那正是「跳层后世界再也走不动」的形状。
-            if (GlobalDark.main == null) return L.T("全局变暗对象缺失，无法安全生成", "GlobalDark missing, refusing to generate");
+            if (GlobalDark.main == null) return L.K("skiplayer_globaldark_missing_refusing_to_generate");
             MinigameBase minigame = MinigameBase.main;
-            if (minigame != null && minigame.currentMinigame != null) return L.T("请先结束当前小游戏", "Finish the minigame first");
+            if (minigame != null && minigame.currentMinigame != null) return L.K("skiplayer_finish_the_minigame_first");
             return null;
         }
 
@@ -260,15 +260,14 @@ namespace Live.Modules.World
                     LivePlugin.Log?.LogWarning("[World] SkipLayer: RegenerateWorld never finished, doingRegen latch released (" +
                         latches + ")");
                     Stop("doingRegen latch released");
-                    Notifications.Show(L.T("跳层失败：生成协程中断，已释放游戏锁，可重试（层数可能未变）",
-                        "Layer jump failed: the generation coroutine died; game lock released, safe to retry"), false);
+                    Notifications.Show(L.K("skiplayer_layer_jump_failed_the_generation_coroutine_died_game_lock_releas"), false);
                     return;
                 case WorldGenTimeout.NoGeneration:
                     _gen.OnFinished();
                     LivePlugin.Log?.LogWarning("[World] SkipLayer: jump timed out after " + (int)WorldGenState.HardTimeout +
                         "s with no generation in flight (" + latches + ")");
                     Stop("timeout with no generation in flight");
-                    Notifications.Show(L.T("跳层超时（世界未生成）", "Layer jump timed out"), false);
+                    Notifications.Show(L.K("skiplayer_layer_jump_timed_out"), false);
                     return;
                 default:
                     TimeoutUnknown(world);
@@ -284,20 +283,18 @@ namespace Live.Modules.World
                 (int)WorldGenState.HardTimeout + "s (reflection failed), doingRegen left untouched (" +
                 WorldGenState.Describe(world) + ")");
             Stop("timeout with unknown generation state");
-            Notifications.Show(L.T("跳层超时：无法判定世界生成状态（已保持游戏锁不动），详见日志",
-                "Layer jump timed out: world generation state is unreadable; game latches left untouched (see log)"), false);
+            Notifications.Show(L.K("skiplayer_layer_jump_timed_out_world_generation_state_is_unreadable_game_l"), false);
         }
 
         private static string GateMessage(WorldGenGate gate)
         {
             switch (gate)
             {
-                case WorldGenGate.WorldNotReady: return L.T("世界尚未就绪", "World not ready");
-                case WorldGenGate.Cutscene: return L.T("过场动画中，稍后再试", "Cutscene playing, try later");
-                case WorldGenGate.Busy: return L.T("世界正在生成/过场中，稍后再试", "World is busy, try again later");
+                case WorldGenGate.WorldNotReady: return L.K("skiplayer_world_not_ready");
+                case WorldGenGate.Cutscene: return L.K("skiplayer_cutscene_playing_try_later");
+                case WorldGenGate.Busy: return L.K("skiplayer_world_is_busy_try_again_later");
                 default:
-                    return L.T("无法判定世界生成状态（反射失败，详见日志），为安全起见不跳层",
-                        "Cannot tell whether the world is generating (reflection failed, see log); refusing for safety");
+                    return L.K("skiplayer_cannot_tell_whether_the_world_is_generating_reflection_failed_se");
             }
         }
 

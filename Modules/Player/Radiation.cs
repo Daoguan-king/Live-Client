@@ -36,7 +36,7 @@ namespace Live.Modules.Player
         internal static Body Bound;
 
         private readonly Live.Core.SliderSetting _target =
-            new Live.Core.SliderSetting("target", Live.Core.L.T("辐射值", "Radiation"), 0, 0, 30, 1, "gy");
+            new Live.Core.SliderSetting("target", Live.Core.L.K("radiation_text"), 0, 0, 30, 1, "gy");
 
         public Radiation()
         {
@@ -45,16 +45,9 @@ namespace Live.Modules.Player
 
         public override string Name => "Radiation";
 
-        public override string DisplayName => Live.Core.L.T("抗辐射", "Radiation Shield");
+        public override string DisplayName => Live.Core.L.K("radiation");
 
-        public override string Description => Live.Core.L.T(
-            "每帧把玩家辐射值钉在设定值：界面读数单位是 gy（= radiationSickness × 0.3，30gy 即满格 100），默认 0 即无辐射。" +
-            "辐射造成的掉血、掉脑健康、掉皮肤/肌肉健康都由这个值驱动，钉住它就等于关掉辐射。" +
-            "关闭时还原开启前的值。",
-            "Pins the player's radiation to the chosen value every frame. The in-game readout is in gy " +
-            "(radiationSickness x 0.3, so 30 gy is a full 100); the default 0 means no radiation. Radiation " +
-            "damage to blood, brain, skin and muscle is all driven by this value, so pinning it disables the " +
-            "radiation damage. Disabling restores the value from before it was enabled.");
+        public override string Description => Live.Core.L.K("radiation_des");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

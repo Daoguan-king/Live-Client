@@ -60,20 +60,16 @@ namespace Live.Modules.Misc
 
         public IgnoreIntelligence()
         {
-            _targetSetting = Add(new SliderSetting("target", L.T("目标智力值", "Target INT"), 100.0, 1.0, 100.0, 0));
+            _targetSetting = Add(new SliderSetting("target", L.K("ignoreintelligence_target_int"), 100.0, 1.0, 100.0, 0));
             _targetSetting.Changed += SyncTarget;
             SyncTarget();
         }
 
         public override string Name => "IgnoreIntelligence";
 
-        public override string DisplayName => L.T("无视智力", "Ignore Intelligence");
+        public override string DisplayName => L.K("ignoreintelligence");
 
-        public override string Description => L.T(
-            "把智力钉到目标值：物品识别、配方可见、读书、撬锁精度等全部按目标智力判定。" +
-            "关闭后恢复开启前的智力值（技能面板里会看到被抬高的数值，这是预期的）。",
-            "Pins INT to the target value, covering item recognition, recipe visibility, reading and lockpicking. " +
-            "Disabling restores the previous INT; the skill panel shows the pinned value while enabled.");
+        public override string Description => L.K("ignoreintelligence_des");
 
         public override ModuleCategory Category => ModuleCategory.Misc;
 

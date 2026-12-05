@@ -44,17 +44,15 @@ namespace Live.Modules.World
 
         public override string Name => "ForceSave";
 
-        public override string DisplayName => L.T("强制保存", "Force Save");
+        public override string DisplayName => L.K("forcesave");
 
-        public override string Description => L.T(
-            "把当前进度写进存档并返回主菜单，等价于游戏控制台的 save 命令：先把 biomeDepth 减 1 再 SaveGame()，然后 PlayerCamera.ToMainMenu()（载入场景 PreGen）。点一次按钮会变成「再点一次确认」，3 秒不点自动复位。",
-            "Saves the current run and returns to the main menu, exactly like the game's console save command. The button asks for a second click within 3 seconds.");
+        public override string Description => L.K("forcesave_des");
 
         public override ModuleCategory Category => ModuleCategory.World;
 
         private string ButtonText => _armed
-            ? L.T("再点一次确认：保存并回主菜单", "Click again to confirm: save & quit")
-            : L.T("强制保存并返回主菜单", "Force save & return to main menu");
+            ? L.K("forcesave_click_again_to_confirm_save_quit")
+            : L.K("forcesave_force_save_return_to_main_menu");
 
         public override void OnEnable() => ResetArm();
 
@@ -81,7 +79,7 @@ namespace Live.Modules.World
             {
                 _armed = true;
                 _armedAt = Time.unscaledTime;
-                Notifications.Show(L.T("3 秒内再点一次即保存并返回主菜单", "Click again within 3s to save and quit"), true);
+                Notifications.Show(L.K("forcesave_click_again_within_3s_to_save_and_quit"), true);
                 return;
             }
 
@@ -102,25 +100,25 @@ namespace Live.Modules.World
             PlayerCamera cam = PlayerCamera.main;
             if (cam == null || cam.body == null)
             {
-                Notifications.Show(L.T("还没有可保存的游戏", "No game in progress to save"), false);
+                Notifications.Show(L.K("forcesave_no_game_in_progress_to_save"), false);
                 return;
             }
 
             WorldGeneration world = WorldGeneration.world;
             if (world == null)
             {
-                Notifications.Show(L.T("世界尚未就绪，无法保存", "World not ready, cannot save"), false);
+                Notifications.Show(L.K("forcesave_world_not_ready_cannot_save"), false);
                 return;
             }
             if (world.generatingWorld)
             {
-                Notifications.Show(L.T("世界正在生成，稍后再试", "World is still generating, try again later"), false);
+                Notifications.Show(L.K("forcesave_world_is_still_generating_try_again_later"), false);
                 return;
             }
             if (world.biomeDepth >= ForbiddenDepth)
             {
                 Notifications.Show(
-                    L.T("游戏在「WHERE WE MUST REACH」及之后的层禁止存档", "The game refuses to save at WHERE WE MUST REACH and beyond"),
+                    L.K("forcesave_the_game_refuses_to_save_at_where_we_must_reach_and_beyond"),
                     false);
                 return;
             }
@@ -147,7 +145,7 @@ namespace Live.Modules.World
 
             if (!saved) return;
 
-            Notifications.Show(L.T("已保存，正在返回主菜单…", "Saved, returning to the main menu..."), true);
+            Notifications.Show(L.K("forcesave_saved_returning_to_the_main_menu"), true);
             try
             {
                 cam.ToMainMenu();

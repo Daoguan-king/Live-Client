@@ -15,11 +15,9 @@ namespace Live.Modules.Player
 
         public override string Name => "BoneMaster";
 
-        public override string DisplayName => Live.Core.L.T("正骨大师", "Bone Master");
+        public override string DisplayName => Live.Core.L.K("bonemaster");
 
-        public override string Description => Live.Core.L.T(
-            "正骨小游戏瞬间完成：打开即复位脱臼关节并关闭小游戏。",
-            "Relocation minigame completes instantly: the joint is reset and the minigame closes.");
+        public override string Description => Live.Core.L.K("bonemaster_des");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

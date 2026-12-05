@@ -50,33 +50,20 @@ namespace Live.Modules.World
 
         public BigCleanup()
         {
-            _radius = Add(new SliderSetting("radius", L.T("清理半径", "Radius"), 20.0, 1.0, 100.0, 1, "m"));
+            _radius = Add(new SliderSetting("radius", L.K("bigcleanup_radius"), 20.0, 1.0, 100.0, 1, "m"));
             // 隐藏存储项（IdPicker 维护），默认先放「弹壳」：装了就有一个可直接用的目标。
-            _targets = Add(new TextSetting("targets", L.T("目标物品", "Targets"), "casing"));
+            _targets = Add(new TextSetting("targets", L.K("bigcleanup_targets"), "casing"));
             _pick = new IdPicker("BigCleanup.targets", "targets", _targets, Signature, BuildGroups, s => Add(s));
-            _arm = Add(new BoolSetting("arm", L.T("① 解锁清理", "1) Unlock cleanup"), false));
+            _arm = Add(new BoolSetting("arm", L.K("bigcleanup_1_unlock_cleanup"), false));
             Add(new ActionSetting("clean", CleanText, Clean));
             _pick.Sync();
         }
 
         public override string Name => "BigCleanup";
 
-        public override string DisplayName => L.T("大扫除", "Big Cleanup");
+        public override string DisplayName => L.K("bigcleanup");
 
-        public override string Description => L.T(
-            "按半径清理世界里指定 id 的物品（默认 20 米、默认只清「弹壳」）。分类与条目来自游戏自己的物品库 " +
-            "(Item::GlobalItems)，加入/移出维护目标；只在点击时扫一次 Item::allItems，不做每帧扫描。" +
-            "玩家手上、背上、背包及其它随身容器里的物品一律跳过。删除走游戏自己的路：Object.Destroy(item.gameObject)" +
-            "（Item::OnDestroy 会同时把它从 Item::allItems 摘掉）；不调 Container::ContainerBroke()，" +
-            "因为那会把容器内容撒到地上。注意：清掉容器类物品会连同里面的东西一起销毁，且不可撤销。" +
-            "需要两步确认：先勾 ①，再点 ②。",
-            "Removes items with the selected ids inside a radius (20 m by default, 'casing' by default). Categories and " +
-            "entries come from the game's own item database (Item::GlobalItems); use the picker to add/remove ids. The item " +
-            "list (Item::allItems) is scanned once per click, never per frame. Anything the player holds or carries " +
-            "(hands, back, waist, backpacks and other carried containers) is skipped. Removal uses the game's own path, " +
-            "Object.Destroy(item.gameObject) (Item::OnDestroy unregisters it from Item::allItems); Container::ContainerBroke() " +
-            "is deliberately not used because it dumps the container's contents on the ground. Note: removing a container " +
-            "destroys its contents too, and this cannot be undone. Two-step confirmation: tick 1, then press 2.");
+        public override string Description => L.K("bigcleanup_des");
 
         public override ModuleCategory Category => ModuleCategory.World;
 
@@ -103,9 +90,9 @@ namespace Live.Modules.World
         {
             // 设置弹层每次绘制都会取一次按钮文字，顺带把选择器同步好（版本号未变时只是一次比较）。
             _pick.Sync();
-            if (!Enabled) return L.T("未启用", "Disabled");
-            if (PlayerBody() == null) return L.T("未进入游戏", "Not in game");
-            if (!_arm.Value) return L.T("① 先勾选解锁", "1) Tick to unlock");
+            if (!Enabled) return L.K("bigcleanup_disabled");
+            if (PlayerBody() == null) return L.K("bigcleanup_not_in_game");
+            if (!_arm.Value) return L.K("bigcleanup_1_tick_to_unlock");
             return L.T("② 立即清理 " + _radius.DisplayValue + " 内的目标", "2) Clean targets within " + _radius.DisplayValue);
         }
 
@@ -118,19 +105,19 @@ namespace Live.Modules.World
             Body body = PlayerBody();
             if (body == null)
             {
-                Notifications.Show(L.T("未进入游戏", "Not in game"), false);
+                Notifications.Show(L.K("bigcleanup_not_in_game"), false);
                 return;
             }
             if (!_arm.Value)
             {
-                Notifications.Show(L.T("请先勾选①解锁清理", "Tick ① to unlock first"), false);
+                Notifications.Show(L.K("bigcleanup_tick_to_unlock_first"), false);
                 return;
             }
 
             string[] ids = _pick.Tokens;
             if (ids == null || ids.Length == 0)
             {
-                Notifications.Show(L.T("没有目标：先用选择器加入物品 id", "No targets: add ids with the picker"), false);
+                Notifications.Show(L.K("bigcleanup_no_targets_add_ids_with_the_picker"), false);
                 return;
             }
 
@@ -166,7 +153,7 @@ namespace Live.Modules.World
             catch (Exception e)
             {
                 WorldLog.Once("BigCleanup.Clean", e);
-                Notifications.Show(L.T("清理失败（详见日志）", "Cleanup failed (see log)"), false);
+                Notifications.Show(L.K("bigcleanup_cleanup_failed_see_log"), false);
                 return;
             }
 

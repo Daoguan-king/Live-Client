@@ -65,38 +65,36 @@ namespace Live.Modules.Render
 
         public AntiEffects()
         {
-            Everything = Add(new BoolSetting("everything", L.T("全部关闭", "Disable all"), false));
-            Pain = Add(new BoolSetting("pain", L.T("疼痛红屏 _Pain", "Pain tint _Pain"), false));
-            Blood = Add(new BoolSetting("blood", L.T("血迹 _Bloodloss", "Blood overlay _Bloodloss"), false));
-            Oxygen = Add(new BoolSetting("oxygen", L.T("低氧 _LowOxyAmt", "Low oxygen _LowOxyAmt"), false));
-            Temperature = Add(new BoolSetting("temperature", L.T("霜冻/过热 _FrostAmount", "Frost/overheat"), false));
-            Insanity = Add(new BoolSetting("insanity", L.T("精神错乱 _InsanityFX", "Insanity"), false));
-            Dirt = Add(new BoolSetting("dirt", L.T("脏污 _Dirtyness", "Dirt _Dirtyness"), false));
-            Focus = Add(new BoolSetting("focus", L.T("失焦 _BadFocusAmount", "Bad focus"), false));
-            Blur = Add(new BoolSetting("blur", L.T("模糊/饥渴/疾病 _BlurIntensity", "Blur/hunger/sickness"), false));
-            Damage = Add(new BoolSetting("damage", L.T("伤害特效 _EyeDamage 等", "Damage FX"), false));
-            Bonus = Add(new BoolSetting("bonus", L.T("增益光效/扭曲 _Intensity", "Bonus FX"), false));
-            Vignette = Add(new BoolSetting("vignette", L.T("晕屏暗角 consciousnessVignette", "Unconscious vignette"), false));
-            Blinding = Add(new BoolSetting("blinding", L.T("致盲白屏 blindingImage", "Blinding flash"), false));
-            Darken = Add(new BoolSetting("dark", L.T("全局变暗 GlobalDark", "Global darkening"), false));
-            PostFx = Add(new BoolSetting("postfx", L.T("URP 后处理卷 PlayerCamera.volume", "URP post volume"), false));
-            Stamina = Add(new BoolSetting("stamina", L.T("体力暗角 _Stamina", "Stamina vignette _Stamina"), false));
-            Fogginess = Add(new BoolSetting("fog", L.T("雾/昏迷暗度 _Consciousness", "Fog / consciousness dim _Consciousness"), false));
-            Saturation = Add(new BoolSetting("saturation", L.T("饱和度 _SaturationMult（刺激剂）", "Saturation _SaturationMult"), false));
-            Bright = Add(new BoolSetting("bright", L.T("亮度参数 _Brightness（会与夜视全亮互相覆盖）", "Brightness param _Brightness"), false));
-            BrightMult = Add(new BoolSetting("brightmult", L.T("生成期黑屏 _BrightMult", "World-gen fade _BrightMult"), false));
-            Posterize = Add(new BoolSetting("posterize", L.T("色阶分层 _PosterizeSteps", "Posterize _PosterizeSteps"), false));
-            NightVis = Add(new BoolSetting("nightvis", L.T("夜视角色叠层 _NightVisAmount", "Night-vision layer _NightVisAmount"), false));
-            Mirror = Add(new BoolSetting("mirror", L.T("屏幕左右镜像 _DirectionMult", "Screen mirroring _DirectionMult"), false));
+            Everything = Add(new BoolSetting("everything", L.K("antieffects_disable_all"), false));
+            Pain = Add(new BoolSetting("pain", L.K("antieffects_pain_tint_pain"), false));
+            Blood = Add(new BoolSetting("blood", L.K("antieffects_blood_overlay_bloodloss"), false));
+            Oxygen = Add(new BoolSetting("oxygen", L.K("antieffects_low_oxygen_lowoxyamt"), false));
+            Temperature = Add(new BoolSetting("temperature", L.K("antieffects_frost_overheat"), false));
+            Insanity = Add(new BoolSetting("insanity", L.K("antieffects_insanity"), false));
+            Dirt = Add(new BoolSetting("dirt", L.K("antieffects_dirt_dirtyness"), false));
+            Focus = Add(new BoolSetting("focus", L.K("antieffects_bad_focus"), false));
+            Blur = Add(new BoolSetting("blur", L.K("antieffects_blur_hunger_sickness"), false));
+            Damage = Add(new BoolSetting("damage", L.K("antieffects_damage_fx"), false));
+            Bonus = Add(new BoolSetting("bonus", L.K("antieffects_bonus_fx"), false));
+            Vignette = Add(new BoolSetting("vignette", L.K("antieffects_unconscious_vignette"), false));
+            Blinding = Add(new BoolSetting("blinding", L.K("antieffects_blinding_flash"), false));
+            Darken = Add(new BoolSetting("dark", L.K("antieffects_global_darkening"), false));
+            PostFx = Add(new BoolSetting("postfx", L.K("antieffects_urp_post_volume"), false));
+            Stamina = Add(new BoolSetting("stamina", L.K("antieffects_stamina_vignette_stamina"), false));
+            Fogginess = Add(new BoolSetting("fog", L.K("antieffects_fog_consciousness_dim_consciousness"), false));
+            Saturation = Add(new BoolSetting("saturation", L.K("antieffects_saturation_saturationmult"), false));
+            Bright = Add(new BoolSetting("bright", L.K("antieffects_brightness_param_brightness"), false));
+            BrightMult = Add(new BoolSetting("brightmult", L.K("antieffects_world_gen_fade_brightmult"), false));
+            Posterize = Add(new BoolSetting("posterize", L.K("antieffects_posterize_posterizesteps"), false));
+            NightVis = Add(new BoolSetting("nightvis", L.K("antieffects_night_vision_layer_nightvisamount"), false));
+            Mirror = Add(new BoolSetting("mirror", L.K("antieffects_screen_mirroring_directionmult"), false));
         }
 
         public override string Name => "AntiEffects";
 
-        public override string DisplayName => L.T("反屏幕特效", "Anti Effects");
+        public override string DisplayName => L.K("antieffects");
 
-        public override string Description => L.T(
-            "逐项关闭游戏真实存在的屏幕特效（屏幕材质参数 / 晕屏暗角 / 致盲 / 全局变暗）。程序集里不存在的特效不会列出。",
-            "Turns off the screen effects the game actually has (material params, vignette, blinding flash, global darkening). No invented entries.");
+        public override string Description => L.K("antieffects_des");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

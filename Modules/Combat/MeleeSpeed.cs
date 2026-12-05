@@ -24,16 +24,14 @@ namespace Live.Modules.Combat
 
         public MeleeSpeed()
         {
-            _mult = Add(new SliderSetting("mult", L.T("攻速倍率", "Attack speed multiplier"), 1.5, 1.0, 5.0, 1, "x"));
+            _mult = Add(new SliderSetting("mult", L.K("meleespeed_attack_speed_multiplier"), 1.5, 1.0, 5.0, 1, "x"));
         }
 
         public override string Name => "MeleeSpeed";
 
-        public override string DisplayName => L.T("近战攻速", "Melee Speed");
+        public override string DisplayName => L.K("meleespeed");
 
-        public override string Description => L.T(
-            "近战命中/挥出后把角色攻击冷却按倍率缩短，并同步 UI 冷却圈；空手与所有近战武器一并生效。",
-            "Divides the attack cooldown right after a successful melee attack and syncs the UI cooldown ring; covers unarmed and all melee weapons.");
+        public override string Description => L.K("meleespeed_des");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

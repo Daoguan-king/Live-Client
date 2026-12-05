@@ -52,17 +52,15 @@ namespace Live.Modules.World
 
         public override string Name => "Bargain";
 
-        public override string DisplayName => L.T("讲价高手", "Master Bargainer");
+        public override string DisplayName => L.K("bargain");
 
-        public override string Description => L.T(
-            "打开商人交易界面后点按钮：自动反复调用游戏自己的讲价，只讲到 haggleAmount 到 7（游戏惩罚从第 8 次开始），价格变差的那一步会回滚并停手。食人族商人（character == 2）拒绝执行。",
-            "With a trade menu open, click to haggle automatically up to haggleAmount = 7 (the game's penalty starts at 8). A step that makes the price worse is rolled back and the run stops. Cannibal traders (character == 2) are refused.");
+        public override string Description => L.K("bargain_des");
 
         public override ModuleCategory Category => ModuleCategory.World;
 
         private string ButtonText => _running
-            ? L.T("讲价中…（点一下停止）", "Bargaining... (click to stop)")
-            : L.T("讲价：一次讲到最优惠", "Bargain: best price in one click");
+            ? L.K("bargain_bargaining_click_to_stop")
+            : L.K("bargain_bargain_best_price_in_one_click");
 
         public override void OnEnable() => Stop(null);
 
@@ -90,32 +88,32 @@ namespace Live.Modules.World
             if (!Enabled) return;
             if (_running)
             {
-                Stop(L.T("讲价已停止", "Bargaining stopped"));
+                Stop(L.K("bargain_bargaining_stopped"));
                 return;
             }
 
             PlayerCamera cam = PlayerCamera.main;
             if (cam == null || cam.body == null)
             {
-                Notifications.Show(L.T("还没有进入游戏", "Not in a game yet"), false);
+                Notifications.Show(L.K("bargain_not_in_a_game_yet"), false);
                 return;
             }
             if (cam.tradeMenu == null || !cam.tradeMenu.activeSelf)
             {
-                Notifications.Show(L.T("请先打开商人的交易界面", "Open a trader's trade menu first"), false);
+                Notifications.Show(L.K("bargain_open_a_trader_s_trade_menu_first"), false);
                 return;
             }
 
             TraderScript trader = cam.currentTrader;
             if (trader == null)
             {
-                Notifications.Show(L.T("当前没有可讲价的商人", "No trader to bargain with"), false);
+                Notifications.Show(L.K("bargain_no_trader_to_bargain_with"), false);
                 return;
             }
             if (trader.character == 2)
             {
                 Notifications.Show(
-                    L.T("食人族商人不讲价：游戏里这一下是咬你一口", "Cannibal traders don't haggle: the game's haggle is a bite"),
+                    L.K("bargain_cannibal_traders_don_t_haggle_the_game_s_haggle_is_a_bite"),
                     false);
                 return;
             }
@@ -132,7 +130,7 @@ namespace Live.Modules.World
             _running = true;
             _nextStep = Time.unscaledTime;
             _startMultiplier = trader.ValueMultiplier();
-            Notifications.Show(L.T("开始讲价（安全上限 7 次让步）", "Bargaining (safe limit: 7 concessions)"), true);
+            Notifications.Show(L.K("bargain_bargaining_safe_limit_7_concessions"), true);
         }
 
         private void Step()
@@ -142,7 +140,7 @@ namespace Live.Modules.World
             if (cam == null || trader == null || cam.currentTrader != trader
                 || cam.tradeMenu == null || !cam.tradeMenu.activeSelf)
             {
-                Stop(L.T("交易界面已关闭，讲价结束", "Trade menu closed, bargaining stopped"));
+                Stop(L.K("bargain_trade_menu_closed_bargaining_stopped"));
                 return;
             }
 

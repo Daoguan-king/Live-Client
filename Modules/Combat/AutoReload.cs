@@ -18,17 +18,15 @@ namespace Live.Modules.Combat
 
         public AutoReload()
         {
-            _interval = Add(new SliderSetting("interval", L.T("检查间隔", "Check interval"), 0.25, 0.05, 2.0, 2, " s"));
-            _maxPerCheck = Add(new SliderSetting("maxPerCheck", L.T("每次最多装填", "Loads per check"), 1.0, 1.0, 5.0, 0));
+            _interval = Add(new SliderSetting("interval", L.K("autoreload_check_interval"), 0.25, 0.05, 2.0, 2, " s"));
+            _maxPerCheck = Add(new SliderSetting("maxPerCheck", L.K("autoreload_loads_per_check"), 1.0, 1.0, 5.0, 0));
         }
 
         public override string Name => "AutoReload";
 
-        public override string DisplayName => L.T("自动装弹", "Auto Reload");
+        public override string DisplayName => L.K("autoreload");
 
-        public override string Description => L.T(
-            "手持枪械缺弹时自动从背包取弹药装填：弹匣枪插弹匣（插着的弹匣打空会自动卸下换满的），管式枪逐发喂弹。",
-            "Reloads the held gun from inventory ammo via the game's own LoadMag: magazine guns swap in a loaded magazine (an emptied one is unloaded first), tube guns feed round by round.");
+        public override string Description => L.K("autoreload_des");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

@@ -79,29 +79,23 @@ namespace Live.Modules.Misc
         public Xray()
         {
             // 键名与显示名不变：pickCategory / pickBlock（分类 → 方块），数据源是 BlockTable 的 11 组。
-            _picker = new CategoryPicker("Xray", "pickCategory", L.T("方块分类", "Block category"),
-                "pickBlock", L.T("方块", "Block"), s => Add(s), PickerSignature, BuildBlockGroups);
+            _picker = new CategoryPicker("Xray", "pickCategory", L.K("xray_block_category"),
+                "pickBlock", L.K("xray_block"), s => Add(s), PickerSignature, BuildBlockGroups);
             _toggle = Add(new ActionSetting("toggle", ToggleText, ToggleSelected));
             _clear = Add(new ActionSetting("clear", ClearText, ClearTargets));
-            _targets = Add(new TextSetting("targets", L.T("已选方块 id", "Target block ids"), "34,35"));
+            _targets = Add(new TextSetting("targets", L.K("xray_target_block_ids"), "34,35"));
             _targets.Visible = () => false; // 纯存储：id 以逗号分隔落盘，界面用上面的分类下拉框维护
-            _radius = Add(new SliderSetting("radius", L.T("半径（格）", "Radius (blocks)"), 32.0, 4.0, 64.0, 0));
-            _color = Add(new ColorSetting("color", L.T("轮廓颜色", "Outline color"), Theme.Hex("#FF6BD6")));
-            _arrowLimit = Add(new SliderSetting("arrowLimit", L.T("屏幕外箭头上限", "Offscreen arrows"), 8.0, 1.0, 32.0, 0));
-            _showNames = Add(new BoolSetting("showNames", L.T("显示方块名", "Show block names"), true));
+            _radius = Add(new SliderSetting("radius", L.K("xray_radius_blocks"), 32.0, 4.0, 64.0, 0));
+            _color = Add(new ColorSetting("color", L.K("xray_outline_color"), Theme.Hex("#FF6BD6")));
+            _arrowLimit = Add(new SliderSetting("arrowLimit", L.K("xray_offscreen_arrows"), 8.0, 1.0, 32.0, 0));
+            _showNames = Add(new BoolSetting("showNames", L.K("xray_show_block_names"), true));
         }
 
         public override string Name => "Xray";
 
-        public override string DisplayName => L.T("矿透", "Xray");
+        public override string DisplayName => L.K("xray");
 
-        public override string Description => L.T(
-            "把选中的方块类型全部描出轮廓并标名字，隔着墙也能看见；屏幕外的目标在屏幕边缘显示方向箭头与距离。" +
-            "用「方块分类 + 方块 + 加入/移出」维护列表（默认铜矿 34 / 钛铁矿 35）。" +
-            "只扫描玩家周围半径内的方块（0.5 秒一次，不每帧扫世界），方块名取自游戏本地化表，语言切换后自动重建。",
-            "Outlines every selected block type with its name, visible through walls; off-screen targets get " +
-            "an edge arrow with distance. Maintain the list with the category/block dropdowns plus Add/Remove " +
-            "(defaults: copper 34 and ilmenite 35). Scans only the configured radius, once every 0.5s; block names come from the game's own localization table and are rebuilt after a language switch.");
+        public override string Description => L.K("xray_des");
 
         public override ModuleCategory Category => ModuleCategory.Misc;
 
@@ -175,15 +169,15 @@ namespace Live.Modules.Misc
         private string ToggleText()
         {
             int id = SelectedBlockId();
-            if (id <= 0) return L.T("（没有可用方块）", "(no block)");
+            if (id <= 0) return L.K("xray_no_block");
             string name = BlockTable.Label(id);
             return _targetSet.Contains(id)
-                ? L.T("移出透视：", "Remove: ") + name
-                : L.T("加入透视：", "Add: ") + name;
+                ? L.K("xray_remove") + name
+                : L.K("xray_add") + name;
         }
 
         private string ClearText()
-            => L.T("清空已选", "Clear") + " (" + _targetSet.Count + ")";
+            => L.K("xray_clear") + " (" + _targetSet.Count + ")";
 
         private void ToggleSelected()
         {

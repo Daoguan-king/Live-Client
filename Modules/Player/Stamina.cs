@@ -15,7 +15,7 @@ namespace Live.Modules.Player
         internal static float HoldValue = 100f;
 
         private readonly Live.Core.SliderSetting _keep =
-            new Live.Core.SliderSetting("keep", Live.Core.L.T("保持体力值", "Kept stamina"), 100, 1, 100, 0);
+            new Live.Core.SliderSetting("keep", Live.Core.L.K("stamina_kept_stamina"), 100, 1, 100, 0);
 
         public Stamina()
         {
@@ -24,11 +24,9 @@ namespace Live.Modules.Player
 
         public override string Name => "Stamina";
 
-        public override string DisplayName => Live.Core.L.T("无限体力", "Infinite Stamina");
+        public override string DisplayName => Live.Core.L.K("stamina");
 
-        public override string Description => Live.Core.L.T(
-            "每帧把玩家体力回填到设定值，跑跳、攻击、手摇都不再消耗。",
-            "Refills player stamina every frame; sprinting, attacks and cranking never drain it.");
+        public override string Description => Live.Core.L.K("stamina_des");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

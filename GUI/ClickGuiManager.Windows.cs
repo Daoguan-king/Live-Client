@@ -33,7 +33,7 @@ namespace Live.GUI
             }
 
             Vector2 interfacePosition = DefaultInterfacePosition();
-            _interfaceWindow = new GuiWindow(InterfaceWindowId, L.T("界面设置", "Interface"),
+            _interfaceWindow = new GuiWindow(InterfaceWindowId, L.K("interface"),
                 AppearanceSettings(), AppearanceActions(), interfacePosition.x, interfacePosition.y);
             _windows.Add(_interfaceWindow);
             _states[InterfaceWindowId] = BindState(InterfaceWindowId, interfacePosition.x, interfacePosition.y);
@@ -111,18 +111,18 @@ namespace Live.GUI
         /// <summary>外观设置对象（构造时创建一次；标签按当前语言立即求值）。</summary>
         private void CreateAppearanceSettings()
         {
-            _scaleSetting = new SliderSetting("Scale", L.T("缩放", "Scale"),
+            _scaleSetting = new SliderSetting("Scale", L.K("scale"),
                 Theme.Scale, Theme.MinScale, Theme.MaxScale, 2, "x");
-            _opacitySetting = new SliderSetting("Opacity", L.T("不透明度", "Opacity"),
+            _opacitySetting = new SliderSetting("Opacity", L.K("opacity"),
                 Theme.Opacity, Theme.MinOpacity, Theme.MaxOpacity, 2);
-            _accentSetting = new ColorSetting("Accent", L.T("强调色", "Accent"), Theme.Accent);
+            _accentSetting = new ColorSetting("Accent", L.K("accent"), Theme.Accent);
             _languageEntry = LivePlugin.LanguageEntry;
-            _languageSetting = new EnumSetting("Language", L.T("界面语言", "Language"),
+            _languageSetting = new EnumSetting("Language", L.K("language"),
                 new[] { "中文", "English" });
             _languageSetting.Index = _languageEntry != null && _languageEntry.Value == 1 ? 1 : 0;
-            _scrollInvertSetting = new BoolSetting("ScrollInvert", L.T("滚轮反转", "Invert scroll wheel"), false);
+            _scrollInvertSetting = new BoolSetting("ScrollInvert", L.K("invert_scroll_wheel"), false);
             _hideHudSetting = new BoolSetting("HideHudOutsideGame",
-                L.T("非游戏界面隐藏 HUD", "Hide HUD outside game"), HudLayer.HideOutsideGame);
+                L.K("hide_hud_outside_game"), HudLayer.HideOutsideGame);
         }
 
         private IReadOnlyList<Live.Core.Setting> AppearanceSettings()
@@ -137,10 +137,10 @@ namespace Live.GUI
         {
             return new[]
             {
-                new GuiAction(() => L.T("调试", "Debug"), DebugPanel.Toggle),
-                new GuiAction(() => L.T("重置所有窗口位置", "Reset window positions"), ResetWindowPositions),
-                new GuiAction(() => L.T("全部折叠", "Collapse all"), () => SetCollapsedAll(true)),
-                new GuiAction(() => L.T("全部展开", "Expand all"), () => SetCollapsedAll(false))
+                new GuiAction(() => L.K("debug"), DebugPanel.Toggle),
+                new GuiAction(() => L.K("reset_window_positions"), ResetWindowPositions),
+                new GuiAction(() => L.K("collapse_all"), () => SetCollapsedAll(true)),
+                new GuiAction(() => L.K("expand_all"), () => SetCollapsedAll(false))
             };
         }
 

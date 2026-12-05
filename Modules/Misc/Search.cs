@@ -76,27 +76,27 @@ namespace Live.Modules.Misc
 
         public Search()
         {
-            _query = Add(new TextSetting("query", L.T("关键词", "Keyword"), ""));
-            _caseSensitive = Add(new BoolSetting("caseSensitive", L.T("区分大小写", "Case sensitive"), false));
-            _itemsOnly = Add(new BoolSetting("itemsOnly", L.T("只显示物品", "Items only"), false));
-            _color = Add(new ColorSetting("color", L.T("高亮颜色", "Highlight color"), Theme.Hex("#FFE45C")));
-            _arrowLimit = Add(new SliderSetting("arrowLimit", L.T("屏幕外箭头上限", "Offscreen arrows"), 8.0, 1.0, 32.0, 0));
+            _query = Add(new TextSetting("query", L.K("search_keyword"), ""));
+            _caseSensitive = Add(new BoolSetting("caseSensitive", L.K("search_case_sensitive"), false));
+            _itemsOnly = Add(new BoolSetting("itemsOnly", L.K("search_items_only"), false));
+            _color = Add(new ColorSetting("color", L.K("search_highlight_color"), Theme.Hex("#FFE45C")));
+            _arrowLimit = Add(new SliderSetting("arrowLimit", L.K("search_offscreen_arrows"), 8.0, 1.0, 32.0, 0));
             // 键名 / 显示名不变：pickCategory / pickItem；两级下拉走 CategoryPicker（与 Xray/SpawnItem/IdPicker 同一份）。
             _picker = new CategoryPicker("Search.Pick", "pickCategory",
-                L.T("物品分类（选完回填关键词）", "Item category (fills keyword)"),
-                "pickItem", L.T("物品", "Item"), s => Add(s), PickerSignature, BuildItemGroups);
+                L.K("search_item_category_fills_keyword"),
+                "pickItem", L.K("search_item"), s => Add(s), PickerSignature, BuildItemGroups);
 
             // 关注列表：隐藏 TextSetting 做持久化（逗号串，向后兼容），界面由 IdPicker 维护。
-            _followRaw = Add(new TextSetting("followIds", L.T("关注列表 id", "Watch list ids"), ""));
+            _followRaw = Add(new TextSetting("followIds", L.K("search_watch_list_ids"), ""));
             _follow = new IdPicker("Search.Follow", "follow", _followRaw, FollowSignature, BuildFollowGroups, s => Add(s),
                 new IdPicker.Labels
                 {
-                    Category = L.T("关注分类", "Watch category"),
-                    Item = L.T("关注条目", "Watch entry"),
-                    List = L.T("关注列表", "Watch list"),
-                    Add = L.T("加入关注：", "Watch: "),
-                    Remove = L.T("移出关注：", "Unwatch: "),
-                    Clear = L.T("清空关注", "Clear watch list")
+                    Category = L.K("search_watch_category"),
+                    Item = L.K("search_watch_entry"),
+                    List = L.K("search_watch_list"),
+                    Add = L.K("search_watch"),
+                    Remove = L.K("search_unwatch"),
+                    Clear = L.K("search_clear_watch_list")
                 });
 
             _picker.Picked += OnPickItem;
@@ -104,22 +104,9 @@ namespace Live.Modules.Misc
 
         public override string Name => "Search";
 
-        public override string DisplayName => L.T("查找", "Search");
+        public override string DisplayName => L.K("search");
 
-        public override string Description => L.T(
-            "输入关键词，高亮名字匹配的物品 / 生物 / 陷阱 / 容器 / 带效果的水晶；屏幕外的目标在屏幕边缘显示方向箭头与距离。" +
-            "物品按游戏内名、英文名（读游戏自带的 Lang/EN.json 与 Lang/zh-CN.json）、物品 id 和 prefab 名匹配，" +
-            "中文界面也能用 Dressing / bandage 搜到绷带；IMGUI 输入框收不到中文输入法，可以直接用下面两个下拉框选物品回填关键词。" +
-            "关注列表（分类 → 条目 → 加入 / 移出 / 清空）里的目标始终高亮，与关键词结果取并集；" +
-            "分类除了物品还有「生物 / 实体」（暗影爬行者 / 守卫 / 显现体 …）、「陷阱」、「容器」、「水晶」四组。" +
-            "陷阱与守卫用模组合成标签（地雷 / 尖刺 / 守卫 …），商人显示游戏自己的物种名（Experiment / Milky / Dune），剧情人名搜不到。",
-            "Type a keyword to box matching items, creatures, traps and containers; off-screen matches " +
-            "get an edge arrow with distance. Items match by localized name, the other language's name (read from " +
-            "the game's own Lang/EN.json and Lang/zh-CN.json), item id and prefab name, so Dressing / bandage both " +
-            "find a bandage on a Chinese install; IMGUI cannot take IME input, so the two dropdowns below fill the " +
-            "keyword for you. The watch list (category -> entry -> add / remove / clear) always highlights its ids " +
-            "and is OR-ed with the keyword; besides item categories it has Creatures / entities, Traps, Containers " +
-            "and Crystals groups. Traps and guards use synthesized labels; traders show the game's own species name.");
+        public override string Description => L.K("search_des");
 
         public override ModuleCategory Category => ModuleCategory.Misc;
 
@@ -399,19 +386,19 @@ namespace Live.Modules.Misc
             List<IdPicker.Entry> bodies = new List<IdPicker.Entry>();
             CollectPrefabs(EntityCache.Bodies, seen, bodies);
             CollectPrefabs(EntityCache.Hostiles, seen, bodies);
-            AddGroup(picker, L.T("生物 / 实体", "Creatures / entities"), bodies);
+            AddGroup(picker, L.K("search_creatures_entities"), bodies);
 
             List<IdPicker.Entry> traps = new List<IdPicker.Entry>();
             CollectPrefabs(EntityCache.Traps, seen, traps);
-            AddGroup(picker, L.T("陷阱", "Traps"), traps);
+            AddGroup(picker, L.K("search_traps"), traps);
 
             List<IdPicker.Entry> containers = new List<IdPicker.Entry>();
             CollectPrefabs(EntityCache.Containers, seen, containers);
-            AddGroup(picker, L.T("容器", "Containers"), containers);
+            AddGroup(picker, L.K("search_containers"), containers);
 
             List<IdPicker.Entry> crystals = new List<IdPicker.Entry>();
             CollectPrefabs(EntityCache.Crystals, seen, crystals);
-            AddGroup(picker, L.T("水晶", "Crystals"), crystals);
+            AddGroup(picker, L.K("search_crystals"), crystals);
         }
 
         private static void AddGroup(IdPicker picker, string label, List<IdPicker.Entry> entries)

@@ -46,7 +46,7 @@ namespace Live.Modules.Player
 
         /// <summary>交易界面按 reputation / 200 画满条、文本 Clamp 到 0..200（PlayerCamera::UpdateTradeTexts），所以滑条就是 0..200 的实际值。</summary>
         private readonly Live.Core.SliderSetting _rep =
-            new Live.Core.SliderSetting("rep", Live.Core.L.T("好感度", "Reputation"), 200, 0, 200, 0);
+            new Live.Core.SliderSetting("rep", Live.Core.L.K("reputation"), 200, 0, 200, 0);
 
         private float _timer;
 
@@ -57,15 +57,9 @@ namespace Live.Modules.Player
 
         public override string Name => "MerchantFavor";
 
-        public override string DisplayName => Live.Core.L.T("刷好感", "Merchant Favor");
+        public override string DisplayName => Live.Core.L.K("merchant_favor");
 
-        public override string Description => Live.Core.L.T(
-            "把场景内所有商人的好感度写成滑条值（每秒刷新）。量纲就是游戏自己的 reputation：" +
-            "0–200，200 是交易界面的满条与满读数（PlayerCamera::UpdateTradeTexts 按 reputation / 200 画条、文本 Clamp 0..200）；" +
-            "关闭后恢复游戏自己的数值。",
-            "Sets every trader's reputation to the slider value each second. The scale is the game's own reputation: " +
-            "0-200, where 200 fills the trade-screen bar (PlayerCamera::UpdateTradeTexts divides by 200 and clamps the text to 0..200). " +
-            "The game's own value is restored on disable.");
+        public override string Description => Live.Core.L.K("sets_every_trader_s_reputation_to_the_slider_value_each_second_t");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

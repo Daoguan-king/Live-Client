@@ -225,7 +225,7 @@ namespace Live.Modules.World.Path
                 FollowCancel();
                 PathService.Stop();
                 WorldLog.Info("[Path] 跟随目标已消失：" + lost);
-                Notifications.ShowInfo(L.T("目标已消失，已停止：", "target disappeared, stopped: ") + lost);
+                Notifications.ShowInfo(L.K("baritone_target_disappeared_stopped") + lost);
                 return;
             }
 
@@ -261,8 +261,8 @@ namespace Live.Modules.World.Path
                 FollowCancel();
                 PathService.Stop();
                 WorldLog.Info("[Path] 跟随结束：已到达最后一个目标 " + reached);
-                Notifications.ShowInfo(L.T("已到达：", "arrived: ") + reached + "，" +
-                                       L.T("没有更多同类目标，已停止", "no more matching targets, stopped"));
+                Notifications.ShowInfo(L.K("baritone_arrived") + reached + "，" +
+                                       L.K("baritone_no_more_matching_targets_stopped"));
                 return;
             }
 
@@ -274,8 +274,8 @@ namespace Live.Modules.World.Path
             _followCell = next.Cell;
             _followSeen.Add(next.Id);
             _followSeenCells.Add(next.Cell);
-            Notifications.ShowInfo(L.T("已到达：", "arrived: ") + reached + "，" +
-                                   L.T("下个目标：", "next: ") + next.Label);
+            Notifications.ShowInfo(L.K("baritone_arrived") + reached + "，" +
+                                   L.K("baritone_next") + next.Label);
         }
 
         public Baritone()
@@ -283,76 +283,74 @@ namespace Live.Modules.World.Path
             // 默认 K（鼠标键也能绑：Lead 已修 GUI 捕获）；绑成 None 时仍退化成中键，见 NavPressed。
             // 默认 F9：K 在游戏里是“四肢/部位选择轮盘”的键，按 K 会同时弹出游戏 UI 并把面板挤掉
             // （实机截图确认）；F9 不在游戏默认绑定里，且与 RSHIFT 的 ClickGUI 不冲突。
-            _navKey = Add(new KeybindSetting("navKey", L.T("快速导航键", "Quick nav key"), KeyCode.F9));
-            _showPath = Add(new BoolSetting("showPath", L.T("绘制路径", "Draw path"), true));
-            _showNodes = Add(new BoolSetting("showNodes", L.T("绘制节点", "Draw nodes"), false));
-            _pathColor = Add(new ColorSetting("pathColor", L.T("路径颜色", "Path color"), Theme.Hex("#00E5A0")));
-            _nodeColor = Add(new ColorSetting("nodeColor", L.T("节点颜色", "Node color"), Theme.Hex("#FFFFFF")));
-            _goalColor = Add(new ColorSetting("goalColor", L.T("目标颜色", "Goal color"), Theme.Hex("#FFD200")));
+            _navKey = Add(new KeybindSetting("navKey", L.K("baritone_quick_nav_key"), KeyCode.F9));
+            _showPath = Add(new BoolSetting("showPath", L.K("baritone_draw_path"), true));
+            _showNodes = Add(new BoolSetting("showNodes", L.K("baritone_draw_nodes"), false));
+            _pathColor = Add(new ColorSetting("pathColor", L.K("baritone_path_color"), Theme.Hex("#00E5A0")));
+            _nodeColor = Add(new ColorSetting("nodeColor", L.K("baritone_node_color"), Theme.Hex("#FFFFFF")));
+            _goalColor = Add(new ColorSetting("goalColor", L.K("baritone_goal_color"), Theme.Hex("#FFD200")));
             // key 与 PathRenderer.Look.BreakColor 的缺省兜底同名同值（#FF7A00），见 PathRenderer.BreakColorOrDefault。
-            _breakColor = Add(new ColorSetting("breakColor", L.T("挖块标记颜色", "Break marker color"), Theme.Hex("#FF7A00")));
-            _lineWidth = Add(new SliderSetting("lineWidth", L.T("线宽", "Line width"), 2.0, 1.0, 6.0, 1));
+            _breakColor = Add(new ColorSetting("breakColor", L.K("baritone_break_marker_color"), Theme.Hex("#FF7A00")));
+            _lineWidth = Add(new SliderSetting("lineWidth", L.K("baritone_line_width"), 2.0, 1.0, 6.0, 1));
 
             // 加权 A*：> 1 允许次优换速度（GoalXZ 的 costHeuristic 在 Baritone 里就是同一个旋钮）。
             _heuristicWeight = Add(new SliderSetting("heuristicWeight",
-                L.T("启发权重（>1 更快但可能不是最短路）", "Heuristic weight (>1 = faster, maybe suboptimal)"),
+                L.K("baritone_heuristic_weight_1_faster_maybe_suboptimal"),
                 0.95, 0.1, 4.0, 2));
             _maxNodesPerTick = Add(new SliderSetting("maxNodesPerTick",
-                L.T("每帧节点预算", "Nodes per tick"), 2500.0, 32.0, 20000.0, 0));
+                L.K("baritone_nodes_per_tick"), 2500.0, 32.0, 20000.0, 0));
             _maxNodesTotal = Add(new SliderSetting("maxNodesTotal",
-                L.T("总节点上限", "Node budget"), 300000.0, 1000.0, 1000000.0, 0));
+                L.K("baritone_node_budget"), 300000.0, 1000.0, 1000000.0, 0));
 
-            _allowWalk = Add(new BoolSetting("allowWalk", L.T("允许行走", "Allow walk"), true));
-            _allowJump = Add(new BoolSetting("allowJump", L.T("允许跳跃", "Allow jump"), true));
-            _allowFall = Add(new BoolSetting("allowFall", L.T("允许下落", "Allow fall"), true));
-            _allowClimb = Add(new BoolSetting("allowClimb", L.T("允许攀爬", "Allow climb"), true));
-            _allowWater = Add(new BoolSetting("allowWater", L.T("允许涉水", "Allow water"), true));
-            _allowDiagonal = Add(new BoolSetting("allowDiagonal", L.T("允许斜走", "Allow diagonal"), false));
+            _allowWalk = Add(new BoolSetting("allowWalk", L.K("baritone_allow_walk"), true));
+            _allowJump = Add(new BoolSetting("allowJump", L.K("baritone_allow_jump"), true));
+            _allowFall = Add(new BoolSetting("allowFall", L.K("baritone_allow_fall"), true));
+            _allowClimb = Add(new BoolSetting("allowClimb", L.K("baritone_allow_climb"), true));
+            _allowWater = Add(new BoolSetting("allowWater", L.K("baritone_allow_water"), true));
+            _allowDiagonal = Add(new BoolSetting("allowDiagonal", L.K("baritone_allow_diagonal"), false));
             // 默认关闭 = 等价 Baritone 关闭 mining；开了也只是「路径上标出要挖的格」，不会真的挖。
-            _allowBreak = Add(new BoolSetting("allowBreak", L.T("允许挖开方块", "Allow breaking"), false));
-            _autoReplan = Add(new BoolSetting("autoReplan", L.T("移动后自动重算", "Auto-replan when you move"), true));
+            _allowBreak = Add(new BoolSetting("allowBreak", L.K("baritone_allow_breaking"), false));
+            _autoReplan = Add(new BoolSetting("autoReplan", L.K("baritone_auto_replan_when_you_move"), true));
             _followTargets = Add(new BoolSetting("followTargets",
-                L.T("到达后跟随下一个同类目标", "Follow the next matching target after arriving"), true));
+                L.K("baritone_follow_the_next_matching_target_after_arriving"), true));
             _followRadius = Add(new SliderSetting("followRadius",
-                L.T("跟随到达半径（格）", "Follow arrive radius (cells)"), 1.0, 1.0, 3.0, 0));
-            _maxFall = Add(new SliderSetting("maxFall", L.T("最大下落格数（0 = 不限）", "Max fall (0 = no limit)"),
+                L.K("baritone_follow_arrive_radius_cells"), 1.0, 1.0, 3.0, 0));
+            _maxFall = Add(new SliderSetting("maxFall", L.K("baritone_max_fall_0_no_limit"),
                 12.0, 0.0, 64.0, 0));
-            _maxJumpUp = Add(new SliderSetting("maxJumpUp", L.T("最大跳上格数", "Max jump up"), 2.0, 0.0, 30.0, 0));
+            _maxJumpUp = Add(new SliderSetting("maxJumpUp", L.K("baritone_max_jump_up"), 2.0, 0.0, 30.0, 0));
             _jumpGap = Add(new SliderSetting("jumpGap",
-                L.T("最大横向跳跃距离（格，1 = 不跨空隙）", "Max horizontal jump distance (cells, 1 = none)"),
+                L.K("baritone_max_horizontal_jump_distance_cells_1_none"),
                 3.0, 1.0, 20.0, 0));
 
-            _costWalk = Add(new SliderSetting("costWalk", L.T("行走代价", "Walk cost"), 1.0, 0.1, 10.0, 2));
-            _costJump = Add(new SliderSetting("costJump", L.T("跳跃代价", "Jump cost"), 2.5, 0.1, 10.0, 2));
-            _costFall = Add(new SliderSetting("costFall", L.T("下落代价", "Fall cost"), 0.6, 0.0, 10.0, 2));
-            _costClimb = Add(new SliderSetting("costClimb", L.T("攀爬代价", "Climb cost"), 1.6, 0.1, 10.0, 2));
-            _costWater = Add(new SliderSetting("costWater", L.T("涉水代价", "Water cost"), 2.2, 0.1, 10.0, 2));
-            _stepPenalty = Add(new SliderSetting("stepPenalty", L.T("每格附加惩罚", "Step penalty"), 0.02, 0.0, 1.0, 3));
+            _costWalk = Add(new SliderSetting("costWalk", L.K("baritone_walk_cost"), 1.0, 0.1, 10.0, 2));
+            _costJump = Add(new SliderSetting("costJump", L.K("baritone_jump_cost"), 2.5, 0.1, 10.0, 2));
+            _costFall = Add(new SliderSetting("costFall", L.K("baritone_fall_cost"), 0.6, 0.0, 10.0, 2));
+            _costClimb = Add(new SliderSetting("costClimb", L.K("baritone_climb_cost"), 1.6, 0.1, 10.0, 2));
+            _costWater = Add(new SliderSetting("costWater", L.K("baritone_water_cost"), 2.2, 0.1, 10.0, 2));
+            _stepPenalty = Add(new SliderSetting("stepPenalty", L.K("baritone_step_penalty"), 0.02, 0.0, 1.0, 3));
 
             // 挖掘定价：默认 BreakCost 20/格 + 每条挖边 20 固定惩罚 ⇒ 挖 3 格 ≈ 80 步走路，
             // 绕行十几格（≈15）永远优先。倍率同时缩放两项，否则调低时"每格价"降了、固定惩罚还在，定价会失真。
             _costBreakScale = Add(new SliderSetting("breakCostScale",
-                L.T("挖掘代价倍率", "Break cost scale"), 1.0, 0.5, 5.0, 2));
+                L.K("baritone_break_cost_scale"), 1.0, 0.5, 5.0, 2));
             // 耐久：BlockInfo.health 越高的方块挖得越慢，代价按 health/基准 折算；滑条 0 = 回到"每格同价"。
             _maxDig = Add(new SliderSetting("maxDig",
-                L.T("最多挖开格数（0 = 不限）", "Max dug cells (0 = unlimited)"), 16.0, 0.0, 256.0, 0));
+                L.K("baritone_max_dug_cells_0_unlimited"), 16.0, 0.0, 256.0, 0));
             _hardnessWeight = Add(new SliderSetting("hardnessWeight",
-                L.T("挖掘代价按方块耐久折算（0 = 同价）", "Dig cost follows block hardness (0 = flat)"),
+                L.K("baritone_dig_cost_follows_block_hardness_0_flat"),
                 1.0, 0.0, 1.0, 2));
             // 危险规避：默认开。倍率 1.0 = 不规避（加价为 0），也就是改造前的行为。
             _avoidDanger = Add(new BoolSetting("avoidDanger",
-                L.T("避开危险区域（陷阱 / 敌对 / 尸体 / 岩浆）", "Avoid danger (traps / hostiles / corpses / magma)"), true));
+                L.K("baritone_avoid_danger_traps_hostiles_corpses_magma"), true));
             _costDanger = Add(new SliderSetting("dangerPenalty",
-                L.T("危险区域惩罚倍率（1 = 不规避）", "Danger penalty multiplier (1 = off)"), 4.0, 1.0, 40.0, 1));
+                L.K("baritone_danger_penalty_multiplier_1_off"), 4.0, 1.0, 40.0, 1));
         }
 
         public override string Name => "Baritone";
 
-        public override string DisplayName => L.T("寻路", "Pathfinder");
+        public override string DisplayName => L.K("baritone");
 
-        public override string Description => L.T(
-            "男高音听过吗？一个《我的世界》的寻路模组，现在移植到这里了，不过不稳定",
-            "Ever heard of Baritone? It's a pathfinding mod for 'Minecraft', and now it's been ported here, but it's unstable.");
+        public override string Description => L.K("baritone_des");
         public override ModuleCategory Category => ModuleCategory.World;
 
         public override void OnEnable()
@@ -512,11 +510,11 @@ namespace Live.Modules.World.Path
             }
 
             if (status == "found")
-                Notifications.ShowInfo(L.T("寻路完成：", "path found: ") + PathService.Result.Cells.Count + L.T(" 格", " cells"));
+                Notifications.ShowInfo(L.K("baritone_path_found") + PathService.Result.Cells.Count + L.K("baritone_cells"));
             else if (status == "partial")
-                Notifications.ShowInfo(L.T("只找到部分路径：", "partial path: ") + PathService.Result.Cells.Count + L.T(" 格", " cells"));
+                Notifications.ShowInfo(L.K("baritone_partial_path") + PathService.Result.Cells.Count + L.K("baritone_cells"));
             else if (status == "failed")
-                Notifications.ShowInfo(PathService.LimitNote ?? L.T("没有可行路径", "no path found"));
+                Notifications.ShowInfo(PathService.LimitNote ?? L.K("baritone_no_path_found"));
         }
 
         // ───────────────────────── 设置 → 算法 ─────────────────────────
@@ -622,24 +620,24 @@ namespace Live.Modules.World.Path
         /// <summary>面板第一行：状态 + 节点 + 代价 + 耗时（耗时只统计墙钟等待，见 TickTimer）。</summary>
         internal static string ReadingLine()
         {
-            return L.T("状态：", "status: ") + StatusText()
-                 + "   " + L.T("节点 ", "nodes ") + PathService.Result.NodesExpanded
-                 + "   " + L.T("代价 ", "cost ") + PathService.Result.Cost.ToString("F1")
-                 + "   " + L.T("耗时 ", "time ") + SearchSeconds.ToString("F2") + "s";
+            return L.K("baritone_status") + StatusText()
+                 + "   " + L.K("baritone_nodes") + PathService.Result.NodesExpanded
+                 + "   " + L.K("baritone_cost") + PathService.Result.Cost.ToString("F1")
+                 + "   " + L.K("baritone_time") + SearchSeconds.ToString("F2") + "s";
         }
 
         /// <summary>面板第二行：目标 + 起点→终点 + 直线距离（格 = 世界单位）。</summary>
         internal static string DistanceLine()
         {
-            string goal = PathService.Goal != null ? PathService.GoalLabel : L.T("无目标", "no goal");
+            string goal = PathService.Goal != null ? PathService.GoalLabel : L.K("baritone_no_goal");
             if (!PathWorldSeam.TryPlayerCell(out Vector2Int from))
-                return goal + "   " + L.T("（取不到玩家位置）", "(no player position)");
+                return goal + "   " + L.K("baritone_no_player_position");
             if (PathService.Goal == null || !PathWorldSeam.TryGoalCell(PathService.Goal, out Vector2Int to))
-                return goal + "   " + L.T("起点 ", "from ") + from.x + "," + from.y;
+                return goal + "   " + L.K("baritone_from") + from.x + "," + from.y;
 
             float distance = Vector2.Distance(new Vector2(from.x, from.y), new Vector2(to.x, to.y));
             return goal + "   " + from.x + "," + from.y + " -> " + to.x + "," + to.y
-                 + "   " + L.T("距离 ", "dist ") + distance.ToString("F1");
+                 + "   " + L.K("baritone_dist") + distance.ToString("F1");
         }
 
         /// <summary>Status 是算法侧字符串（""/pending/searching/found/partial/failed/stopped），未知值原样显示。</summary>
@@ -647,13 +645,13 @@ namespace Live.Modules.World.Path
         {
             switch (PathService.Status)
             {
-                case "": return L.T("空闲", "idle");
-                case "pending": return L.T("待搜索", "queued");
-                case "searching": return L.T("搜索中", "searching");
-                case "found": return L.T("完成", "found");
-                case "partial": return L.T("只找到这里", "partial");
-                case "failed": return L.T("无路径", "no path");
-                case "stopped": return L.T("已停止", "stopped");
+                case "": return L.K("baritone_idle");
+                case "pending": return L.K("baritone_queued");
+                case "searching": return L.K("baritone_searching");
+                case "found": return L.K("baritone_found");
+                case "partial": return L.K("baritone_partial");
+                case "failed": return L.K("baritone_no_path");
+                case "stopped": return L.K("baritone_stopped");
                 default: return PathService.Status;
             }
         }

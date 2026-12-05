@@ -29,16 +29,14 @@ namespace Live.Modules.World
 
         public AutoPickup()
         {
-            _radius = Add(new SliderSetting("radius", L.T("拾取距离", "Pickup radius"), 3.0, 0.5, 10.0, 1, " m"));
+            _radius = Add(new SliderSetting("radius", L.K("autopickup_pickup_radius"), 3.0, 0.5, 10.0, 1, " m"));
         }
 
         public override string Name => "AutoPickup";
 
-        public override string DisplayName => L.T("自动拾取", "Auto Pickup");
+        public override string DisplayName => L.K("autopickup");
 
-        public override string Description => L.T(
-            "每 0.2 秒把范围内地上的物品收进背包（走游戏的 DoPickupCheck + AutoPickUpItem；被地面遮挡或超过 10m 的不捡）。",
-            "Collects ground items inside the radius every 0.2s via the game's own DoPickupCheck + AutoPickUpItem.");
+        public override string Description => L.K("autopickup_des");
 
         public override ModuleCategory Category => ModuleCategory.World;
 

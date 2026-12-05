@@ -61,6 +61,13 @@
     </Reference>
   </ItemGroup>
 
+  <!-- 语言文件：唯一的文案文本源，编进 DLL（Live/Lang/*.json），运行时由 LangTable 从嵌入资源读取。
+       改文案不必改代码；BepInEx/config/Live/lang/*.json 仍可作为覆盖层试词。 -->
+  <ItemGroup>
+    <EmbeddedResource Include="Lang\zh-CN.json" LogicalName="Live.Lang.zh-CN.json" />
+    <EmbeddedResource Include="Lang\en.json" LogicalName="Live.Lang.en.json" />
+  </ItemGroup>
+
   <Target Name="DeployPlugin" AfterTargets="Build" Condition="'$(Deploy)' == 'true'">
     <MakeDir Directories="$(GameFolder)\BepInEx\plugins\Live" />
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(GameFolder)\BepInEx\plugins\Live" />

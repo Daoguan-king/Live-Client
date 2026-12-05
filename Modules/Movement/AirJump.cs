@@ -20,16 +20,14 @@ namespace Live.Modules.Movement
 
         public AirJump()
         {
-            _once = Add(new BoolSetting("once", L.T("每次滞空只跳一次", "One air jump per airtime"), true));
+            _once = Add(new BoolSetting("once", L.K("airjump_one_air_jump_per_airtime"), true));
         }
 
         public override string Name => "AirJump";
 
-        public override string DisplayName => L.T("空中跳跃", "Air Jump");
+        public override string DisplayName => L.K("airjump");
 
-        public override string Description => L.T(
-            "滞空时按跳跃键再跳一次（用玩家自身起跳速度）。不消耗体力、不改游戏跳跃状态；GUI 打开时自动不响应。",
-            "Press jump while airborne for one extra jump using the player's own take-off speed. No stamina cost, and it stays idle while the GUI is open.");
+        public override string Description => L.K("airjump_des");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

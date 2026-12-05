@@ -82,33 +82,31 @@ namespace Live.Modules.Combat
 
         public Aim()
         {
-            _range = Add(new SliderSetting("range", L.T("距离上限 (m)", "Max range (m)"), 20.0, 1.0, 40.0, 1));
-            _fov = Add(new SliderSetting("fov", L.T("视野角度 (°)", "Aim cone (°)"), 30.0, 1.0, 180.0, 0));
-            _priority = Add(new EnumSetting("priority", L.T("选靶优先级", "Target priority"), new[]
+            _range = Add(new SliderSetting("range", L.K("aim_max_range_m"), 20.0, 1.0, 40.0, 1));
+            _fov = Add(new SliderSetting("fov", L.K("aim_aim_cone"), 30.0, 1.0, 180.0, 0));
+            _priority = Add(new EnumSetting("priority", L.K("aim_target_priority"), new[]
             {
-                L.T("最近", "Nearest"),
-                L.T("最靠近准星", "Closest to crosshair")
+                L.K("aim_nearest"),
+                L.K("aim_closest_to_crosshair")
             }, 0));
-            _targets = Add(new EnumSetting("targets", L.T("目标筛选", "Target filter"), new[]
+            _targets = Add(new EnumSetting("targets", L.K("aim_target_filter"), new[]
             {
-                L.T("仅敌对", "Hostiles only"),
-                L.T("所有非本人生物", "All other bodies")
+                L.K("aim_hostiles_only"),
+                L.K("aim_all_other_bodies")
             }, 0));
             // key 从 "traps" 改成 "aimTraps"：旧配置里残留的 traps=0（老默认值）会把新默认值盖掉，
             // 正是「用户以为自瞄坏了」的来源。换 key 让新默认值对已存在的配置文件也生效（一次性重置）。
-            _traps = Add(new BoolSetting("aimTraps", L.T("瞄准陷阱", "Aim at traps"), true));
+            _traps = Add(new BoolSetting("aimTraps", L.K("aim_aim_at_traps"), true));
             // 默认 0 = 与旧版逐字节一致（没有实机样本前不改默认行为）；打细长/低矮目标擦头时往下拉。
             _offsetY = Add(new SliderSetting("aimOffsetY",
-                L.T("瞄点纵向偏移（格）", "Aim point vertical offset (tiles)"), 0.0, -0.5, 0.5, 2));
+                L.K("aim_aim_point_vertical_offset_tiles"), 0.0, -0.5, 0.5, 2));
         }
 
         public override string Name => "Aim";
 
-        public override string DisplayName => L.T("自瞄", "Aim Assist");
+        public override string DisplayName => L.K("aim");
 
-        public override string Description => L.T(
-            "玩家开火瞬间把弹丸方向改向视野锥内最近/最贴近准星的敌人（含不是 Body 的守卫与「显现体」这类生物）。门禁：ignoreBody 为真且这一枪来自玩家自己的 GunScript::Fire，炮塔/地雷/守卫的射击不受影响。「瞄准陷阱」默认开，候选是整层危险装置（尖刺、碎颅者、炮塔、地雷、锯片…），只挑射线打得到的 collider。瞄点可整体上下偏移，用于修掉对细长/低矮目标的擦头而过。",
-            "Redirects the player's own shots to the best target inside the cone (guards and non-Body creatures such as Manifestations included). Gated on ignoreBody plus the shot being fired from the player's own GunScript::Fire, so turrets, mines and guards' own shots are untouched. 'Aim at traps' is on by default and covers the whole hazard layer (spikes, skull crushers, turrets, mines, sawblades…), restricted to colliders the shot ray can actually hit. The aim point can be shifted vertically to fix grazing shots on thin or low targets.");
+        public override string Description => L.K("aim_des");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 
@@ -199,16 +197,16 @@ namespace Live.Modules.Combat
                 hand = Vector2.Distance(info.pos, player.limbs[1].transform.position);
 
             string legacy = hand < 0f
-                ? L.T("旧门禁：无法测量", "legacy gate: unmeasurable")
+                ? L.K("aim_legacy_gate_unmeasurable")
                 : hand > LegacyMuzzleRange
-                    ? L.T("旧 3m 几何门禁会拒掉这一枪", "legacy 3 m muzzle-to-hand gate WOULD reject this shot")
-                    : L.T("旧 3m 几何门禁放行", "legacy 3 m gate would pass");
+                    ? L.K("aim_legacy_3_m_muzzle_to_hand_gate_would_reject_this_shot")
+                    : L.K("aim_legacy_3_m_gate_would_pass");
 
             LogOnce(key,
-                L.T("自瞄门禁", "Aim gate") + ": ammo=" + gun.ammoType +
-                " " + L.T("弹丸数", "pellets") + "=" + gun.shotsPerFire +
-                " " + L.T("散布", "spread") + "=" + gun.verticalSpread.ToString("0.###") +
-                " " + L.T("枪口→limbs[1]", "muzzle→limbs[1]") + "=" + hand.ToString("0.00") + "m (" + legacy + ")");
+                L.K("aim_aim_gate") + ": ammo=" + gun.ammoType +
+                " " + L.K("aim_pellets") + "=" + gun.shotsPerFire +
+                " " + L.K("aim_spread") + "=" + gun.verticalSpread.ToString("0.###") +
+                " " + L.K("aim_muzzle_limbs_1") + "=" + hand.ToString("0.00") + "m (" + legacy + ")");
         }
 
         /// <summary>把 info.dir 指向 point。</summary>

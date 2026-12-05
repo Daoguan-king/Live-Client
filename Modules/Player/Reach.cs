@@ -26,10 +26,10 @@ namespace Live.Modules.Player
         private static float _applied = 1f;
 
         private readonly Live.Core.SliderSetting _range =
-            new Live.Core.SliderSetting("range", Live.Core.L.T("交互距离倍率", "Range multiplier"), 3, 1, 20, 1, "x");
+            new Live.Core.SliderSetting("range", Live.Core.L.K("reach_range_multiplier"), 3, 1, 20, 1, "x");
 
         private readonly Live.Core.BoolSetting _throughWalls =
-            new Live.Core.BoolSetting("throughwall", Live.Core.L.T("穿墙取物", "Reach through walls"), false);
+            new Live.Core.BoolSetting("throughwall", Live.Core.L.K("reach_reach_through_walls"), false);
 
         public Reach()
         {
@@ -39,11 +39,9 @@ namespace Live.Modules.Player
 
         public override string Name => "Reach";
 
-        public override string DisplayName => Live.Core.L.T("隔空取物", "Reach");
+        public override string DisplayName => Live.Core.L.K("reach");
 
-        public override string Description => Live.Core.L.T(
-            "放大交互距离：拾取/开关/建筑的判定范围 = 10 * 倍率（默认 3 倍）；开启「穿墙取物」后可隔着墙拾取物品。",
-            "Scales interaction range: pickup/switch/building checks use 10 * multiplier (default 3x). Enable \"Reach through walls\" to pick items up through walls.");
+        public override string Description => Live.Core.L.K("reach_des");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

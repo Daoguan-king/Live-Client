@@ -239,49 +239,49 @@ namespace Live.Modules.Render
 
         public Esp()
         {
-            _items = Add(new BoolSetting("items", L.T("物品", "Items"), true));
-            _itemColor = Add(new ColorSetting("itemColor", L.T("物品颜色", "Item color"), Theme.Hex("#FFD24A")));
-            _carried = Add(new BoolSetting("carried", L.T("显示身上/背包物品", "Show carried/backpack items"), false));
+            _items = Add(new BoolSetting("items", L.K("esp_items"), true));
+            _itemColor = Add(new ColorSetting("itemColor", L.K("esp_item_color"), Theme.Hex("#FFD24A")));
+            _carried = Add(new BoolSetting("carried", L.K("esp_show_carried_backpack_items"), false));
             // 依赖声明（Core/Settings.cs 的 Setting.DependsOn）：父开关关掉后，子项在设置面板里隐藏且不占行高，
             // 值照旧保存在配置里，重新打开父开关即恢复。
             _itemColor.DependsOn(_items);
             _carried.DependsOn(_items);
 
-            _bodies = Add(new BoolSetting("bodies", L.T("生物", "Creatures"), true));
-            _bodyColor = Add(new ColorSetting("bodyColor", L.T("生物颜色", "Creature color"), Theme.Hex("#FF5A5A")));
+            _bodies = Add(new BoolSetting("bodies", L.K("esp_creatures"), true));
+            _bodyColor = Add(new ColorSetting("bodyColor", L.K("esp_creature_color"), Theme.Hex("#FF5A5A")));
             _bodyColor.DependsOn(_bodies);
 
-            _traps = Add(new BoolSetting("traps", L.T("陷阱", "Traps"), true));
-            _trapColor = Add(new ColorSetting("trapColor", L.T("陷阱颜色", "Trap color"), Theme.Hex("#FF9F43")));
+            _traps = Add(new BoolSetting("traps", L.K("esp_traps"), true));
+            _trapColor = Add(new ColorSetting("trapColor", L.K("esp_trap_color"), Theme.Hex("#FF9F43")));
             // 默认关：多一列读数会挤掉 170px 标签里的陷阱名，只有想看冷却的玩家才打开。
-            _trapCooldown = Add(new BoolSetting("trapCooldown", L.T("陷阱冷却时间", "Trap cooldown"), false));
+            _trapCooldown = Add(new BoolSetting("trapCooldown", L.K("esp_trap_cooldown"), false));
             _trapColor.DependsOn(_traps);
             _trapCooldown.DependsOn(_traps);
 
-            _players = Add(new BoolSetting("players", L.T("玩家（本体标记）", "Players (self marker)"), false));
-            _playerColor = Add(new ColorSetting("playerColor", L.T("玩家颜色", "Player color"), Theme.Hex("#00D9FF")));
+            _players = Add(new BoolSetting("players", L.K("esp_players_self_marker"), false));
+            _playerColor = Add(new ColorSetting("playerColor", L.K("esp_player_color"), Theme.Hex("#00D9FF")));
             _playerColor.DependsOn(_players);
 
-            _containers = Add(new BoolSetting("containers", L.T("容器", "Containers"), true));
-            _containerColor = Add(new ColorSetting("containerColor", L.T("容器颜色", "Container color"), Theme.Hex("#C08BFF")));
+            _containers = Add(new BoolSetting("containers", L.K("esp_containers"), true));
+            _containerColor = Add(new ColorSetting("containerColor", L.K("esp_container_color"), Theme.Hex("#C08BFF")));
             _containerColor.DependsOn(_containers);
 
             // 特殊水晶（第七层起生成的那种）：效果名由 EntityCache.Crystals 预先拼好，这里只负责画。
             // 做成 Esp 的子开关而不是独立模块：它复用 EntityCache 的 0.5s 快照、Esp 的范围/投影/标签尺寸，
             // 独立模块要自带 Acquire/Release、HudLayer 注册、范围滑块和第二份 DrawAt，没有收益。
-            _crystals = Add(new BoolSetting("crystals", L.T("水晶", "Crystals"), true));
-            _crystalColor = Add(new ColorSetting("crystalColor", L.T("水晶颜色", "Crystal color"), Theme.Hex("#4DE1FF")));
+            _crystals = Add(new BoolSetting("crystals", L.K("esp_crystals"), true));
+            _crystalColor = Add(new ColorSetting("crystalColor", L.K("esp_crystal_color"), Theme.Hex("#4DE1FF")));
             _crystalThroughWall = Add(new BoolSetting("crystalThroughWall",
-                L.T("水晶穿透墙体", "Crystals through walls"), true));
+                L.K("esp_crystals_through_walls"), true));
             _crystalColor.DependsOn(_crystals);
             _crystalThroughWall.DependsOn(_crystals);
 
-            _range = Add(new SliderSetting("range", L.T("范围", "Range"), 60.0, 5.0, 150.0, 0, " m"));
+            _range = Add(new SliderSetting("range", L.K("esp_range"), 60.0, 5.0, 150.0, 0, " m"));
 
-            _health = Add(new BoolSetting("health", L.T("生物血条", "Creature health bars"), true));
-            _healthColor = Add(new ColorSetting("healthColor", L.T("血条颜色", "Health color"), Theme.Hex("#00D900")));
-            _healthWidth = Add(new SliderSetting("healthWidth", L.T("血条宽度", "Bar width"), 26.0, 6.0, 80.0, 0, " px"));
-            _healthHeight = Add(new SliderSetting("healthHeight", L.T("血条高度", "Bar height"), 3.0, 1.0, 8.0, 0, " px"));
+            _health = Add(new BoolSetting("health", L.K("esp_creature_health_bars"), true));
+            _healthColor = Add(new ColorSetting("healthColor", L.K("esp_health_color"), Theme.Hex("#00D900")));
+            _healthWidth = Add(new SliderSetting("healthWidth", L.K("esp_bar_width"), 26.0, 6.0, 80.0, 0, " px"));
+            _healthHeight = Add(new SliderSetting("healthHeight", L.K("esp_bar_height"), 3.0, 1.0, 8.0, 0, " px"));
             // 血条只画在生物/敌对生物的方框上（Esp.cs:364、366 传 health=true，509 才读 _health），
             // 所以整个血条组挂在「生物」下；颜色/宽高再挂在自己的父开关下（链式求值）。
             _health.DependsOn(_bodies);
@@ -292,10 +292,9 @@ namespace Live.Modules.Render
 
         public override string Name => "Esp";
 
-        public override string DisplayName => L.T("透视 ESP", "ESP");
+        public override string DisplayName => L.K("esp");
 
-        public override string Description => L.T("方框标注物品、生物、陷阱、容器与带效果的水晶",
-            "Boxes for items, creatures, traps, containers and effect crystals");
+        public override string Description => L.K("esp_des");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 
@@ -391,7 +390,7 @@ namespace Live.Modules.Render
                 Entity self = new Entity
                 {
                     Transform = player.transform,
-                    Label = L.T("你", "You"),
+                    Label = L.K("esp_you"),
                     Body = player
                 };
                 DrawOne(self, _playerColor.Value, false, null);
@@ -679,7 +678,7 @@ namespace Live.Modules.Render
                 int key = remaining >= 100f ? int.MaxValue : (int)(remaining * 100f);
                 if (key == _shown) return;
                 _shown = key;
-                Text = (fires ? L.T("发动 ", "fires in ") : L.T("重置 ", "resets in "))
+                Text = (fires ? L.K("fires_in") : L.K("resets_in"))
                      + (remaining >= 10f ? remaining.ToString("0.0") : remaining.ToString("0.00")) + "s";
             }
 
@@ -687,7 +686,7 @@ namespace Live.Modules.Render
             {
                 if (_shown == -1) return;
                 _shown = -1;
-                Text = L.T("就绪", "ready");
+                Text = L.K("ready");
             }
         }
 

@@ -38,17 +38,15 @@ namespace Live.Modules.Misc
 
         public SoundPlayer()
         {
-            _clip = Add(new EnumSetting("clip", L.T("音效", "Sound"), new[] { L.T("（启用后加载）", "(loads on enable)") }));
+            _clip = Add(new EnumSetting("clip", L.K("soundplayer_sound"), new[] { L.K("soundplayer_loads_on_enable") }));
             _play = Add(new ActionSetting("play", PlayText, PlaySelected));
         }
 
         public override string Name => "SoundPlayer";
 
-        public override string DisplayName => L.T("音响", "Sound Player");
+        public override string DisplayName => L.K("soundplayer");
 
-        public override string Description => L.T(
-            "在玩家位置播放任意游戏音效（二维播放，无距离衰减）。音效列表在首次启用时枚举，之后只读缓存。",
-            "Play any game sound at the player's position (2D, no falloff). The list is enumerated once on first enable.");
+        public override string Description => L.K("soundplayer_des");
 
         public override ModuleCategory Category => ModuleCategory.Misc;
 
@@ -62,8 +60,8 @@ namespace Live.Modules.Misc
 
         private string PlayText()
         {
-            if (!_loaded) return L.T("播放", "Play");
-            return _clips.Count == 0 ? L.T("无音效（见日志）", "No sounds (see log)") : L.T("播放", "Play");
+            if (!_loaded) return L.K("soundplayer_play");
+            return _clips.Count == 0 ? L.K("soundplayer_no_sounds_see_log") : L.K("soundplayer_play");
         }
 
         private void EnsureLoaded()
@@ -101,7 +99,7 @@ namespace Live.Modules.Misc
                 }
 
                 _clip.SetOptions(names.Count == 0
-                    ? new[] { L.T("（无音效）", "(none)") }
+                    ? new[] { L.K("soundplayer_none") }
                     : names.ToArray());
 
                 if (names.Count == 0) MiscLog.Info("SoundPlayer: Resources.LoadAll 未返回任何 AudioClip（音效可能不在 Resources 里）。");

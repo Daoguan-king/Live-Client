@@ -105,8 +105,8 @@ namespace Live.Modules.Render
         /// </summary>
         internal static string BodyLabel(Body body)
         {
-            if (body.GetComponent<GuardScript>() != null) return L.T("守卫", "Guard");
-            if (body.GetComponent<SpiderHandler>() != null) return L.T("蜘蛛", "Spider");
+            if (body.GetComponent<GuardScript>() != null) return L.K("guard");
+            if (body.GetComponent<SpiderHandler>() != null) return L.K("spider");
 
             TraderScript trader = body.GetComponent<TraderScript>();
             if (trader != null) return TraderLabel(trader);
@@ -119,7 +119,7 @@ namespace Live.Modules.Render
             }
 
             GameObject go = body.gameObject;
-            return L.T("幸存者 ", "Survivor ") + StableLetter(go == null ? null : go.name);
+            return L.K("survivor") + StableLetter(go == null ? null : go.name);
         }
 
         /// <summary>
@@ -153,7 +153,7 @@ namespace Live.Modules.Render
         private static string TraderLabel(TraderScript trader)
         {
             string species = trader == null ? string.Empty : SpeciesName(trader.character);
-            return species.Length > 0 ? species : L.T("幸存者", "Trader");
+            return species.Length > 0 ? species : L.K("trader");
         }
 
         /// <summary>
@@ -193,26 +193,26 @@ namespace Live.Modules.Render
         {
             switch (bld.id)
             {
-                case "landmine": return L.T("地雷", "Mine");
-                case "beartrap": return L.T("捕兽夹", "Bear trap");
-                case "fan": return L.T("风扇陷阱", "Fan");
-                case "spikestabber": return L.T("尖刺", "Spikes");
-                case "ceilingturret": return L.T("天花板炮塔", "Ceiling turret");
-                case "gunmine": return L.T("枪雷", "Gun mine");
-                case "sawblade": return L.T("锯片", "Sawblade");
-                case "laserdrone": return L.T("激光无人机", "Laser drone");
-                case "turret": return L.T("炮塔", "Turret");
-                case "coil": return L.T("线圈", "Coil");
-                case "soundcannon": return L.T("音波炮", "Sound cannon");
-                case "barbedwirefence": return L.T("铁丝网", "Barbed wire");
-                case "glassshards": return L.T("碎玻璃", "Glass shards");
-                case "piston": return L.T("活塞", "Piston");                  // id 三件套 piston/pistonleft/pistonright 共用
-                case "jumppad": return L.T("弹跳板", "Jump pad");
-                case "bananaplant": return L.T("香蕉草", "Banana plant");
-                case "lavageyser": return L.T("岩浆间歇泉", "Lava geyser");    // zh-CN 与 geyser 共用「间歇泉」，会看不出危险
-                case "spentfuel": return L.T("废弃燃料", "Spent fuel");
-                case "bloodsuckerden": return L.T("吸血巢", "Blood nest");     // zh-CN.json 没有这个 id 的条目
-                case "mushroomdropperpayload": return L.T("落盖菇的菌盖", "Mushroom cap");   // 菌盖是独立 BuildingEntity，无本地化名
+                case "landmine": return L.K("mine");
+                case "beartrap": return L.K("bear_trap");
+                case "fan": return L.K("fan");
+                case "spikestabber": return L.K("spikes");
+                case "ceilingturret": return L.K("ceiling_turret");
+                case "gunmine": return L.K("gun_mine");
+                case "sawblade": return L.K("sawblade");
+                case "laserdrone": return L.K("laser_drone");
+                case "turret": return L.K("turret");
+                case "coil": return L.K("coil");
+                case "soundcannon": return L.K("sound_cannon");
+                case "barbedwirefence": return L.K("barbed_wire");
+                case "glassshards": return L.K("glass_shards");
+                case "piston": return L.K("piston");                  // id 三件套 piston/pistonleft/pistonright 共用
+                case "jumppad": return L.K("jump_pad");
+                case "bananaplant": return L.K("banana_plant");
+                case "lavageyser": return L.K("lava_geyser");    // zh-CN 与 geyser 共用「间歇泉」，会看不出危险
+                case "spentfuel": return L.K("spent_fuel");
+                case "bloodsuckerden": return L.K("blood_nest");     // zh-CN.json 没有这个 id 的条目
+                case "mushroomdropperpayload": return L.K("mushroom_cap");   // 菌盖是独立 BuildingEntity，无本地化名
             }
 
             string name = BuildingLabel(bld);

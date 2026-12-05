@@ -51,16 +51,14 @@ namespace Live.Modules.Render
 
         public Eye()
         {
-            _walls = Add(new BoolSetting("walls", L.T("解除视野遮罩（隔墙可见）", "Drop the vision mask (see through walls)"), true));
+            _walls = Add(new BoolSetting("walls", L.K("eye_drop_the_vision_mask_see_through_walls"), true));
         }
 
         public override string Name => "Eye";
 
-        public override string DisplayName => L.T("全知之眼", "All-Seeing Eye");
+        public override string DisplayName => L.K("eye");
 
-        public override string Description => L.T(
-            "没有植入芯片时游戏只让玩家看见一条受阻的视线扇形（墙后全黑）。本模块把这条扇形扩成以手部为心的整圆，于是墙后的方块、生物、物品都能看见。",
-            "Without a chip the game only shows a blocked line-of-sight fan. This module widens that fan into a full circle, so blocks, creatures and items behind walls become visible.");
+        public override string Description => L.K("eye_des");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

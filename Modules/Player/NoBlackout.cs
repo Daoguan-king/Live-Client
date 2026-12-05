@@ -14,11 +14,9 @@ namespace Live.Modules.Player
 
         public override string Name => "NoBlackout";
 
-        public override string DisplayName => Live.Core.L.T("无昏迷", "No Blackout");
+        public override string DisplayName => Live.Core.L.K("noblackout");
 
-        public override string Description => Live.Core.L.T(
-            "consciousness 恒定 100，疼痛与休克再也不会让你昏迷（死亡判定不看该值，死亡流程不受影响）。",
-            "Consciousness stays at 100, so pain and shock never knock you out (death uses alive, so the death flow is untouched).");
+        public override string Description => Live.Core.L.K("noblackout_des");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

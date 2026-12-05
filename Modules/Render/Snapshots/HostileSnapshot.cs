@@ -40,7 +40,7 @@ namespace Live.Modules.Render
             {
                 GuardScript guard = guards[i];
                 if (guard == null) continue;
-                AddHostile(guard.transform, L.T("守卫", "Guard"), guard.GetComponent<BuildingEntity>(), next);
+                AddHostile(guard.transform, L.K("guard"), guard.GetComponent<BuildingEntity>(), next);
             }
 
             BuildingEntity[] builds = UnityEngine.Object.FindObjectsOfType<BuildingEntity>();

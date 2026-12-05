@@ -19,16 +19,14 @@ namespace Live.Modules.Combat
 
         public NoRecoil()
         {
-            _killSpread = Add(new BoolSetting("killSpread", L.T("同时消除弹道散布", "Also remove bullet spread"), false));
+            _killSpread = Add(new BoolSetting("killSpread", L.K("norecoil_also_remove_bullet_spread"), false));
         }
 
         public override string Name => "NoRecoil";
 
-        public override string DisplayName => L.T("无后坐力", "No Recoil");
+        public override string DisplayName => L.K("norecoil");
 
-        public override string Description => L.T(
-            "开火瞬间把 knockBack（物理反冲 + 抬枪角度）置 0，可选同时把 verticalSpread（弹道散布）置 0；开火结束立即还原原值。",
-            "Zeroes knockBack (kick + muzzle climb) during Fire and optionally verticalSpread; originals are restored right after.");
+        public override string Description => L.K("norecoil_des");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

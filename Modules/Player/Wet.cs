@@ -31,16 +31,9 @@ namespace Live.Modules.Player
 
         public override string Name => "Wet";
 
-        public override string DisplayName => Live.Core.L.T("小狗抖水", "Shake Off Water");
+        public override string DisplayName => Live.Core.L.K("wet");
 
-        public override string Description => Live.Core.L.T(
-            "每帧把玩家湿度（Body.wetness，0–100）压到 0，落水、淋雨、出汗都不会再湿。" +
-            "湿度按 wetness × 0.001/帧 拉低体温，湿透（&gt;30）还会让毛茸茸的身体抖水；保持 0 就都不发生。" +
-            "关闭时还原开启前的湿度。",
-            "Keeps the player dry by clamping wetness (0-100) to 0 every frame, so water, rain and sweat never " +
-            "stick. Wetness drains body temperature by wetness x 0.001 per frame, and being wet (>30) makes furry " +
-            "bodies shake themselves dry; at 0 neither happens. Disabling restores the wetness from before it was " +
-            "enabled.");
+        public override string Description => Live.Core.L.K("wet_des");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

@@ -136,7 +136,7 @@ namespace Live.Modules.World.Path
             GD.Border(panel, Theme.WindowOutline, Theme.OutlineWidth);
             GD.Fill(new Rect(panel.x, panel.y, panel.width, Theme.TitleBarHeight), Theme.TitleBackground);
             GD.Text(new Rect(panel.x + Theme.Padding, panel.y, panel.width - Theme.Padding * 2f, Theme.TitleBarHeight),
-                L.T("快速导航", "Quick nav"), GuiStyles.Center, Theme.Text);
+                L.K("quick_nav"), GuiStyles.Center, Theme.Text);
 
             float left = panel.x + Theme.Padding;
             float inner = panel.width - Theme.Padding * 2f;
@@ -181,16 +181,16 @@ namespace Live.Modules.World.Path
             // 按钮与终端命令一一对应：#bottom / #top / #item / #entity / #goto / #stop（关闭无命令）。
             float half = (inner - Theme.Padding) * 0.5f;
             float rightX = left + half + Theme.Padding;
-            if (Button(new Rect(left, cursor, half, Theme.ButtonHeight), L.T("底部", "Bottom"))) SetRowGoal(true);
-            if (Button(new Rect(rightX, cursor, half, Theme.ButtonHeight), L.T("顶部", "Top"))) SetRowGoal(false);
+            if (Button(new Rect(left, cursor, half, Theme.ButtonHeight), L.K("bottom"))) SetRowGoal(true);
+            if (Button(new Rect(rightX, cursor, half, Theme.ButtonHeight), L.K("top"))) SetRowGoal(false);
             cursor += Theme.ButtonHeight + Theme.Padding;
-            if (Button(new Rect(left, cursor, half, Theme.ButtonHeight), L.T("物品", "Items"))) Go(Page.Items);
-            if (Button(new Rect(rightX, cursor, half, Theme.ButtonHeight), L.T("生物", "Entities"))) Go(Page.Entities);
+            if (Button(new Rect(left, cursor, half, Theme.ButtonHeight), L.K("items"))) Go(Page.Items);
+            if (Button(new Rect(rightX, cursor, half, Theme.ButtonHeight), L.K("entities"))) Go(Page.Entities);
             cursor += Theme.ButtonHeight + Theme.Padding;
-            if (Button(new Rect(left, cursor, half, Theme.ButtonHeight), L.T("XY", "XY"))) Go(Page.Xy);
-            if (Button(new Rect(rightX, cursor, half, Theme.ButtonHeight), L.T("停止", "Stop"))) Stop();
+            if (Button(new Rect(left, cursor, half, Theme.ButtonHeight), L.K("xy"))) Go(Page.Xy);
+            if (Button(new Rect(rightX, cursor, half, Theme.ButtonHeight), L.K("stop"))) Stop();
             cursor += Theme.ButtonHeight + Theme.Padding;
-            if (Button(new Rect(left, cursor, inner, Theme.ButtonHeight), L.T("关闭", "Close"))) Close();
+            if (Button(new Rect(left, cursor, inner, Theme.ButtonHeight), L.K("close"))) Close();
             cursor += Theme.ButtonHeight + Theme.Padding;
             // 主页底部的命令行：与终端 # 命令同一套解析（PathCommands.TryExecuteLine）。
             if (CommandField(new Rect(left, cursor, inner, Theme.TextBoxHeight)))
@@ -226,10 +226,10 @@ namespace Live.Modules.World.Path
             if (key == _readingKey && _readingLine.Length > 0) return _readingLine;
 
             _readingKey = key;
-            _readingLine = L.T("状态：", "status: ") + Baritone.StatusText()
-                         + "   " + L.T("节点 ", "nodes ") + nodes
-                         + "   " + L.T("代价 ", "cost ") + cost.ToString("F1")
-                         + "   " + L.T("耗时 ", "time ") + PathClock.Elapsed.ToString("F2") + "s";
+            _readingLine = L.K("status") + Baritone.StatusText()
+                         + "   " + L.K("nodes") + nodes
+                         + "   " + L.K("cost") + cost.ToString("F1")
+                         + "   " + L.K("time") + PathClock.Elapsed.ToString("F2") + "s";
             return _readingLine;
         }
 
@@ -244,7 +244,7 @@ namespace Live.Modules.World.Path
             if (PathService.Goal == null) return null;
             if (PathService.Running) return null;
             if (PathService.Result.Cells.Count > 0) return null;
-            return L.T("无路径（可查看日志摘要）", "no path (see the log summary)");
+            return L.K("no_path_see_the_log_summary");
         }
 
         private void Go(Page page)
@@ -259,13 +259,13 @@ namespace Live.Modules.World.Path
         }
 
         /// <summary>停止当前搜索（面板上的三个「停止」按钮）。</summary>
-        private void Stop() { Baritone.FollowCancel(); PathService.Stop(); _hint = L.T("已停止", "stopped"); }
+        private void Stop() { Baritone.FollowCancel(); PathService.Stop(); _hint = L.K("stopped"); }
 
         private void SetRowGoal(bool bottom)
         {
             // 端点不是「世界边界那一行」，而是玩家所在列上第一个真正站得住的格（Edge 在同一列里往下/往上找），
             // 否则顶部目标落在实心岩石里，只会得到永远到不了的「无路径」。
-            _hint = PathGoals.Edge(!bottom, out string message) ? L.T("端点目标已设定", "edge goal set") : message;
+            _hint = PathGoals.Edge(!bottom, out string message) ? L.K("edge_goal_set") : message;
         }
 
         /// <summary>
@@ -329,8 +329,8 @@ namespace Live.Modules.World.Path
 
             cursor += listHeight + Theme.Padding * 2f;
             float half = (inner - Theme.Padding) * 0.5f;
-            if (Button(new Rect(left, cursor, half, Theme.ButtonHeight), L.T("返回", "Back"))) Go(Page.Main);
-            if (Button(new Rect(left + half + Theme.Padding, cursor, half, Theme.ButtonHeight), L.T("停止", "Stop")))
+            if (Button(new Rect(left, cursor, half, Theme.ButtonHeight), L.K("back"))) Go(Page.Main);
+            if (Button(new Rect(left + half + Theme.Padding, cursor, half, Theme.ButtonHeight), L.K("stop")))
                 Stop();
             DrawHint(left, inner, cursor + Theme.ButtonHeight + Theme.Padding);
         }
@@ -348,11 +348,11 @@ namespace Live.Modules.World.Path
 
             if (!ok)
             {
-                _hint = string.IsNullOrEmpty(message) ? L.T("找不到该目标的实例", "no instance of that target") : message;
+                _hint = string.IsNullOrEmpty(message) ? L.K("no_instance_of_that_target") : message;
                 return;
             }
 
-            _hint = L.T("目标：", "goal: ") + label;
+            _hint = L.K("goal") + label;
             _page = Page.Main;
         }
 
@@ -418,8 +418,7 @@ namespace Live.Modules.World.Path
         {
             float row = Theme.OptionRowHeight;
             GD.Text(new Rect(left, cursor, inner, row),
-                L.T("格坐标：点框聚焦，数字键输入，Enter 确认，Esc 取消（y 留空 = 玩家当前 y）",
-                    "Cell coords: click a field, type digits, Enter confirms, Esc cancels (empty y = player y)"),
+                L.K("cell_coords_click_a_field_type_digits_enter_confirms_esc_cancels"),
                 GuiStyles.Left, Theme.TextDim);
             cursor += row + Theme.Padding;
 
@@ -429,10 +428,10 @@ namespace Live.Modules.World.Path
             cursor += Theme.TextBoxHeight + Theme.Padding * 2f;
 
             float third = (inner - Theme.Padding * 2f) / 3f;
-            if (Button(new Rect(left, cursor, third, Theme.ButtonHeight), L.T("确认", "Confirm"))) CommitXy();
-            if (Button(new Rect(left + third + Theme.Padding, cursor, third, Theme.ButtonHeight), L.T("停止", "Stop")))
+            if (Button(new Rect(left, cursor, third, Theme.ButtonHeight), L.K("confirm"))) CommitXy();
+            if (Button(new Rect(left + third + Theme.Padding, cursor, third, Theme.ButtonHeight), L.K("stop")))
                 Stop();
-            if (Button(new Rect(left + (third + Theme.Padding) * 2f, cursor, third, Theme.ButtonHeight), L.T("返回", "Back")))
+            if (Button(new Rect(left + (third + Theme.Padding) * 2f, cursor, third, Theme.ButtonHeight), L.K("back")))
                 Go(Page.Main);
             DrawHint(left, inner, cursor + Theme.ButtonHeight + Theme.Padding);
         }
@@ -448,7 +447,7 @@ namespace Live.Modules.World.Path
 
             Rect textRect = new Rect(area.x + labelWidth, area.y,
                 Mathf.Max(0f, area.width - labelWidth - Theme.Padding), area.height);
-            GD.Text(textRect, input.Text.Length > 0 ? input.Text : L.T("（留空）", "(empty)"),
+            GD.Text(textRect, input.Text.Length > 0 ? input.Text : L.K("empty_2"),
                 GuiStyles.Left, input.Text.Length > 0 ? Theme.Text : Theme.TextDim);
 
             if (input.Focus && Event.current != null && Event.current.type == EventType.Repaint)
@@ -467,7 +466,7 @@ namespace Live.Modules.World.Path
 
             if (!int.TryParse(_x.Text, out int x))
             {
-                _hint = L.T("x 需要一个整数", "x needs an integer");
+                _hint = L.K("x_needs_an_integer");
                 return;
             }
 
@@ -476,14 +475,14 @@ namespace Live.Modules.World.Path
                 // y 留空（或写坏了）就用玩家当前行 —— 与「同级横移」的直觉一致。
                 if (!PathWorldSeam.TryPlayerCell(out Vector2Int player))
                 {
-                    _hint = L.T("取不到玩家位置，请填 y", "no player position, fill y");
+                    _hint = L.K("no_player_position_fill_y");
                     return;
                 }
                 y = player.y;
             }
 
             if (!PathGoals.Cell(x, y, out string message)) { _hint = message; return; }
-            _hint = L.T("目标：", "goal: ") + x + "," + y;
+            _hint = L.K("goal") + x + "," + y;
             _page = Page.Main;
         }
 
@@ -520,7 +519,7 @@ namespace Live.Modules.World.Path
             if (items == null || items.Count == 0)
             {
                 GD.Text(new Rect(area.x + Theme.Padding, area.y, Mathf.Max(0f, area.width - Theme.Padding * 2f), rowHeight),
-                    L.T("（空）", "(empty)"), GuiStyles.Left, Theme.TextDim);
+                    L.K("empty"), GuiStyles.Left, Theme.TextDim);
                 return -1;
             }
 
@@ -625,7 +624,7 @@ namespace Live.Modules.World.Path
             catch (Exception e)
             {
                 WorldLog.Once("PathNav.RunCommand", e);
-                message = L.T("命令执行失败：", "command failed: ") + e.Message;
+                message = L.K("command_failed") + e.Message;
                 ok = false;
             }
 
@@ -648,8 +647,7 @@ namespace Live.Modules.World.Path
                 Mathf.Max(0f, area.width - Theme.Padding * 2f - promptWidth), area.height);
             string shown = _cmd.Text.Length > 0
                 ? _cmd.Text
-                : L.T("命令，Enter 执行（#goto 10 20 / #item water / #stop）",
-                      "command, Enter runs (#goto 10 20 / #item water / #stop)");
+                : L.K("command_enter_runs_goto_10_20_item_water_stop");
             GD.TextScrolled(textRect, shown, GuiStyles.Left,
                 _cmd.Text.Length > 0 ? Theme.Text : Theme.TextDim,
                 "PathNav.cmd", !_cmd.Focus && area.Contains(_mouse));

@@ -38,30 +38,14 @@ namespace Live.Modules.Player
         public Immortal()
         {
             _everything = Add(new BoolSetting("everything",
-                L.T("包括体重、饱食度等", "Include weight, hunger, ..."), false));
+                L.K("immortal_include_weight_hunger"), false));
         }
 
         public override string Name => "Immortal";
 
-        public override string DisplayName => L.T("万灵药", "Panacea");
+        public override string DisplayName => L.K("immortal");
 
-        public override string Description => L.T(
-            "开启后立刻治愈玩家：四肢的皮肤/肌肉伤、骨折与脱臼（计时器归零后由游戏自行接骨/复位）、断肢再接、" +
-            "体内外出血、气胸、感染与败血症、弹片、疼痛、辐射病、脑损伤、血容量/血氧/血压/心率/呼吸，以及毁容与眼球缺失。" +
-            "默认不改动常规数值：饥饿、口渴、体温、体重、精力、心情、体力、意识、脏污/潮湿、咖啡因/肾上腺素/" +
-            "毒素/休克等身体状态一律保持原样（唯一例外是骨折：游戏自己的 Limb::MendBone 接骨时会 +5 心情）；" +
-            "也不会移除止痛药/安眠药/抗抑郁药或打断正在生效的持续效果。" +
-            "勾选「包括体重、饱食度等」后改为走游戏自己的 Body::Heal(false)（连饥饿/口渴/体温/体重/精力/心情一并重置，" +
-            "并移除上述药物组件），与旧版完全一致。治愈后本模块自动关闭；治愈不可逆，关掉模块也不会回到受伤状态。",
-            "Instantly heals the player: limb skin/muscle injuries, fractures and dislocations (timers zeroed so the game " +
-            "mends the bone and relocates the joint itself), dismembered limbs reattached, internal/external bleeding, " +
-            "hemothorax, infection and septic shock, shrapnel, pain, radiation sickness, brain damage, blood volume/oxygen/" +
-            "pressure, heart rate and respiration, disfigurement and missing eyes. By default ordinary values are left " +
-            "untouched: hunger, thirst, temperature, weight, energy, happiness, stamina, consciousness, dirt/wetness, " +
-            "caffeine, adrenaline, venom and shock all keep their current values, and painkiller / sleeping pill / antidepressant " +
-            "components stay on the body. Ticking \"Include weight, hunger, ...\" switches to the game's own Body::Heal(false) " +
-            "instead (which also resets hunger/thirst/temperature/weight/energy/happiness and removes those drug components), " +
-            "exactly like the old version. The module switches itself off afterwards; healing is irreversible.");
+        public override string Description => L.K("immortal_des");
 
         public override ModuleCategory Category => ModuleCategory.Player;
 

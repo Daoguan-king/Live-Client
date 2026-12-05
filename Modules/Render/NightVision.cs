@@ -40,18 +40,16 @@ namespace Live.Modules.Render
 
         public NightVision()
         {
-            _brightness = Add(new SliderSetting("brightness", L.T("亮度倍率", "Brightness"), 1.6, 1.0, 6.0, 1, "x"));
-            _gamma = Add(new SliderSetting("gamma", L.T("夜视强度", "Night vision"), 0.55, 0.0, 1.0, 2));
-            _ambient = Add(new SliderSetting("ambient", L.T("环境光强度", "Ambient light"), 0.7, 0.0, 1.0, 2));
+            _brightness = Add(new SliderSetting("brightness", L.K("nightvision_brightness"), 1.6, 1.0, 6.0, 1, "x"));
+            _gamma = Add(new SliderSetting("gamma", L.K("nightvision_night_vision"), 0.55, 0.0, 1.0, 2));
+            _ambient = Add(new SliderSetting("ambient", L.K("nightvision_ambient_light"), 0.7, 0.0, 1.0, 2));
         }
 
         public override string Name => "NightVision";
 
-        public override string DisplayName => L.T("夜视全亮", "Night Vision");
+        public override string DisplayName => L.K("nightvision");
 
-        public override string Description => L.T(
-            "改写游戏自己的 _Brightness / _NightVisAmount 屏幕材质参数，并抬高 Light2D 环境光强度。不使用全屏叠加色。",
-            "Rewrites the game's own _Brightness / _NightVisAmount screen material params and raises the Light2D ambient intensity. No full-screen overlay color.");
+        public override string Description => L.K("nightvision_des");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

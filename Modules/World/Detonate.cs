@@ -33,18 +33,16 @@ namespace Live.Modules.World
 
         public Detonate()
         {
-            _trigger = Add(new KeybindSetting("trigger", L.T("引爆键", "Detonate key"), KeyCode.F8));
-            _radius = Add(new SliderSetting("radius", L.T("引爆半径", "Blast radius"), 12.0, 1.0, 60.0, 1, " m"));
-            _includeCarried = Add(new BoolSetting("carried", L.T("含随身携带的炸药棒", "Include carried dynamite"), true));
+            _trigger = Add(new KeybindSetting("trigger", L.K("detonate_detonate_key"), KeyCode.F8));
+            _radius = Add(new SliderSetting("radius", L.K("detonate_blast_radius"), 12.0, 1.0, 60.0, 1, " m"));
+            _includeCarried = Add(new BoolSetting("carried", L.K("detonate_include_carried_dynamite"), true));
         }
 
         public override string Name => "Detonate";
 
-        public override string DisplayName => L.T("一键引爆", "One-Key Detonate");
+        public override string DisplayName => L.K("detonate");
 
-        public override string Description => L.T(
-            "按引爆键把半径内的炸药（dynamite）和地雷（MineScript）交给游戏自己的爆炸逻辑引爆；随身携带的炸药棒也会一起炸。",
-            "Press the key to trigger every dynamite and mine nearby through the game's own explosion logic; carried dynamite goes off too.");
+        public override string Description => L.K("detonate_des");
 
         public override ModuleCategory Category => ModuleCategory.World;
 

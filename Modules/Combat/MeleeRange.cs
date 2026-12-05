@@ -21,16 +21,14 @@ namespace Live.Modules.Combat
 
         public MeleeRange()
         {
-            _range = Add(new SliderSetting("range", L.T("范围倍率", "Range multiplier"), 1.5, 1.0, 5.0, 1, "x"));
+            _range = Add(new SliderSetting("range", L.K("meleerange_range_multiplier"), 1.5, 1.0, 5.0, 1, "x"));
         }
 
         public override string Name => "MeleeRange";
 
-        public override string DisplayName => L.T("近战范围", "Melee Range");
+        public override string DisplayName => L.K("meleerange");
 
-        public override string Description => L.T(
-            "攻击瞬间把 AttackInfo.distance（挥击盒 / 刺击射线的长度）乘以倍率；空手与所有近战武器一并生效，不影响枪械。",
-            "Scales AttackInfo.distance (swing box / thrust ray length) at attack time; covers unarmed and all melee weapons, never firearms.");
+        public override string Description => L.K("meleerange_des");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

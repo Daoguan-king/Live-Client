@@ -78,34 +78,30 @@ namespace Live.Modules.Render
 
         public StatusHud()
         {
-            _size = Add(new SliderSetting("size", L.T("缩放", "Scale"), 1.0, 0.6, 2.5, 2, "x"));
-            _posX = Add(new SliderSetting("posX", L.T("位置 X", "Position X"), 1.5, 0.0, 100.0, 1, "%"));
-            _posY = Add(new SliderSetting("posY", L.T("位置 Y", "Position Y"), 12.0, 0.0, 100.0, 1, "%"));
+            _size = Add(new SliderSetting("size", L.K("statushud_scale"), 1.0, 0.6, 2.5, 2, "x"));
+            _posX = Add(new SliderSetting("posX", L.K("statushud_position_x"), 1.5, 0.0, 100.0, 1, "%"));
+            _posY = Add(new SliderSetting("posY", L.K("statushud_position_y"), 12.0, 0.0, 100.0, 1, "%"));
 
-            _stamina = Add(new BoolSetting("stamina", L.T("体力", "Stamina"), true));
-            _happiness = Add(new BoolSetting("happiness", L.T("心情", "Happiness"), true));
-            _temperature = Add(new BoolSetting("temperature", L.T("体温", "Temperature"), true));
-            _radiation = Add(new BoolSetting("radiation", L.T("辐射", "Radiation"), true));
-            _hunger = Add(new BoolSetting("hunger", L.T("饥饿", "Hunger"), true));
-            _thirst = Add(new BoolSetting("thirst", L.T("口渴", "Thirst"), true));
-            _consciousness = Add(new BoolSetting("consciousness", L.T("意识", "Consciousness"), true));
-            _health = Add(new BoolSetting("health", L.T("血量", "Health"), true));
-            _pain = Add(new BoolSetting("pain", L.T("疼痛", "Pain"), false));
-            _bleed = Add(new BoolSetting("bleed", L.T("出血", "Bleeding"), true));
-            _intel = Add(new BoolSetting("int", L.T("智力", "Intelligence"), false));
-            _depth = Add(new BoolSetting("depth", L.T("层数", "Depth"), false));
-            _time = Add(new BoolSetting("time", L.T("剩余时间", "Time left"), true));
+            _stamina = Add(new BoolSetting("stamina", L.K("statushud_stamina"), true));
+            _happiness = Add(new BoolSetting("happiness", L.K("statushud_happiness"), true));
+            _temperature = Add(new BoolSetting("temperature", L.K("statushud_temperature"), true));
+            _radiation = Add(new BoolSetting("radiation", L.K("statushud_radiation"), true));
+            _hunger = Add(new BoolSetting("hunger", L.K("statushud_hunger"), true));
+            _thirst = Add(new BoolSetting("thirst", L.K("statushud_thirst"), true));
+            _consciousness = Add(new BoolSetting("consciousness", L.K("statushud_consciousness"), true));
+            _health = Add(new BoolSetting("health", L.K("statushud_health"), true));
+            _pain = Add(new BoolSetting("pain", L.K("statushud_pain"), false));
+            _bleed = Add(new BoolSetting("bleed", L.K("statushud_bleeding"), true));
+            _intel = Add(new BoolSetting("int", L.K("statushud_intelligence"), false));
+            _depth = Add(new BoolSetting("depth", L.K("statushud_depth"), false));
+            _time = Add(new BoolSetting("time", L.K("statushud_time_left"), true));
         }
 
         public override string Name => "StatusHud";
 
-        public override string DisplayName => L.T("状态栏 HUD", "Status HUD");
+        public override string DisplayName => L.K("statushud");
 
-        public override string Description => L.T(
-            "在 HUD 层显示玩家关键参数（体力/心情/体温/辐射/饥饿/口渴/意识/血量/疼痛/出血/智力/层数/剩余时间），每项独立开关；" +
-            "拖动与位置沿用 HUD 的编辑模式（打开 GUI 时可拖），缩放 0.6–2.5×。数据每 0.5s 采样一次。",
-            "Shows body vitals (stamina/happiness/temperature/radiation/hunger/thirst/consciousness/health/pain/bleeding/" +
-            "intelligence/depth/time left) on the HUD layer with per-row toggles, drag-in-edit-mode placement and 0.6-2.5x scale. Sampled every 0.5s.");
+        public override string Description => L.K("statushud_des");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 
@@ -153,57 +149,57 @@ namespace Live.Modules.Render
             if (body == null || !PlayerUtil.IsPlayer(body)) return;
 
             if (_stamina.Value)
-                Gauge(L.T("体力", "Stamina"), body.stamina, body.stamina * 0.01f, body.stamina <= LowMark * 100f);
+                Gauge(L.K("statushud_stamina"), body.stamina, body.stamina * 0.01f, body.stamina <= LowMark * 100f);
 
             if (_happiness.Value)
-                Plain(L.T("心情", "Happiness"), Signed(body.totalHappiness), body.totalHappiness < 0f);
+                Plain(L.K("statushud_happiness"), Signed(body.totalHappiness), body.totalHappiness < 0f);
 
             if (_temperature.Value)
-                Plain(L.T("体温", "Temperature"), One(body.temperature) + "°C",
+                Plain(L.K("statushud_temperature"), One(body.temperature) + "°C",
                     body.temperature < 35f || body.temperature > 40f);
 
             if (_radiation.Value)
-                Plain(L.T("辐射", "Radiation"), One(body.radiationSickness * RadiationGain) + "gy",
+                Plain(L.K("statushud_radiation"), One(body.radiationSickness * RadiationGain) + "gy",
                     body.radiationSickness > 25f);
 
             if (_hunger.Value)
-                Gauge(L.T("饥饿", "Hunger"), body.hunger, body.hunger * 0.01f, body.hunger <= LowMark * 100f);
+                Gauge(L.K("statushud_hunger"), body.hunger, body.hunger * 0.01f, body.hunger <= LowMark * 100f);
 
             if (_thirst.Value)
-                Gauge(L.T("口渴", "Thirst"), body.thirst, body.thirst * 0.01f, body.thirst <= LowMark * 100f);
+                Gauge(L.K("statushud_thirst"), body.thirst, body.thirst * 0.01f, body.thirst <= LowMark * 100f);
 
             if (_consciousness.Value)
-                Gauge(L.T("意识", "Consciousness"), body.consciousness, body.consciousness * 0.01f,
+                Gauge(L.K("statushud_consciousness"), body.consciousness, body.consciousness * 0.01f,
                     body.consciousness <= LowMark * 100f);
 
             if (_health.Value)
             {
                 float fraction = HealthBar.Fraction(body);
-                Gauge(L.T("血量", "Health"), fraction * 100f, fraction, fraction <= LowMark);
+                Gauge(L.K("statushud_health"), fraction * 100f, fraction, fraction <= LowMark);
             }
 
             if (_pain.Value)
-                Gauge(L.T("疼痛", "Pain"), body.averagePain, body.averagePain * 0.01f, body.averagePain >= 50f);
+                Gauge(L.K("statushud_pain"), body.averagePain, body.averagePain * 0.01f, body.averagePain >= 50f);
 
             if (_bleed.Value)
             {
                 float perMinute = LitersPerMinute(body);
-                Plain(L.T("出血", "Bleeding"),
+                Plain(L.K("statushud_bleeding"),
                     perMinute > 0f ? perMinute.ToString("0.00", CultureInfo.InvariantCulture) + " l/m" : "-",
                     body.totalBleedSpeed > 0.06f);
             }
 
             if (_intel.Value)
-                Plain(L.T("智力", "Intelligence"), body.skills != null ? body.skills.INT.ToString(CultureInfo.InvariantCulture) : "-", false);
+                Plain(L.K("statushud_intelligence"), body.skills != null ? body.skills.INT.ToString(CultureInfo.InvariantCulture) : "-", false);
 
             WorldGeneration world = WorldGeneration.world;
             if (world != null && _depth.Value)
-                Plain(L.T("层数", "Depth"), world.biomeDepth.ToString(CultureInfo.InvariantCulture), false);
+                Plain(L.K("statushud_depth"), world.biomeDepth.ToString(CultureInfo.InvariantCulture), false);
 
             if (world != null && _time.Value && world.maxTimePerLayer > 0f)
             {
                 float left = Mathf.Max(0f, world.maxTimePerLayer - world.layerTimeSpent);
-                Gauge(L.T("剩余时间", "Time left"), 0f, left / world.maxTimePerLayer, left <= world.maxTimePerLayer * 0.2f,
+                Gauge(L.K("statushud_time_left"), 0f, left / world.maxTimePerLayer, left <= world.maxTimePerLayer * 0.2f,
                     Clock(left));
             }
         }

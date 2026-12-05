@@ -155,7 +155,7 @@ namespace Live.GUI
 
             float tagWidth = Mathf.Min(TagWidth, Mathf.Max(0f, box.x - area.x - Pad));
             Draw.Text(new Rect(box.x - tagWidth - Theme.Padding, area.y, tagWidth, Rh),
-                setting.Value ? L.T("开", "ON") : L.T("关", "OFF"), GuiStyles.Right, Theme.TextDim);
+                setting.Value ? L.K("on") : L.K("off"), GuiStyles.Right, Theme.TextDim);
 
             if (Hit(ctx, area, mouse, interactive)) setting.Value = !setting.Value;
         }
@@ -371,7 +371,7 @@ namespace Live.GUI
             // 左右各留 Padding：键名（LEFT SHIFT 等）再长也碰不到按钮描边。
             Draw.TextScrolled(new Rect(button.x + Theme.Padding, button.y,
                     Mathf.Max(0f, button.width - Theme.Padding * 2f), button.height),
-                capturing ? L.T("按任意键…（Esc 解绑）", "press a key... (Esc clears)") : setting.DisplayValue,
+                capturing ? L.K("press_a_key_esc_clears") : setting.DisplayValue,
                 GuiStyles.Center, capturing ? Theme.WithAlpha(Color.black, 0.85f) : Theme.Text,
                 owner + "/" + setting.Key + "/key", interactive && button.Contains(mouse));
 

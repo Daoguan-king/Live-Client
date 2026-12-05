@@ -82,22 +82,20 @@ namespace Live.Modules.Render
 
         public Freecam()
         {
-            _horizontal = Add(new SliderSetting("horizontal", L.T("水平速度", "Horizontal speed"), 10.0, 1.0, 40.0, 1, " m/s"));
-            _vertical = Add(new SliderSetting("vertical", L.T("垂直速度", "Vertical speed"), 8.0, 1.0, 40.0, 1, " m/s"));
-            _trail = Add(new BoolSetting("trail", L.T("显示轨迹", "Show trail"), true));
-            _trailColor = Add(new ColorSetting("trailColor", L.T("轨迹颜色", "Trail color"), Theme.Hex("#00D9FF")));
-            _trailLife = Add(new SliderSetting("trailLife", L.T("轨迹淡出", "Trail fade"), 1.5, 0.2, 5.0, 1, " s"));
-            _link = Add(new BoolSetting("link", L.T("指向角色", "Line to body"), true));
-            _linkColor = Add(new ColorSetting("linkColor", L.T("连线颜色", "Line color"), Theme.Accent));
+            _horizontal = Add(new SliderSetting("horizontal", L.K("freecam_horizontal_speed"), 10.0, 1.0, 40.0, 1, " m/s"));
+            _vertical = Add(new SliderSetting("vertical", L.K("freecam_vertical_speed"), 8.0, 1.0, 40.0, 1, " m/s"));
+            _trail = Add(new BoolSetting("trail", L.K("freecam_show_trail"), true));
+            _trailColor = Add(new ColorSetting("trailColor", L.K("freecam_trail_color"), Theme.Hex("#00D9FF")));
+            _trailLife = Add(new SliderSetting("trailLife", L.K("freecam_trail_fade"), 1.5, 0.2, 5.0, 1, " s"));
+            _link = Add(new BoolSetting("link", L.K("freecam_line_to_body"), true));
+            _linkColor = Add(new ColorSetting("linkColor", L.K("freecam_line_color"), Theme.Accent));
         }
 
         public override string Name => "Freecam";
 
-        public override string DisplayName => L.T("灵魂出窍", "Freecam");
+        public override string DisplayName => L.K("freecam");
 
-        public override string Description => L.T(
-            "接管游戏自己的自由相机（PlayerCamera.isFreecam + ConsoleScript.freecamPos），WASD 按滑条速度移动，本体在出窍期间静止不动，带渐隐轨迹。关闭即把相机还给角色、释放本体的移动闩。",
-            "Takes over the game's own free camera (PlayerCamera.isFreecam + ConsoleScript.freecamPos); WASD moves the camera at the slider speeds while your body stands still, with a fading trail. Disabling hands the camera back and releases the body's movement latch.");
+        public override string Description => L.K("freecam_des");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

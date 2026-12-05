@@ -19,16 +19,14 @@ namespace Live.Modules.Movement
 
         public NoFall()
         {
-            _playerOnly = Add(new BoolSetting("playeronly", L.T("仅玩家", "Player only"), true));
+            _playerOnly = Add(new BoolSetting("playeronly", L.K("nofall_player_only"), true));
         }
 
         public override string Name => "NoFall";
 
-        public override string DisplayName => L.T("无摔落伤害", "No Fall Damage");
+        public override string DisplayName => L.K("nofall");
 
-        public override string Description => L.T(
-            "落地时不再结算肢体冲击伤害。默认只对玩家生效；关掉“仅玩家”后对所有角色生效。",
-            "Disables impact damage on landing. Player only by default.");
+        public override string Description => L.K("nofall_des");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

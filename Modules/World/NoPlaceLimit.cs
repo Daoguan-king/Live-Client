@@ -38,18 +38,14 @@ namespace Live.Modules.World
 
         public NoPlaceLimit()
         {
-            _rope = Add(new BoolSetting("rope", L.T("同时放行攀爬绳", "Also ignore rope range"), true));
+            _rope = Add(new BoolSetting("rope", L.K("noplacelimit_also_ignore_rope_range"), true));
         }
 
         public override string Name => "NoPlaceLimit";
 
-        public override string DisplayName => L.T("无视距离放置", "Ignore Placement Range");
+        public override string DisplayName => L.K("noplacelimit");
 
-        public override string Description => L.T(
-            "用废料 / 脚手架 / 攀爬绳放置时不再受 5 单位距离限制：落点改为光标所指位置，预览方块同步跟随。" +
-            "只对玩家生效；关闭后恢复游戏原版的 5 单位放置。",
-            "Removes the 5-unit placement range for scrap, scaffolding and climbing ropes: blocks land where the cursor points " +
-            "and the preview follows. Player only; disabling restores the game's original 5-unit placement.");
+        public override string Description => L.K("noplacelimit_des");
 
         public override ModuleCategory Category => ModuleCategory.World;
 

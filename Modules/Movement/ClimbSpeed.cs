@@ -21,16 +21,14 @@ namespace Live.Modules.Movement
 
         public ClimbSpeed()
         {
-            _multiplier = Add(new SliderSetting("multiplier", L.T("攀爬倍率", "Climb multiplier"), 2.0, 0.5, 3.0, 1, "x"));
+            _multiplier = Add(new SliderSetting("multiplier", L.K("climbspeed_climb_multiplier"), 2.0, 0.5, 3.0, 1, "x"));
         }
 
         public override string Name => "ClimbSpeed";
 
-        public override string DisplayName => L.T("攀爬速度", "Climb Speed");
+        public override string DisplayName => L.K("climbspeed");
 
-        public override string Description => L.T(
-            "按倍率缩放攀爬时的垂直输入（上下都受影响），攀爬进度与位移同步缩放。仅玩家生效。",
-            "Scales the player's climbing input, so both progress and position scale. Player only.");
+        public override string Description => L.K("climbspeed_des");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

@@ -290,7 +290,7 @@ namespace Live.GUI
                     if (modules == null || modules.Count == 0)
                     {
                         Draw.Text(new Rect(Theme.Padding, y, Mathf.Max(0f, bodyRect.width - Theme.Padding * 2f), rh),
-                            L.T("（该分类暂无模块）", "(no modules in this category)"), GuiStyles.Left, Theme.TextDim);
+                            L.K("no_modules_in_this_category"), GuiStyles.Left, Theme.TextDim);
                     }
                     else
                     {

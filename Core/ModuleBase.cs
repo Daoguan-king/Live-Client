@@ -28,7 +28,7 @@ namespace Live.Core
 
         protected ModuleBase()
         {
-            Bind = Add(new KeybindSetting("bind", L.T("快捷键", "Keybind"), KeyCode.None));
+            Bind = Add(new KeybindSetting("bind", L.K("keybind"), KeyCode.None));
         }
 
         protected T Add<T>(T setting) where T : Setting

@@ -153,7 +153,7 @@ namespace Live.Modules.World.Path
                 {
                     // 只提示、不吞路径：用户明确要求"开了允许挖之后仍然要能看到路径"。
                     // 状态降成 partial（虚线显示 + 弹提示），橙框照常画出来。
-                    LimitNote = L.T("需要挖开 ", "needs digging ") + Result.BreakCells.Count
+                    LimitNote = L.K("needs_digging") + Result.BreakCells.Count
                         + L.T(" 格，超过上限 " + MaxDigCells + "（可在设置里调大或关掉挖掘）",
                              " cells, above the limit " + MaxDigCells + " (raise it in settings or turn digging off)");
                     if (LimitNote != _limitLogged)
@@ -356,7 +356,7 @@ namespace Live.Modules.World.Path
         internal static bool TryPickEdgeRow(bool top, out int row, out string message)
         {
             row = 0;
-            message = L.T("世界未就绪", "world not ready");
+            message = L.K("world_not_ready");
 
             IPathWorld world = GamePathWorld.Instance;
             if (world == null) return false;
@@ -395,8 +395,8 @@ namespace Live.Modules.World.Path
             }
 
             message = top
-                ? L.T("顶部没有可站立的行（从顶行往里扫完，整行都站不住或放不下）", "no standable row from the top")
-                : L.T("底部没有可站立的行（从底行往里扫完，整行都站不住或放不下）", "no standable row from the bottom");
+                ? L.K("no_standable_row_from_the_top")
+                : L.K("no_standable_row_from_the_bottom");
             WorldLog.Info("[Path] " + (top ? "顶部" : "底部") + "目标未定：没有可站立的行（玩家列 x=" + fromX
                 + "，扫描 x " + left + ".." + right + "）");
             return false;

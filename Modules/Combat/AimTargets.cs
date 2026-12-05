@@ -369,17 +369,17 @@ namespace Live.Modules.Combat
         private static void NoteHit(int kind, Vector2 point, string label, int layer)
         {
             string what = kind == 2
-                ? L.T("非 Body 敌对", "non-Body hostile") + (string.IsNullOrEmpty(label) ? string.Empty : " " + label)
-                : kind == 3 ? L.T("陷阱", "trap") + (string.IsNullOrEmpty(label) ? string.Empty : " " + label)
-                : L.T("生物", "body");
+                ? L.K("non_body_hostile") + (string.IsNullOrEmpty(label) ? string.Empty : " " + label)
+                : kind == 3 ? L.K("trap") + (string.IsNullOrEmpty(label) ? string.Empty : " " + label)
+                : L.K("body");
 
             string where = layer < 0
                 ? string.Empty
-                : " (" + L.T("命中层", "hit layer") + "=" + layer + " " + LayerMask.LayerToName(layer) +
-                  (InShootMask(layer) ? L.T("，在 Shoot 射线层内", ", in Shoot mask") : L.T("，不在 Shoot 射线层内", ", NOT in Shoot mask")) + ")";
+                : " (" + L.K("hit_layer") + "=" + layer + " " + LayerMask.LayerToName(layer) +
+                  (InShootMask(layer) ? L.K("in_shoot_mask") : L.K("not_in_shoot_mask")) + ")";
 
             Aim.LogOnce("hit" + kind,
-                L.T("自瞄：首次命中", "Aim: first redirect to") + " " + what + " @ " +
+                L.K("aim_first_redirect_to") + " " + what + " @ " +
                 point.x.ToString("0.0") + ", " + point.y.ToString("0.0") + where);
         }
 
@@ -391,14 +391,14 @@ namespace Live.Modules.Combat
         {
             if (tally.Candidates <= 0) return;
             Aim.LogOnce("miss",
-                L.T("自瞄：有候选但全被拒", "Aim: candidates rejected") + " (" +
-                L.T("候选", "candidates") + "=" + tally.Candidates +
-                " " + L.T("距离", "dist") + "=" + tally.Distance +
-                " " + L.T("视野", "fov") + "=" + tally.Fov +
-                " " + L.T("优先级", "rank") + "=" + tally.Ranking +
-                " " + L.T("墙挡", "line") + "=" + tally.Line +
-                " " + L.T("无射线层collider", "no shootable collider") + "=" + tally.Mask +
-                " " + L.T("无collider", "no collider") + "=" + tally.NoCollider +
+                L.K("aim_candidates_rejected") + " (" +
+                L.K("candidates") + "=" + tally.Candidates +
+                " " + L.K("dist") + "=" + tally.Distance +
+                " " + L.K("fov") + "=" + tally.Fov +
+                " " + L.K("rank") + "=" + tally.Ranking +
+                " " + L.K("line") + "=" + tally.Line +
+                " " + L.K("no_shootable_collider") + "=" + tally.Mask +
+                " " + L.K("no_collider") + "=" + tally.NoCollider +
                 " range=" + Aim.Range.ToString("0.0") + " fov=" + Aim.Fov.ToString("0.0") + "°)");
         }
     }

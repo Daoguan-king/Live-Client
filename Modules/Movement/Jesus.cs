@@ -27,17 +27,15 @@ namespace Live.Modules.Movement
 
         public Jesus()
         {
-            _lift = Add(new SliderSetting("lift", L.T("抬升速度", "Lift speed"), 4.0, 0.5, 15.0, 1, ""));
-            _height = Add(new SliderSetting("height", L.T("离液面高度", "Float height"), 1.0, 0.0, 3.0, 1, ""));
+            _lift = Add(new SliderSetting("lift", L.K("jesus_lift_speed"), 4.0, 0.5, 15.0, 1, ""));
+            _height = Add(new SliderSetting("height", L.K("jesus_float_height"), 1.0, 0.0, 3.0, 1, ""));
         }
 
         public override string Name => "Jesus";
 
-        public override string DisplayName => L.T("耶稣", "Jesus");
+        public override string DisplayName => L.K("jesus");
 
-        public override string Description => L.T(
-            "自动漂浮在水/熔岩等液体的液面上（近似实现：游戏没有浮力系统，靠每帧给垂直速度并关重力）。飞行开启时由飞行接管。",
-            "Automatically floats on top of liquids (approximation: the game has no buoyancy). Flight takes priority.");
+        public override string Description => L.K("jesus_des");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

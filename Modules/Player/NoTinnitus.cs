@@ -38,7 +38,7 @@ namespace Live.Modules.Player
         internal static bool MuteSound = true;
 
         private readonly Live.Core.BoolSetting _muteSound =
-            new Live.Core.BoolSetting("mutesound", Live.Core.L.T("静音耳鸣音效", "Mute tinnitus sound"), true);
+            new Live.Core.BoolSetting("mutesound", Live.Core.L.K("notinnitus_mute_tinnitus_sound"), true);
 
         public NoTinnitus()
         {
@@ -47,11 +47,9 @@ namespace Live.Modules.Player
 
         public override string Name => "NoTinnitus";
 
-        public override string DisplayName => Live.Core.L.T("永不耳鸣", "No Tinnitus");
+        public override string DisplayName => Live.Core.L.K("notinnitus");
 
-        public override string Description => Live.Core.L.T(
-            "保证玩家听力正常：每帧把听力损伤（Body::hearingLoss）归零，解除爆炸后的致聋计时（PlayerCamera::globalMuteTime，原本会压低全局音量 30 秒），并静音耳鸣音效。关闭后听力的游戏惩罚按原样恢复计算。",
-            "Keeps the player's hearing intact: hearing damage (Body::hearingLoss) is zeroed every frame, the post-explosion deafness timer (PlayerCamera::globalMuteTime, which used to crush global volume for 30s) is cleared, and the tinnitus sound is muted. Disabling restores the game's normal hearing penalties.");
+        public override string Description => Live.Core.L.K("notinnitus_des");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

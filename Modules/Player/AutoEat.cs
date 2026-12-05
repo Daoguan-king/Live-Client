@@ -41,25 +41,25 @@ namespace Live.Modules.Player
         internal static string[] FluidBlack = new string[0];
 
         private readonly Live.Core.SliderSetting _threshold =
-            new Live.Core.SliderSetting("threshold", Live.Core.L.T("饥饿阈值", "Hunger threshold"), 30, 1, 100, 0);
+            new Live.Core.SliderSetting("threshold", Live.Core.L.K("autoeat_hunger_threshold"), 30, 1, 100, 0);
 
         private readonly Live.Core.SliderSetting _thirst =
-            new Live.Core.SliderSetting("thirst", Live.Core.L.T("口渴阈值", "Thirst threshold"), 30, 1, 100, 0);
+            new Live.Core.SliderSetting("thirst", Live.Core.L.K("autoeat_thirst_threshold"), 30, 1, 100, 0);
 
         private readonly Live.Core.SliderSetting _interval =
-            new Live.Core.SliderSetting("interval", Live.Core.L.T("进食间隔", "Interval"), 0.5, 0.1, 5, 1, "s");
+            new Live.Core.SliderSetting("interval", Live.Core.L.K("autoeat_interval"), 0.5, 0.1, 5, 1, "s");
 
         private readonly Live.Core.TextSetting _foodWhite =
-            new Live.Core.TextSetting("foodWhite", Live.Core.L.T("食物白名单", "Food whitelist"), "");
+            new Live.Core.TextSetting("foodWhite", Live.Core.L.K("autoeat_food_whitelist"), "");
 
         private readonly Live.Core.TextSetting _foodBlack =
-            new Live.Core.TextSetting("foodBlack", Live.Core.L.T("食物黑名单", "Food blacklist"), "");
+            new Live.Core.TextSetting("foodBlack", Live.Core.L.K("autoeat_food_blacklist"), "");
 
         private readonly Live.Core.TextSetting _fluidWhite =
-            new Live.Core.TextSetting("fluidWhite", Live.Core.L.T("液体白名单", "Fluid whitelist"), "");
+            new Live.Core.TextSetting("fluidWhite", Live.Core.L.K("autoeat_fluid_whitelist"), "");
 
         private readonly Live.Core.TextSetting _fluidBlack =
-            new Live.Core.TextSetting("fluidBlack", Live.Core.L.T("液体黑名单", "Fluid blacklist"), "");
+            new Live.Core.TextSetting("fluidBlack", Live.Core.L.K("autoeat_fluid_blacklist"), "");
 
         private readonly Live.Modules.Misc.IdPicker _foodWhitePick;
         private readonly Live.Modules.Misc.IdPicker _foodBlackPick;
@@ -93,21 +93,9 @@ namespace Live.Modules.Player
 
         public override string Name => "AutoEat";
 
-        public override string DisplayName => Live.Core.L.T("自动吃喝", "Auto Eat & Drink");
+        public override string DisplayName => Live.Core.L.K("autoeat");
 
-        public override string Description => Live.Core.L.T(
-            "饥饿或口渴低于阈值时自动使用背包里的食物 / 饮水（液体物品需含 water），不生成物品。" +
-            "食物与液体各有白名单和黑名单：先选分类，再选条目，按「加入 / 移出」维护，下面的只读行回显已选内容，" +
-            "「清空」一次清掉；食物候选来自物品库的 food 分类，液体候选就是游戏自己的液体表（水 / 苏打水 / 吗啡 …）。" +
-            "匹配时比对物品全名、另一语言显示名、物品 id 或液体 key（大小写不敏感）；白名单非空时只吃/喝名单内的，" +
-            "黑名单优先生效；两者都空则保持默认行为，旧配置里的逗号分隔名称仍然有效。",
-            "Eats food and drinks water already in the inventory when hunger or thirst drop below the thresholds; no items are spawned. " +
-            "Food and liquids each have a whitelist and a blacklist: pick a category, pick an entry, then use Add / Remove, " +
-            "the read-only row below echoes the current selection and Clear wipes it; food entries come from the item database's " +
-            "food category and liquid entries are the game's own liquid table (water, carbonated water, morphine, ...). " +
-            "Names are matched against the item full name, the other language's name, the item id or the liquid key " +
-            "(case-insensitive); a non-empty whitelist restricts eating/drinking to it, the blacklist wins, both empty keeps the " +
-            "default behavior, and old comma-separated configs still load.");
+        public override string Description => Live.Core.L.K("autoeat_des");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 
@@ -230,7 +218,7 @@ namespace Live.Modules.Player
                 string id = keys[i];
                 entries.Add(new Live.Modules.Misc.IdPicker.Entry { Id = id, Display = LiquidName(registry[id], id) });
             }
-            picker.Group(Live.Core.L.T("液体", "Liquids"), entries);
+            picker.Group(Live.Core.L.K("autoeat_liquids"), entries);
         }
 
         /// <summary>显示名照抄 PlayerCamera::ItemHoverDescription（IL_0229-024a）：

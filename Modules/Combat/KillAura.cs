@@ -56,36 +56,25 @@ namespace Live.Modules.Combat
 
         public KillAura()
         {
-            _range = Add(new SliderSetting("range", L.T("范围 (m)", "Range (m)"), 20.0, 3.0, 40.0, 1));
-            _interval = Add(new SliderSetting("interval", L.T("攻击间隔", "Attack interval"), 0.2, 0.05, 2.0, 2, " s"));
-            _targets = Add(new EnumSetting("targets", L.T("目标类型", "Target type"), new[]
+            _range = Add(new SliderSetting("range", L.K("killaura_range_m"), 20.0, 3.0, 40.0, 1));
+            _interval = Add(new SliderSetting("interval", L.K("killaura_attack_interval"), 0.2, 0.05, 2.0, 2, " s"));
+            _targets = Add(new EnumSetting("targets", L.K("killaura_target_type"), new[]
             {
-                L.T("敌对", "Hostiles"),
-                L.T("幸存者", "Survivors"),
-                L.T("商人", "Traders"),
-                L.T("动物", "Animals"),
-                L.T("全部", "All")
+                L.K("killaura_hostiles"),
+                L.K("killaura_survivors"),
+                L.K("killaura_traders"),
+                L.K("killaura_animals"),
+                L.K("killaura_all")
             }, 0));
-            _corpses = Add(new BoolSetting("ignoreCorpses", L.T("忽略尸体", "Ignore corpses"), true));
-            _turn = Add(new BoolSetting("turn", L.T("转向目标", "Turn to target"), true));
+            _corpses = Add(new BoolSetting("ignoreCorpses", L.K("killaura_ignore_corpses"), true));
+            _turn = Add(new BoolSetting("turn", L.K("killaura_turn_to_target"), true));
         }
 
         public override string Name => "KillAura";
 
-        public override string DisplayName => L.T("杀戮光环", "Kill Aura");
+        public override string DisplayName => L.K("killaura");
 
-        public override string Description => L.T(
-            "自动瞄准并攻击范围内的实体，目标类型可选敌对 / 幸存者 / 商人 / 动物 / 全部。" +
-            "候选来自与自瞄、ESP 共用的实体快照（Body 生物层 + 非 Body 敌对层），不额外扫描；" +
-            "攻击用玩家手里的枪（改写这一枪的方向）或近战武器（游戏自己的挥击路径），带攻击间隔。" +
-            "「忽略尸体」关闭后会连昏迷/倒地但仍存活的生物一起打；「转向目标」关掉后只对枪械生效，" +
-            "近战因缺少挥击方向不会出手。与自瞄同开时，本模块只改写自己发起的那一枪，玩家手动射击仍由自瞄处理。",
-            "Automatically aims at and attacks entities in range; target type can be hostiles, survivors, traders, animals " +
-            "or all. Candidates come from the entity snapshots shared with Aim and ESP (Body layer plus the non-Body hostile " +
-            "layer) with no extra scanning. Attacks use your own gun (this shot's direction is redirected) or melee weapon " +
-            "(the game's own swing path), throttled by the attack interval. Turning 'Ignore corpses' off also targets " +
-            "unconscious but living bodies; turning 'Turn to target' off only works for guns, melee cannot swing without a " +
-            "direction. With Aim enabled, only shots this module initiates are redirected; manual shots stay with Aim.");
+        public override string Description => L.K("killaura_des");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

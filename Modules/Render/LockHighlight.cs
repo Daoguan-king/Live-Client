@@ -38,20 +38,18 @@ namespace Live.Modules.Render
 
         public LockHighlight()
         {
-            _color = Add(new ColorSetting("color", L.T("高亮颜色", "Highlight color"), Theme.Hex("#FFD200")));
-            _distance = Add(new SliderSetting("distance", L.T("最远距离", "Max distance"), 40.0, 5.0, 120.0, 0, " m"));
-            _labels = Add(new BoolSetting("labels", L.T("显示类型文字", "Show type label"), true));
-            _readout = Add(new BoolSetting("readout", L.T("开锁小游戏读数", "Lock minigame readout"), true));
-            _sector = Add(new BoolSetting("sector", L.T("有效角度扇形", "Valid-angle band"), true));
+            _color = Add(new ColorSetting("color", L.K("lockhighlight_highlight_color"), Theme.Hex("#FFD200")));
+            _distance = Add(new SliderSetting("distance", L.K("lockhighlight_max_distance"), 40.0, 5.0, 120.0, 0, " m"));
+            _labels = Add(new BoolSetting("labels", L.K("lockhighlight_show_type_label"), true));
+            _readout = Add(new BoolSetting("readout", L.K("lockhighlight_lock_minigame_readout"), true));
+            _sector = Add(new BoolSetting("sector", L.K("lockhighlight_valid_angle_band"), true));
         }
 
         public override string Name => "LockHighlight";
 
-        public override string DisplayName => L.T("开锁高亮", "Lock Highlight");
+        public override string DisplayName => L.K("lockhighlight");
 
-        public override string Description => L.T(
-            "高亮场景里的 Openable（撬锁点 / 密码锁 / 可直接开启），可选显示开锁小游戏进度与密码。",
-            "Highlights scene Openables (lockpick / keypad / instant), with an optional readout of the lock minigame state.");
+        public override string Description => L.K("lockhighlight_des");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 
@@ -133,8 +131,8 @@ namespace Live.Modules.Render
                 if (!_labels.Value) continue;
 
                 string label = target.instantOpen
-                    ? L.T("可直接开启", "Openable")
-                    : target.isKeypad ? L.T("密码锁", "Keypad lock") : L.T("撬锁", "Lockpick");
+                    ? L.K("lockhighlight_openable")
+                    : target.isKeypad ? L.K("lockhighlight_keypad_lock") : L.K("lockhighlight_lockpick");
 
                 float width = Mathf.Max(GD.Measure(label, style).x, 30f * scale);
                 Rect textRect = new Rect(x - width * 0.5f, y + box + 2f * scale, width, style.fontSize + 4f);
@@ -157,15 +155,15 @@ namespace Live.Modules.Render
                 DrawSector(host, pick);
                 text = string.Format(
                     "{0}  {1:0}%  {2} {3:0.0}{4}  Lv{5}",
-                    L.T("撬锁进度", "Lockpick"),
+                    L.K("lockhighlight_lockpick_2"),
                     pick.lockProgress * 100f,
-                    L.T("有效范围", "Valid range"),
+                    L.K("lockhighlight_valid_range"),
                     pick.anglePrecision * 2f,
-                    L.T(" 度", " deg"),
+                    L.K("lockhighlight_deg"),
                     pick.pickLevel);
             }
             else if (current is KeypadMinigame pad)
-                text = string.Format("{0}  {1} / {2}", L.T("密码", "Code"), pad.match, pad.current);
+                text = string.Format("{0}  {1} / {2}", L.K("lockhighlight_code"), pad.match, pad.current);
 
             if (!_readout.Value || string.IsNullOrEmpty(text)) return;
 
