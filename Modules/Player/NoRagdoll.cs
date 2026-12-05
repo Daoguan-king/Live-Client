@@ -16,7 +16,7 @@ namespace Live.Modules.Player
 
         public override string DisplayName => Live.Core.L.K("noragdoll");
 
-        public override string Description => Live.Core.L.K("noragdoll_des");
+        public override string Description => Live.Core.L.K("tooltip_noragdoll");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

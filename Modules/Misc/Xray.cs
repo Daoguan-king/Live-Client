@@ -95,7 +95,7 @@ namespace Live.Modules.Misc
 
         public override string DisplayName => L.K("xray");
 
-        public override string Description => L.K("xray_des");
+        public override string Description => L.K("tooltip_xray");
 
         public override ModuleCategory Category => ModuleCategory.Misc;
 

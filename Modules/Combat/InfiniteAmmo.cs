@@ -56,7 +56,7 @@ namespace Live.Modules.Combat
 
         public override string DisplayName => L.K("infiniteammo");
 
-        public override string Description => L.K("infiniteammo_des");
+        public override string Description => L.K("tooltip_infiniteammo");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

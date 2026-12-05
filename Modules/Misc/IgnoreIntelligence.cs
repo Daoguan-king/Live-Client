@@ -69,7 +69,7 @@ namespace Live.Modules.Misc
 
         public override string DisplayName => L.K("ignoreintelligence");
 
-        public override string Description => L.K("ignoreintelligence_des");
+        public override string Description => L.K("tooltip_ignoreintelligence");
 
         public override ModuleCategory Category => ModuleCategory.Misc;
 

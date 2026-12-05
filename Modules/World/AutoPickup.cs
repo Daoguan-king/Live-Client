@@ -36,7 +36,7 @@ namespace Live.Modules.World
 
         public override string DisplayName => L.K("autopickup");
 
-        public override string Description => L.K("autopickup_des");
+        public override string Description => L.K("tooltip_autopickup");
 
         public override ModuleCategory Category => ModuleCategory.World;
 

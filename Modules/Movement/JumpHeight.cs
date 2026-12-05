@@ -26,7 +26,7 @@ namespace Live.Modules.Movement
 
         public override string DisplayName => L.K("jumpheight");
 
-        public override string Description => L.K("jumpheight_des");
+        public override string Description => L.K("tooltip_jumpheight");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

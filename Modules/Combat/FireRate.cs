@@ -37,7 +37,7 @@ namespace Live.Modules.Combat
 
         public override string DisplayName => L.K("customfirerate");
 
-        public override string Description => L.K("customfirerate_des");
+        public override string Description => L.K("tooltip_customfirerate");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

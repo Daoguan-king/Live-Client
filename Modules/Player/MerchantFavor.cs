@@ -59,7 +59,7 @@ namespace Live.Modules.Player
 
         public override string DisplayName => Live.Core.L.K("merchant_favor");
 
-        public override string Description => Live.Core.L.K("sets_every_trader_s_reputation_to_the_slider_value_each_second_t");
+        public override string Description => Live.Core.L.K("tooltip_merchantfavor");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

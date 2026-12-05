@@ -130,7 +130,7 @@ namespace Live.Modules.Player
 
         public override string DisplayName => L.K("injection_dose_hud");
 
-        public override string Description => L.K("appears_as_soon_as_the_syringe_minigame_opens_a_first_line_remai");
+        public override string Description => L.K("tooltip_injectionhud");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

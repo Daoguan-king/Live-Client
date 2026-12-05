@@ -26,7 +26,7 @@ namespace Live.Modules.Movement
 
         public override string DisplayName => L.K("nofall");
 
-        public override string Description => L.K("nofall_des");
+        public override string Description => L.K("tooltip_nofall");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

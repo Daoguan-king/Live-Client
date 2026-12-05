@@ -23,7 +23,7 @@ namespace Live.Modules.World
 
         public override string DisplayName => L.K("quicklockpick");
 
-        public override string Description => L.K("quicklockpick_des");
+        public override string Description => L.K("tooltip_quicklockpick");
 
         public override ModuleCategory Category => ModuleCategory.World;
 

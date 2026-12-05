@@ -95,7 +95,7 @@ namespace Live.Modules.Render
 
         public override string DisplayName => L.K("freecam");
 
-        public override string Description => L.K("freecam_des");
+        public override string Description => L.K("tooltip_freecam");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

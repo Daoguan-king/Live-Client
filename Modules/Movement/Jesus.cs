@@ -35,7 +35,7 @@ namespace Live.Modules.Movement
 
         public override string DisplayName => L.K("jesus");
 
-        public override string Description => L.K("jesus_des");
+        public override string Description => L.K("tooltip_jesus");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

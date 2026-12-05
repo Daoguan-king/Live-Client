@@ -28,7 +28,7 @@ namespace Live.Modules.Movement
 
         public override string DisplayName => L.K("climbspeed");
 
-        public override string Description => L.K("climbspeed_des");
+        public override string Description => L.K("tooltip_climbspeed");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

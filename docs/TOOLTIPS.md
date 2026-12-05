@@ -1,6 +1,6 @@
 # Live 模块悬停气泡文案
 
-共 **66** 条，与 `Live/Modules/**/*.cs` 的 `public override string Name =>` 值一一对应（键 = 内部 Name 的小写，**不是**显示名：`Immortal` 显示为「万灵药」，键是 `tooltip_immortal`）。
+共 **70** 条（66 条原有 + 4 条由模块 Description 迁入：`tooltip_baritone` / `tooltip_autobreak` / `tooltip_killaura` / `tooltip_noplacelimit`），与 `Live/Modules/**/*.cs` 的 `public override string Name =>` 值一一对应（键 = 内部 Name 的小写，**不是**显示名：`Immortal` 显示为「万灵药」，键是 `tooltip_immortal`）。
 运行时代码：`Live/GUI/ModuleTooltipText.cs`（薄查表：`L.K("tooltip_" + Name.ToLowerInvariant())`）；气泡绘制：`Live/GUI/ModuleTooltips.cs`。缺条目时回退模块自身 `Description`。
 
 文案源：`Live/Lang/zh-CN.json` 与 `en.json` 的 `tooltip_<name>` 键（随 `EmbeddedResource` 编进 DLL）；**本文件只是它的可读副本**，改文案要改语言表并重新构建，或在 `BepInEx/config/Live/lang/*.json` 写同名键覆盖。玩家原文所在的 `功能详细信息.md` 在仓库里不存在（0 命中），其梗已逐条并入本表。中文保留梗并补一句功能说明；英文按 Mod Menu / Trainer 圈子口吻重写，不作直译。

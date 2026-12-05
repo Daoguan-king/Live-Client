@@ -34,7 +34,7 @@ namespace Live.Modules.Combat
 
         public override string DisplayName => L.K("durability");
 
-        public override string Description => L.K("durability_des");
+        public override string Description => L.K("tooltip_durability");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

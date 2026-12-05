@@ -24,7 +24,7 @@ namespace Live.Modules.Movement
 
         public override string DisplayName => L.K("noclip");
 
-        public override string Description => L.K("noclip_des");
+        public override string Description => L.K("tooltip_noclip");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

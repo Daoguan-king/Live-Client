@@ -26,7 +26,7 @@ namespace Live.Modules.Combat
 
         public override string DisplayName => L.K("norecoil");
 
-        public override string Description => L.K("norecoil_des");
+        public override string Description => L.K("tooltip_norecoil");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

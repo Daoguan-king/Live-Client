@@ -20,7 +20,7 @@ namespace Live.Modules.Combat
 
         public override string DisplayName => L.K("nojam");
 
-        public override string Description => L.K("nojam_des");
+        public override string Description => L.K("tooltip_nojam");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

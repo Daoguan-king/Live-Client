@@ -46,7 +46,7 @@ namespace Live.Modules.World
 
         public override string DisplayName => L.K("forcesave");
 
-        public override string Description => L.K("forcesave_des");
+        public override string Description => L.K("tooltip_forcesave");
 
         public override ModuleCategory Category => ModuleCategory.World;
 

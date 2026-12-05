@@ -54,7 +54,7 @@ namespace Live.Modules.World
 
         public override string DisplayName => L.K("bargain");
 
-        public override string Description => L.K("bargain_des");
+        public override string Description => L.K("tooltip_bargain");
 
         public override ModuleCategory Category => ModuleCategory.World;
 

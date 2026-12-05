@@ -74,7 +74,7 @@ namespace Live.Modules.Combat
 
         public override string DisplayName => L.K("killaura");
 
-        public override string Description => L.K("killaura_des");
+        public override string Description => L.K("tooltip_killaura");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

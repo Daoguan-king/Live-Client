@@ -106,7 +106,7 @@ namespace Live.Modules.Combat
 
         public override string DisplayName => L.K("aim");
 
-        public override string Description => L.K("aim_des");
+        public override string Description => L.K("tooltip_aim");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

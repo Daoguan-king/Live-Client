@@ -16,7 +16,7 @@ namespace Live.Modules.Player
 
         public override string DisplayName => Live.Core.L.K("noblackout");
 
-        public override string Description => Live.Core.L.K("noblackout_des");
+        public override string Description => Live.Core.L.K("tooltip_noblackout");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

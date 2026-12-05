@@ -94,7 +94,7 @@ namespace Live.Modules.Render
 
         public override string DisplayName => L.K("antieffects");
 
-        public override string Description => L.K("antieffects_des");
+        public override string Description => L.K("tooltip_antieffects");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

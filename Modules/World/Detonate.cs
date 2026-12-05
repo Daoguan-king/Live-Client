@@ -42,7 +42,7 @@ namespace Live.Modules.World
 
         public override string DisplayName => L.K("detonate");
 
-        public override string Description => L.K("detonate_des");
+        public override string Description => L.K("tooltip_detonate");
 
         public override ModuleCategory Category => ModuleCategory.World;
 

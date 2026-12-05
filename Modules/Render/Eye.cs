@@ -58,7 +58,7 @@ namespace Live.Modules.Render
 
         public override string DisplayName => L.K("eye");
 
-        public override string Description => L.K("eye_des");
+        public override string Description => L.K("tooltip_eye");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

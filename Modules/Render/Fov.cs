@@ -105,7 +105,7 @@ namespace Live.Modules.Render
 
         public override string DisplayName => L.K("fov_2");
 
-        public override string Description => L.K("fov_des");
+        public override string Description => L.K("tooltip_fov");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

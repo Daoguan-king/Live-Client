@@ -46,7 +46,7 @@ namespace Live.Modules.Misc
 
         public override string DisplayName => L.K("soundplayer");
 
-        public override string Description => L.K("soundplayer_des");
+        public override string Description => L.K("tooltip_soundplayer");
 
         public override ModuleCategory Category => ModuleCategory.Misc;
 

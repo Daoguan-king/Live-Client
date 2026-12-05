@@ -28,7 +28,7 @@ namespace Live.Modules.Combat
 
         public override string DisplayName => L.K("meleerange");
 
-        public override string Description => L.K("meleerange_des");
+        public override string Description => L.K("tooltip_meleerange");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

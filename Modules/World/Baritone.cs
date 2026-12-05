@@ -350,7 +350,7 @@ namespace Live.Modules.World.Path
 
         public override string DisplayName => L.K("baritone");
 
-        public override string Description => L.K("baritone_des");
+        public override string Description => L.K("tooltip_baritone");
         public override ModuleCategory Category => ModuleCategory.World;
 
         public override void OnEnable()

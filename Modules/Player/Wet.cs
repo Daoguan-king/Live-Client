@@ -33,7 +33,7 @@ namespace Live.Modules.Player
 
         public override string DisplayName => Live.Core.L.K("wet");
 
-        public override string Description => Live.Core.L.K("wet_des");
+        public override string Description => Live.Core.L.K("tooltip_wet");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

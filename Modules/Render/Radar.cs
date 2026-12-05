@@ -69,7 +69,7 @@ namespace Live.Modules.Render
 
         public override string DisplayName => L.K("radar");
 
-        public override string Description => L.K("radar_des");
+        public override string Description => L.K("tooltip_radar");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

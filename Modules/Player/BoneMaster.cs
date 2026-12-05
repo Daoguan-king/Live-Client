@@ -17,7 +17,7 @@ namespace Live.Modules.Player
 
         public override string DisplayName => Live.Core.L.K("bonemaster");
 
-        public override string Description => Live.Core.L.K("bonemaster_des");
+        public override string Description => Live.Core.L.K("tooltip_bonemaster");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

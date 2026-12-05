@@ -9,7 +9,7 @@ namespace Live.Core
 {
     /// <summary>
     /// 语言表 v2。文案的唯一文本源是编进 DLL 的嵌入资源（Live/Lang/zh-CN.json、en.json），
-    /// 键是代码里的语义键（L.K("noclip")、L.K("noclip_des")、L.K("keybind")…），值是该语言的整句文本。
+    /// 键是代码里的语义键（L.K("noclip")、L.K("tooltip_noclip")、L.K("keybind")…），值是该语言的整句文本。
     /// 覆盖层：BepInEx/config/Live/lang/{zh-CN,en}.json 若存在，同名键覆盖嵌入表（翻译者不改 DLL 就能试词）；
     ///   该目录不再自动生成模板 —— 嵌入表就是模板，导出/比对走工程里的 Live/Lang。
     /// 回退链（L.K）：当前语言嵌入表 → 当前语言外部覆盖 → 另一语言的同键 → 键名本身（每键只记一条日志）。

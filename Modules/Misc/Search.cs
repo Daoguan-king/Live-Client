@@ -106,7 +106,7 @@ namespace Live.Modules.Misc
 
         public override string DisplayName => L.K("search");
 
-        public override string Description => L.K("search_des");
+        public override string Description => L.K("tooltip_search");
 
         public override ModuleCategory Category => ModuleCategory.Misc;
 

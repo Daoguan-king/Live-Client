@@ -49,7 +49,7 @@ namespace Live.Modules.Render
 
         public override string DisplayName => L.K("nightvision");
 
-        public override string Description => L.K("nightvision_des");
+        public override string Description => L.K("tooltip_nightvision");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

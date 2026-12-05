@@ -36,7 +36,7 @@ namespace Live.Modules.Misc
 
         public override string DisplayName => L.K("languageswitch");
 
-        public override string Description => L.K("languageswitch_des");
+        public override string Description => L.K("tooltip_languageswitch");
 
         public override ModuleCategory Category => ModuleCategory.Misc;
 

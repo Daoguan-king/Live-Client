@@ -22,7 +22,7 @@ namespace Live.Modules.Movement
 
         public override string DisplayName => L.K("blink");
 
-        public override string Description => L.K("blink_des");
+        public override string Description => L.K("tooltip_blink");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

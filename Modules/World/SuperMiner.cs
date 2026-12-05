@@ -35,7 +35,7 @@ namespace Live.Modules.World
 
         public override string DisplayName => L.K("superminer");
 
-        public override string Description => L.K("superminer_des");
+        public override string Description => L.K("tooltip_superminer");
 
         public override ModuleCategory Category => ModuleCategory.World;
 

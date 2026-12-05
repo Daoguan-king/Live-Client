@@ -22,7 +22,7 @@ namespace Live.Modules.Movement
 
         public override string DisplayName => L.K("cargowalk");
 
-        public override string Description => L.K("cargowalk_des");
+        public override string Description => L.K("tooltip_cargowalk");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

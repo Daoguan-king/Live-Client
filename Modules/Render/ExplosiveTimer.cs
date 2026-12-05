@@ -74,7 +74,7 @@ namespace Live.Modules.Render
 
         public override string DisplayName => L.K("explosivetimer");
 
-        public override string Description => L.K("explosivetimer_des");
+        public override string Description => L.K("tooltip_explosivetimer");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

@@ -43,7 +43,7 @@ namespace Live.Modules.Misc
 
         public override string DisplayName => L.K("spawnitem");
 
-        public override string Description => L.K("spawnitem_des");
+        public override string Description => L.K("tooltip_spawnitem");
 
         public override ModuleCategory Category => ModuleCategory.Misc;
 

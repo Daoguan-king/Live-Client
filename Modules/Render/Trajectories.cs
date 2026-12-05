@@ -136,7 +136,7 @@ namespace Live.Modules.Render
 
         public override string DisplayName => L.K("trajectories");
 
-        public override string Description => L.K("trajectories_des");
+        public override string Description => L.K("tooltip_trajectories");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

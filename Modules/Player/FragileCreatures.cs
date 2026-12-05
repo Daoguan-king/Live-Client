@@ -110,7 +110,7 @@ namespace Live.Modules.Player
 
         public override string DisplayName => L.K("fragile_creatures");
 
-        public override string Description => L.K("clamps_selected_creatures_down_to_a_safe_floor_1_hp_for_ordinary");
+        public override string Description => L.K("tooltip_fragilecreatures");
 
         public override ModuleCategory Category => ModuleCategory.Player;
 

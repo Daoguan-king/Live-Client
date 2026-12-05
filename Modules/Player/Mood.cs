@@ -65,7 +65,7 @@ namespace Live.Modules.Player
 
         public override string DisplayName => Live.Core.L.K("mood");
 
-        public override string Description => Live.Core.L.K("mood_des");
+        public override string Description => Live.Core.L.K("tooltip_mood");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

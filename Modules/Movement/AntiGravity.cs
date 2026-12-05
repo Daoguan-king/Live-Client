@@ -43,7 +43,7 @@ namespace Live.Modules.Movement
 
         public override string DisplayName => L.K("antigravity");
 
-        public override string Description => L.K("antigravity_des");
+        public override string Description => L.K("tooltip_antigravity");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

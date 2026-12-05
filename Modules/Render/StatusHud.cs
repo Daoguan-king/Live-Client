@@ -101,7 +101,7 @@ namespace Live.Modules.Render
 
         public override string DisplayName => L.K("statushud");
 
-        public override string Description => L.K("statushud_des");
+        public override string Description => L.K("tooltip_statushud");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

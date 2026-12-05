@@ -27,7 +27,7 @@ namespace Live.Modules.Movement
 
         public override string DisplayName => L.K("airjump");
 
-        public override string Description => L.K("airjump_des");
+        public override string Description => L.K("tooltip_airjump");
 
         public override ModuleCategory Category => ModuleCategory.Movement;
 

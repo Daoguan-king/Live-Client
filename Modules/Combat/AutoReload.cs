@@ -26,7 +26,7 @@ namespace Live.Modules.Combat
 
         public override string DisplayName => L.K("autoreload");
 
-        public override string Description => L.K("autoreload_des");
+        public override string Description => L.K("tooltip_autoreload");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

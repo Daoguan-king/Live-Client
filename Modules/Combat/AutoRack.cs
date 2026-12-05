@@ -23,7 +23,7 @@ namespace Live.Modules.Combat
 
         public override string DisplayName => L.K("autorack");
 
-        public override string Description => L.K("autorack_des");
+        public override string Description => L.K("tooltip_autorack");
 
         public override ModuleCategory Category => ModuleCategory.Combat;
 

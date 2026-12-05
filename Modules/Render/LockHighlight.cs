@@ -49,7 +49,7 @@ namespace Live.Modules.Render
 
         public override string DisplayName => L.K("lockhighlight");
 
-        public override string Description => L.K("lockhighlight_des");
+        public override string Description => L.K("tooltip_lockhighlight");
 
         public override ModuleCategory Category => ModuleCategory.Render;
 

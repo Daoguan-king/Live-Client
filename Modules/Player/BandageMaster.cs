@@ -52,7 +52,7 @@ namespace Live.Modules.Player
 
         public override string DisplayName => Live.Core.L.K("bandagemaster");
 
-        public override string Description => Live.Core.L.K("bandagemaster_des");
+        public override string Description => Live.Core.L.K("tooltip_bandagemaster");
 
         public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
 

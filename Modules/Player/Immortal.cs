@@ -45,7 +45,7 @@ namespace Live.Modules.Player
 
         public override string DisplayName => L.K("immortal");
 
-        public override string Description => L.K("immortal_des");
+        public override string Description => L.K("tooltip_immortal");
 
         public override ModuleCategory Category => ModuleCategory.Player;
 

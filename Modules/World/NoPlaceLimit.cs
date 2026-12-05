@@ -45,7 +45,7 @@ namespace Live.Modules.World
 
         public override string DisplayName => L.K("noplacelimit");
 
-        public override string Description => L.K("noplacelimit_des");
+        public override string Description => L.K("tooltip_noplacelimit");
 
         public override ModuleCategory Category => ModuleCategory.World;
 

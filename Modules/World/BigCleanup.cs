@@ -63,7 +63,7 @@ namespace Live.Modules.World
 
         public override string DisplayName => L.K("bigcleanup");
 
-        public override string Description => L.K("bigcleanup_des");
+        public override string Description => L.K("tooltip_bigcleanup");
 
         public override ModuleCategory Category => ModuleCategory.World;
 
