@@ -175,15 +175,28 @@ namespace Live.Modules.Combat
             if (mask == 0) return false;
             int count = Physics2D.LinecastNonAlloc(origin, point, HitBuffer, mask);
             float tolSqr = LineTolerance * LineTolerance;
+            Transform shooter = ShooterRoot();
             for (int i = 0; i < count; i++)
             {
                 RaycastHit2D hit = HitBuffer[i];
                 if (hit.collider == null) continue;
+                if (Owned(shooter, hit.collider.transform)) continue;   // 起点在自己的碰撞体里：滤掉自己
                 if ((hit.point - point).sqrMagnitude <= tolSqr) continue;
                 if (Owned(owner, hit.collider.transform)) continue;
                 return true;
             }
             return false;
+        }
+
+        /// <summary>
+        /// 射手自己（玩家 Body）的根 transform：子弹从枪口/身体中心起算，起点常常就在自己的 Body/Limb
+        /// 碰撞体内部。ShootMask 含 Body/Limb，Physics2D 默认又会让"起点在碰撞体内"的射线命中它自己，
+        /// 于是每一发都被判"被遮挡"——两个模块都表现为完全不出手。视线判定必须先把自己滤掉。
+        /// </summary>
+        private static Transform ShooterRoot()
+        {
+            Body body = Live.Modules.Movement.MovementUtil.PlayerBody;
+            return body != null ? body.transform : null;
         }
 
         private static bool Owned(Transform owner, Transform hit)
@@ -225,10 +238,12 @@ namespace Live.Modules.Combat
             int count = Physics2D.LinecastNonAlloc(origin, point, HitBuffer, mask);
             float tolSqr = LineTolerance * LineTolerance;
             int ground = GroundLayer;
+            Transform shooter = ShooterRoot();
             for (int i = 0; i < count; i++)
             {
                 RaycastHit2D hit = HitBuffer[i];
                 if (hit.collider == null) continue;
+                if (Owned(shooter, hit.collider.transform)) continue;   // 先滤自己，再滤目标自身
                 if (Owned(owner, hit.collider.transform)) continue;
                 if (ground >= 0 && hit.collider.gameObject.layer == ground && (hit.point - point).sqrMagnitude <= tolSqr) continue;
                 return true;
