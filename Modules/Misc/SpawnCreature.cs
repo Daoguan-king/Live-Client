@@ -19,8 +19,10 @@ namespace Live.Modules.Misc
     ///     若 TryGetComponent&lt;BuildingEntity&gt; 则 bld.blockPlacedOn = WorldToBlockPos(pos + down)（IL_012a-0141）；
     ///   · 生物同样走 Utils::Create(String)：GuardSpawner::CreateGuard IL_0035 "guard" → IL_0063 Utils::Create；
     ///     PlayerCamera::SpawnCharacter IL_0009 "Special/Characters/Experiment" → IL_0018 Utils::Create。
-    /// 因此这里不另造名单：按同一判据（Body 或 BuildingEntity.animal）从 Resources 枚举一次，名字走
-    /// EntityNames/ItemNames 同一套兜底（Locale::GetBuilding → id → 预制体名），生成走 Utils::Create。
+    /// 因此这里不另造名单：名单与分类（生物 / 陷阱 / 其它）全部由 SpawnCatalog 一处持有 ——
+    /// 它同样从 Resources 枚举一次（判据：Body 或 BuildingEntity.animal = 生物；TrapRules.IsTrap = 陷阱；
+    /// 其余可生成建造物 = 其它），名字走 EntityNames/ItemNames 同一套兜底（Locale::GetBuilding → id → 预制体名），
+    /// 生成走 Utils::Create，并按 spawn 命令的做法补 blockPlacedOn（WorldToBlockPos(pos + down)）。
     /// </summary>
     public sealed class SpawnCreature : ModuleBase
     {
@@ -102,75 +104,40 @@ namespace Live.Modules.Misc
         // ───────────────────────── 数据源 ─────────────────────────
 
         /// <summary>
-        /// 生物源：名单只建一次（Resources.LoadAll 是重活，和游戏自己的 spawn 补全同一份代价），
-        /// 之后每次搜索只是对已建好的数组做过滤。枚举失败（换图/资源未就绪）时退回实时实体扫描，
-        /// 面板不会空着。
+        /// 生物源：名单（生物 / 陷阱 / 其它）由 SpawnCatalog 统一持有 —— 一次 Resources.LoadAll 建好、
+        /// 进程内只建一次（游戏开控制台时也是同一份代价），这里只把窗口的三个动作翻译成它的调用。
         /// </summary>
         private sealed class CreatureSource : IPickerSource
         {
-            private const int MaxEntries = 400;
-
-            private static readonly List<PickerEntry> Cache = new List<PickerEntry>();
-            private static readonly Dictionary<string, GameObject> Prefabs =
-                new Dictionary<string, GameObject>(StringComparer.Ordinal);
-            private static readonly Dictionary<string, string> Names =
-                new Dictionary<string, string>(StringComparer.Ordinal);
-            private static int _revision;
-            private static bool _built;
-            private static bool _failed;
-
-            /// <summary>建名单时的界面语言：换语言只重算显示名（Locale 是运行期的），不重新 LoadAll。</summary>
-            private static L.Lang _namesLanguage;
-
             private readonly SpawnCreature _owner;
 
             internal CreatureSource(SpawnCreature owner) => _owner = owner;
 
             public string Title => L.K("spawncreature");
 
-            public int Revision
-            {
-                get
-                {
-                    EnsureBuilt();
-                    return _revision;
-                }
-            }
+            /// <summary>O(1)：SpawnCatalog 建好一次 / 换语言各变一次（窗口只在它变化时重新拉列表）。</summary>
+            public int Revision => SpawnCatalog.Version;
 
-            /// <summary>生物没有耐久概念：中栏只留「添加」，不画滑条。</summary>
+            /// <summary>生物 / 陷阱没有耐久概念：中栏只留「添加」与数量，不画滑条。</summary>
             public bool SupportsDurability => false;
 
-            public void Search(string query, List<PickerEntry> results)
-            {
-                EnsureBuilt();
-                if (results == null) return;
+            public IReadOnlyList<PickerCategory> Categories => SpawnCatalog.Categories;
 
-                string q = query == null ? string.Empty : query.Trim();
-                for (int i = 0; i < Cache.Count && results.Count < MaxEntries; i++)
-                {
-                    PickerEntry entry = Cache[i];
-                    if (entry == null) continue;
-                    if (q.Length > 0 && !Matches(entry, q)) continue;
-                    results.Add(entry);
-                }
-            }
-
-            private static bool Matches(PickerEntry entry, string query)
-            {
-                if (entry.Display != null && entry.Display.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
-                    return true;
-                return entry.Id != null && entry.Id.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
-            }
+            public void Search(string query, string category, List<PickerEntry> results)
+                => SpawnCatalog.Search(query, category, results);
 
             public string[] Details(string id)
             {
                 List<string> lines = new List<string>(8);
-                string display = Name(id);
-                lines.Add(display);
+                lines.Add(SpawnCatalog.Name(id));
                 lines.Add(L.K("picker_detail_id") + "：" + (id ?? string.Empty));
 
-                GameObject prefab;
-                if (!Prefabs.TryGetValue(id ?? string.Empty, out prefab) || prefab == null)
+                string kind = SpawnCatalog.Kind(id);
+                if (!string.IsNullOrEmpty(kind))
+                    lines.Add(L.K("picker_detail_category") + "：" + SpawnCatalog.KindLabel(kind));
+
+                GameObject prefab = SpawnCatalog.Prefab(id);
+                if (prefab == null)
                 {
                     lines.Add(L.K("picker_detail_unavailable"));
                     return lines.ToArray();
@@ -212,7 +179,7 @@ namespace Live.Modules.Misc
                 _owner._picks.Add(new PickerPick
                 {
                     Id = id,
-                    Display = Name(id),
+                    Display = SpawnCatalog.Name(id),
                     Durability = 100,
                     Count = Mathf.Clamp(Mathf.RoundToInt(_owner._count.ValueF), 1, 10)
                 });
@@ -306,93 +273,6 @@ namespace Live.Modules.Misc
                 }
             }
 
-            // ───────────────────── 名单构建 ─────────────────────
-
-            private static string Name(string id)
-            {
-                if (string.IsNullOrEmpty(id)) return string.Empty;
-
-                string name;
-                if (Names.TryGetValue(id, out name) && name.Length > 0) return name;
-
-                // 与 EntityNames.BuildingLabel 同一套兜底：Locale::GetBuilding 返回键本身 = 没有本地化名。
-                try
-                {
-                    string localized = ItemNames.Strip(Locale.GetBuilding(id));
-                    if (localized.Length > 0 && !string.Equals(localized, id, StringComparison.Ordinal)) return localized;
-                }
-                catch (Exception e) { MiscLog.Once("SpawnCreature.Name", e); }
-
-                return id;
-            }
-
-            private static void EnsureBuilt()
-            {
-                if (_failed) return;
-
-                if (_built)
-                {
-                    // 换语言后显示名是旧的（缓存里存的是当时 Locale 的结果）：只重算名字，代价可忽略。
-                    if (_namesLanguage != L.Language) RefreshNames();
-                    return;
-                }
-
-                _built = true;
-
-                try
-                {
-                    // 游戏自己的 spawn 补全表就是这么来的（ConsoleScript::RegisterSpawnEntities IL_001f）。
-                    GameObject[] prefabs = Resources.LoadAll<GameObject>(string.Empty);
-                    if (prefabs == null) return;
-
-                    for (int i = 0; i < prefabs.Length; i++)
-                    {
-                        GameObject prefab = prefabs[i];
-                        if (prefab == null || string.IsNullOrEmpty(prefab.name)) continue;
-                        if (Prefabs.ContainsKey(prefab.name)) continue;
-
-                        BuildingEntity building = prefab.GetComponent<BuildingEntity>();
-                        Body body = prefab.GetComponent<Body>();
-
-                        // 「生物」判据与 ESP 一致：有 Body（幸存者/商人/守卫），或是标记 animal 的 BuildingEntity。
-                        bool isCreature = body != null || (building != null && building.animal);
-                        if (!isCreature) continue;
-
-                        Prefabs[prefab.name] = prefab;
-                        string display = Name(prefab.name);
-                        Names[prefab.name] = display;
-                        Cache.Add(new PickerEntry { Id = prefab.name, Display = display });
-                    }
-
-                    Cache.Sort((a, b) => string.Compare(a.Display, b.Display, StringComparison.CurrentCultureIgnoreCase));
-                    _namesLanguage = L.Language;
-                    _revision++;
-                    MiscLog.Info("生物名单已建立：" + Cache.Count + " 个预制体 (creature prefabs: " + Cache.Count + ")");
-                }
-                catch (Exception e)
-                {
-                    _failed = true;
-                    MiscLog.Once("SpawnCreature.Build", e);
-                }
-            }
-
-            /// <summary>按当前语言重算显示名（Names 与 Cache 同时刷新），并让窗口重新拉列表。</summary>
-            private static void RefreshNames()
-            {
-                _namesLanguage = L.Language;
-                Names.Clear();
-
-                for (int i = 0; i < Cache.Count; i++)
-                {
-                    PickerEntry entry = Cache[i];
-                    if (entry == null) continue;
-                    entry.Display = Name(entry.Id);
-                    Names[entry.Id] = entry.Display;
-                }
-
-                Cache.Sort((a, b) => string.Compare(a.Display, b.Display, StringComparison.CurrentCultureIgnoreCase));
-                _revision++;
-            }
         }
     }
 }

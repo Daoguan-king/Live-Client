@@ -200,7 +200,12 @@
   "picker_add": "Add",
   "picker_delete": "Delete",
   "picker_to_cursor": "To cursor",
+  "picker_place_hint": "Click the world to place (right-click or Esc to cancel)",
   "picker_durability": "Condition",
+  "picker_category_all": "All",
+  "picker_category_creature": "Creatures",
+  "picker_category_trap": "Traps",
+  "picker_category_other": "Other",
   "picker_no_match": "No matches",
   "picker_no_selection": "Pick an entry first",
   "picker_nothing_added": "The added list is empty",
@@ -988,5 +993,8 @@
   "le_int": "Intelligence",
   "le_exp_str": "Strength XP",
   "le_exp_res": "Resilience XP",
-  "le_exp_int": "Intelligence XP"
+  "le_exp_int": "Intelligence XP",
+  "tooltip_ninja": "Traps cannot see you. Ground-turret sight lines, gun-mine rays and mine/coil/bear-trap contacts ignore you, while the same traps still work on other creatures. Ceiling turrets, laser drones and radiation zones still hurt you.",
+  "tooltip_conjure": "Crafting skips the ingredient check. Missing parts are free; whatever you already carry is still consumed. Nothing is duplicated and no stack goes negative.",
+  "tooltip_lifeeditor": "Every tunable body value and organ in one editable window: 21 torso fields, each limb, debuffs, skills and XP (in-game only)"
 }

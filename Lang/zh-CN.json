@@ -200,7 +200,12 @@
   "picker_add": "添加",
   "picker_delete": "删除",
   "picker_to_cursor": "到指针",
+  "picker_place_hint": "点击世界放置（右键或 Esc 取消）",
   "picker_durability": "耐久",
+  "picker_category_all": "全部",
+  "picker_category_creature": "生物",
+  "picker_category_trap": "陷阱",
+  "picker_category_other": "其它",
   "picker_no_match": "没有匹配项",
   "picker_no_selection": "先选一个条目",
   "picker_nothing_added": "已添加列表是空的",
@@ -988,5 +993,8 @@
   "le_int": "智力",
   "le_exp_str": "力量经验",
   "le_exp_res": "韧性经验",
-  "le_exp_int": "智力经验"
+  "le_exp_int": "智力经验",
+  "tooltip_ninja": "陷阱看不见你——地面炮塔的视线、枪雷的射线、地雷/电圈/捕兽夹的碰撞都不再算到你头上；同一批陷阱对其它生物照常生效。天花板炮塔、激光无人机与辐射区仍然会伤到你。",
+  "tooltip_conjure": "合成不检查材料——缺什么免什么，身上已有的材料照常扣除；不会多出材料，也不会扣成负数。",
+  "tooltip_lifeeditor": "把全身可调数值与器官做成一个可编辑窗口：躯干 21 项、每个肢体、负面状态、技能与经验（只在游戏中生效）"
 }

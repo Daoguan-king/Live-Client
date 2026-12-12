@@ -38,6 +38,12 @@ namespace Live.Modules.Misc
         /// <summary>扁平化的物品池（分类顺序 + 分类内顺序都沿用 ItemDatabase，搜索只做过滤不重排）。</summary>
         private readonly List<PickerEntry> _all = new List<PickerEntry>();
 
+        /// <summary>与 _all 一一对应的分类 key（分类筛选只做一次字符串比较，不为每个条目存对象）。</summary>
+        private readonly List<string> _allCategories = new List<string>();
+
+        /// <summary>窗口分类行：wiki 的 10 个分类（与 CategoryPicker 同一份来源 ItemDatabase）。</summary>
+        private readonly List<PickerCategory> _categories = new List<PickerCategory>();
+
         private int _builtVersion = int.MinValue;
 
         public SpawnItem()
@@ -123,14 +129,23 @@ namespace Live.Modules.Misc
 
             _builtVersion = version;
             _all.Clear();
+            _allCategories.Clear();
+            _categories.Clear();
 
             int categories = ItemDatabase.CategoryCount;
             for (int c = 0; c < categories; c++)
             {
-                List<ItemDatabase.Entry> items = ItemDatabase.Items(ItemDatabase.CategoryAt(c));
-                if (items == null) continue;
+                string key = ItemDatabase.CategoryAt(c);
+                List<ItemDatabase.Entry> items = ItemDatabase.Items(key);
+                if (items == null || items.Count == 0) continue;
+
+                _categories.Add(new PickerCategory { Id = key, Display = ItemDatabase.CategoryLabel(key) });
+
                 for (int i = 0; i < items.Count; i++)
+                {
                     _all.Add(new PickerEntry { Id = items[i].Id, Display = items[i].Display });
+                    _allCategories.Add(key);
+                }
             }
         }
 
@@ -205,17 +220,31 @@ namespace Live.Modules.Misc
 
             public bool SupportsDurability => true;
 
-            public void Search(string query, List<PickerEntry> results)
+            /// <summary>窗口分类行 = wiki 的 10 个分类；顺序与 CategoryPicker 的两级下拉完全一致。</summary>
+            public IReadOnlyList<PickerCategory> Categories
+            {
+                get
+                {
+                    _owner.EnsureAll();
+                    return _owner._categories;
+                }
+            }
+
+            public void Search(string query, string category, List<PickerEntry> results)
             {
                 _owner.EnsureAll();
                 if (results == null) return;
 
                 string q = query == null ? string.Empty : query.Trim();
+                string kind = string.IsNullOrEmpty(category) ? null : category;
+
                 List<PickerEntry> all = _owner._all;
+                List<string> categories = _owner._allCategories;
                 for (int i = 0; i < all.Count && results.Count < MaxEntries; i++)
                 {
                     PickerEntry entry = all[i];
                     if (entry == null) continue;
+                    if (kind != null && (i >= categories.Count || !string.Equals(categories[i], kind, StringComparison.Ordinal))) continue;
                     if (q.Length > 0 && !Matches(entry, q)) continue;
                     results.Add(entry);
                 }

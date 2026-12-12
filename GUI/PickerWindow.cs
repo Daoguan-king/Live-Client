@@ -26,6 +26,13 @@ namespace Live.GUI
         internal int Count = 1;
     }
 
+    /// <summary>分类行的一项：Id 落盘（picker.&lt;id&gt;.category），Display 是玩家看到的文本。</summary>
+    internal sealed class PickerCategory
+    {
+        internal string Id;
+        internal string Display;
+    }
+
     /// <summary>
     /// 选择器窗口的数据源：窗口不认物品 / 生物，只认这五个动作。
     ///
@@ -44,7 +51,15 @@ namespace Live.GUI
         string Title { get; }
         int Revision { get; }
         bool SupportsDurability { get; }
-        void Search(string query, List<PickerEntry> results);
+
+        /// <summary>
+        /// 分类筛选的选项（null 或空 = 数据源没有分类，窗口不画分类行）。
+        /// 「全部」由窗口自己加在最前面（Id 为 null），数据源只报真实分类。
+        /// </summary>
+        IReadOnlyList<PickerCategory> Categories { get; }
+
+        /// <summary>搜索 + 分类过滤（category 为 null/空 = 全部）；两者可叠加。</summary>
+        void Search(string query, string category, List<PickerEntry> results);
         string[] Details(string id);
         IReadOnlyList<PickerPick> Picks { get; }
         string Add(string id, int durability);
@@ -96,6 +111,7 @@ namespace Live.GUI
         private ConfigEntry<float> _yEntry;
         private ConfigEntry<float> _widthEntry;
         private ConfigEntry<float> _heightEntry;
+        private ConfigEntry<string> _categoryEntry;
         private bool _dirty;
 
         private bool _open;
@@ -121,6 +137,10 @@ namespace Live.GUI
         private string _query = string.Empty;
         private bool _searchFocus;
         private string _builtQuery;
+
+        /// <summary>当前分类（null = 全部）；落盘到 picker.&lt;窗口 id&gt;.category。</summary>
+        private string _categoryId;
+        private string _builtCategory;
         private int _builtRevision = int.MinValue;
         private string _selectedId;
         private int _listScroll;
@@ -132,7 +152,21 @@ namespace Live.GUI
         private string _durabilityText = "100";
         private bool _durabilityFocus;
 
-        private bool _useCursor;
+        /// <summary>
+        /// 放置模式：点「到指针」进入 —— 窗口整体半透明，下一次落在窗口外的左键点击就地在鼠标世界坐标生成，
+        /// 不必再按「确认」。右键 / Esc 退出；已添加列表为空时自动退出（见 Place）。
+        /// </summary>
+        private bool _placing;
+
+        /// <summary>放置模式的整体不透明度（乘在窗口所有颜色上；幽灵预览不乘，保持可读）。</summary>
+        private const float PlaceAlpha = 0.45f;
+
+        // ── 分类行（每次几何计算重建：条目 ≤ 二十几个，重算比缓存失效更便宜）──
+        private readonly List<Rect> _chipRects = new List<Rect>();
+        private readonly List<string> _chipIds = new List<string>();
+        private readonly List<string> _chipLabels = new List<string>();
+
+
 
         private string _detailId;
         private float _detailWidth = -1f;
@@ -145,6 +179,7 @@ namespace Live.GUI
             internal Rect Close;
             internal Rect Search;
             internal Rect List;
+            internal Rect Hint;
             internal Rect Details;
             internal Rect DurabilityLabel;
             internal Rect DurabilityTrack;
@@ -201,6 +236,7 @@ namespace Live.GUI
                 _detailScroll = 0;
                 _addedScroll = 0;
                 _pickIndex = -1;
+                _placing = false;
                 _dragging = false;
                 _resizing = false;
                 _dragDurability = false;
@@ -231,6 +267,7 @@ namespace Live.GUI
             _dragging = false;
             _resizing = false;
             _dragDurability = false;
+            _placing = false;
             _searchFocus = false;
             _durabilityFocus = false;
             _closeGuiPending = false;
@@ -285,6 +322,7 @@ namespace Live.GUI
 
                 Paint(rects);
                 DrawGhost();
+                HandlePlacement(rects);
 
                 if (e.type == EventType.MouseDown && rects.Bounds.Contains(_mouse)) e.Use();
             }
@@ -334,15 +372,18 @@ namespace Live.GUI
             float left = _x + pad;
             float top = _y + Theme.TitleBarHeight + pad;
             float innerWidth = Mathf.Max(1f, width - pad * 2f);
-            float bottomHeight = button + pad * 2f;
+            // 放置模式在底部按钮上方多一行状态提示（「点击世界放置……」）。
+            float bottomHeight = button + pad * 2f + (_placing ? row + pad : 0f);
             float innerHeight = Mathf.Max(1f, height - Theme.TitleBarHeight - pad * 2f - bottomHeight);
 
             float leftWidth = Mathf.Max(80f * Theme.Scale, innerWidth * LeftRatio);
             float rightWidth = Mathf.Max(1f, innerWidth - leftWidth - pad);
             float rightX = left + leftWidth + pad;
 
-            r.Search = new Rect(left, top, leftWidth, box);
-            float listTop = top + box + pad;
+            // 分类行在搜索框上方（数据源没有分类时高度为 0，搜索框回到顶部）。
+            float chipArea = LayoutCategories(left, top, leftWidth, pad);
+            r.Search = new Rect(left, top + chipArea, leftWidth, box);
+            float listTop = top + chipArea + box + pad;
             r.List = new Rect(left, listTop, leftWidth, Mathf.Max(row, top + innerHeight - listTop));
 
             // 右栏：明细在上、中栏控件居中、已添加列表与「删除」在下。
@@ -386,8 +427,90 @@ namespace Live.GUI
             float half = Mathf.Max(1f, (innerWidth - pad) * 0.5f);
             r.ToCursor = new Rect(left, bottomY, half, button);
             r.Confirm = new Rect(left + half + pad, bottomY, Mathf.Max(1f, innerWidth - half - pad), button);
+
+            if (_placing) r.Hint = new Rect(left, bottomY - pad - row, innerWidth, row);
+
             return r;
         }
+
+        /// <summary>
+        /// 分类行：把「全部 + 各分类」按可用宽度折成若干行（分类最多二十几个，折行比横向滚动少一个可交互状态）。
+        /// 返回占用高度，0 表示数据源没有分类、不画分类行。布局与命中判定共用同一批矩形。
+        /// </summary>
+        private float LayoutCategories(float x, float y, float width, float pad)
+        {
+            _chipRects.Clear();
+            _chipIds.Clear();
+            _chipLabels.Clear();
+
+            IReadOnlyList<PickerCategory> categories = Categories();
+            if (categories == null || categories.Count == 0) return 0f;
+
+            float height = Mathf.Max(Theme.ButtonHeight, Theme.OptionRowHeight);
+            float gap = Mathf.Max(1f, pad);
+            float minimum = 34f * Theme.Scale;
+
+            float cursorX = x;
+            float cursorY = y;
+            int rows = 1;
+
+            // i < 0 的那一项是「全部」（Id = null）：窗口自己提供的第一个分类按钮。
+            for (int i = -1; i < categories.Count; i++)
+            {
+                PickerCategory category = i < 0 ? null : categories[i];
+                string id = category == null ? null : category.Id;
+                string label = category == null
+                    ? L.K("picker_category_all")
+                    : (string.IsNullOrEmpty(category.Display) ? (id ?? string.Empty) : category.Display);
+
+                float chipWidth = Mathf.Min(width, Mathf.Max(minimum,
+                    GD.Measure(label, GuiStyles.Left).x + pad * 3f));
+
+                if (cursorX > x && cursorX + chipWidth > x + width)
+                {
+                    cursorX = x;
+                    cursorY += height + gap;
+                    rows++;
+                }
+
+                _chipRects.Add(new Rect(cursorX, cursorY, chipWidth, height));
+                _chipIds.Add(id);
+                _chipLabels.Add(label);
+                cursorX += chipWidth + gap;
+            }
+
+            return rows * height + (rows - 1) * gap + pad;
+        }
+
+        private IReadOnlyList<PickerCategory> Categories()
+        {
+            try { return _source.Categories; }
+            catch (Exception exception)
+            {
+                LogOnce(exception);
+                return null;
+            }
+        }
+
+        // ───────────────────────── 半透明（放置模式）─────────────────────────
+
+        /// <summary>
+        /// 放置模式下整窗半透明：窗口画的所有颜色都过一次这里（幽灵预览故意不过 —— 它要指着世界）。
+        /// 不能靠 GUI.color 全局乘：Draw.Fill 自己会覆盖 GUI.color，所以逐色乘是唯一可靠的写法。
+        /// </summary>
+        private Color Fade(Color color) => _placing ? Theme.WithAlpha(color, color.a * PlaceAlpha) : color;
+
+        private void Fill(Rect area, Color color) => GD.Fill(area, Fade(color));
+
+        private void Border(Rect area, Color color, float width) => GD.Border(area, Fade(color), width);
+
+        private void Text(Rect area, string text, GUIStyle style, Color color)
+            => GD.Text(area, text, style, Fade(color));
+
+        private void TextScrolled(Rect area, string text, GUIStyle style, Color color, string key, bool hovered)
+            => GD.TextScrolled(area, text, style, Fade(color), key, hovered);
+
+        private void Caret(Rect area, Color color) => GD.Caret(area, Fade(color));
 
         // ───────────────────────── 绘制 ─────────────────────────
 
@@ -403,35 +526,42 @@ namespace Live.GUI
                 if (!r.Search.Contains(_mouse)) _searchFocus = false;
             }
 
-            GD.Fill(r.Bounds, Theme.WindowBody);
-            GD.Border(r.Bounds, Theme.WindowOutline, Theme.OutlineWidth);
-            GD.Fill(r.Title, Theme.TitleBackground);
+            Fill(r.Bounds, Theme.WindowBody);
+            Border(r.Bounds, Theme.WindowOutline, Theme.OutlineWidth);
+            Fill(r.Title, Theme.TitleBackground);
 
             string title = SafeTitle();
-            GD.Text(new Rect(r.Title.x + Theme.Padding * 2f, r.Title.y,
+            Text(new Rect(r.Title.x + Theme.Padding * 2f, r.Title.y,
                     Mathf.Max(0f, r.Title.width - Theme.Padding * 4f - r.Close.width), r.Title.height),
                 title, GuiStyles.Center, Theme.WithAlpha(Color.black, 0.85f));
 
             bool closeHot = r.Close.Contains(_mouse);
-            if (closeHot) GD.Fill(r.Close, Theme.WithAlpha(Color.black, 0.25f));
-            GD.Text(r.Close, "×", GuiStyles.Center, Theme.WithAlpha(Color.black, 0.9f));
+            if (closeHot) Fill(r.Close, Theme.WithAlpha(Color.black, 0.25f));
+            Text(r.Close, "×", GuiStyles.Center, Theme.WithAlpha(Color.black, 0.9f));
             if (Clicked(r.Close))
             {
                 Close();
                 return;
             }
 
+            PaintCategories(r);
             PaintSearch(r);
             PaintList(r);
             PaintDetails(r);
+
+            // 耐久滑条只在数据源声明了耐久时出现；「添加」按钮永远在（刷生物没有耐久，但必须有添加）。
             if (r.HasDurability) PaintDurability(r);
+            if (Button(r.Add, L.K("picker_add"))) AddCurrent();
+
             PaintAdded(r);
 
             if (Button(r.Delete, L.K("picker_delete"))) RemovePick(_pickIndex);
 
-            if (Button(r.ToCursor, L.K("picker_to_cursor"), _useCursor)) _useCursor = !_useCursor;
+            if (Button(r.ToCursor, L.K("picker_to_cursor"), _placing)) TogglePlacement();
 
             if (Button(r.Confirm, L.K("confirm"))) Confirm();
+
+            if (_placing) Text(r.Hint, L.K("picker_place_hint"), GuiStyles.Left, Theme.Enabled);
 
             HandleDragAndResize(r);
         }
@@ -446,24 +576,42 @@ namespace Live.GUI
             }
         }
 
+        /// <summary>分类行：点一个就换筛选（并落盘），与搜索框里的关键词叠加生效。</summary>
+        private void PaintCategories(Rects r)
+        {
+            for (int i = 0; i < _chipRects.Count; i++)
+            {
+                string id = _chipIds[i];
+                bool selected = string.Equals(id, _categoryId, StringComparison.Ordinal);
+                if (!Button(_chipRects[i], _chipLabels[i], selected)) continue;
+                if (selected) return;
+
+                _categoryId = id;
+                _listScroll = 0;
+                _dirty = true;
+                SaveConfig();
+                return;
+            }
+        }
+
         private void PaintSearch(Rects r)
         {
             Refill();
 
-            GD.Fill(r.Search, Theme.WithAlpha(Color.black, 0.55f));
-            GD.Border(r.Search, _searchFocus ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f), Theme.OutlineWidth);
+            Fill(r.Search, Theme.WithAlpha(Color.black, 0.55f));
+            Border(r.Search, _searchFocus ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f), Theme.OutlineWidth);
 
             Rect inner = new Rect(r.Search.x + Theme.Padding, r.Search.y,
                 Mathf.Max(0f, r.Search.width - Theme.Padding * 2f), r.Search.height);
             string shown = _query.Length > 0 ? _query : L.K("search");
-            GD.TextScrolled(inner, shown, GuiStyles.Left, _query.Length > 0 ? Theme.Text : Theme.TextDim,
+            TextScrolled(inner, shown, GuiStyles.Left, _query.Length > 0 ? Theme.Text : Theme.TextDim,
                 "Picker/" + _id + "/search", !_searchFocus && r.Search.Contains(_mouse));
 
             if (_searchFocus && Event.current != null && Event.current.type == EventType.Repaint)
             {
                 float caretX = Mathf.Min(inner.x + GD.Measure(_query, GuiStyles.Left).x,
                     inner.xMax - Mathf.Max(1f, Theme.OutlineWidth));
-                GD.Caret(new Rect(caretX, inner.y + Theme.TextInset, Mathf.Max(1f, Theme.OutlineWidth),
+                Caret(new Rect(caretX, inner.y + Theme.TextInset, Mathf.Max(1f, Theme.OutlineWidth),
                     Mathf.Max(1f, inner.height - Theme.TextInset * 2f)), Theme.Enabled);
             }
 
@@ -478,8 +626,8 @@ namespace Live.GUI
         /// </summary>
         private void PaintList(Rects r)
         {
-            GD.Fill(r.List, Theme.WithAlpha(Color.black, 0.35f));
-            GD.Border(r.List, Theme.WithAlpha(Theme.TextDim, 0.5f), Theme.OutlineWidth);
+            Fill(r.List, Theme.WithAlpha(Color.black, 0.35f));
+            Border(r.List, Theme.WithAlpha(Theme.TextDim, 0.5f), Theme.OutlineWidth);
 
             float row = Theme.OptionRowHeight;
             int visible = Mathf.Max(1, Mathf.FloorToInt(r.List.height / Mathf.Max(1f, row)));
@@ -489,7 +637,7 @@ namespace Live.GUI
 
             if (count == 0)
             {
-                GD.Text(new Rect(r.List.x + Theme.Padding, r.List.y, Mathf.Max(0f, r.List.width - Theme.Padding * 2f), row),
+                Text(new Rect(r.List.x + Theme.Padding, r.List.y, Mathf.Max(0f, r.List.width - Theme.Padding * 2f), row),
                     L.K("picker_no_match"), GuiStyles.Left, Theme.TextDim);
             }
             else
@@ -506,10 +654,10 @@ namespace Live.GUI
                     bool selected = _selectedId != null && string.Equals(entry.Id, _selectedId, StringComparison.Ordinal);
                     bool hot = line.Contains(_mouse);
 
-                    if (selected) GD.Fill(line, Theme.WithAlpha(Theme.Accent, 0.3f));
-                    else if (hot) GD.Fill(line, Theme.WithAlpha(Color.white, 0.1f));
+                    if (selected) Fill(line, Theme.WithAlpha(Theme.Accent, 0.3f));
+                    else if (hot) Fill(line, Theme.WithAlpha(Color.white, 0.1f));
 
-                    GD.TextScrolled(new Rect(line.x + Theme.Padding, line.y,
+                    TextScrolled(new Rect(line.x + Theme.Padding, line.y,
                             Mathf.Max(0f, line.width - Theme.Padding * 2f), line.height),
                         entry.Display, GuiStyles.Left, selected ? Theme.Enabled : Theme.Text,
                         "Picker/" + _id + "/row/" + index + "/" + entry.Id, hot);
@@ -535,8 +683,8 @@ namespace Live.GUI
         /// <summary>明细：内容来自游戏本体，太长就整块内部滚动（组剪切 + 负偏移，不裁剪字符串）。</summary>
         private void PaintDetails(Rects r)
         {
-            GD.Fill(r.Details, Theme.WithAlpha(Color.black, 0.35f));
-            GD.Border(r.Details, Theme.WithAlpha(Theme.TextDim, 0.5f), Theme.OutlineWidth);
+            Fill(r.Details, Theme.WithAlpha(Color.black, 0.35f));
+            Border(r.Details, Theme.WithAlpha(Theme.TextDim, 0.5f), Theme.OutlineWidth);
 
             float row = Theme.OptionRowHeight;
             float innerWidth = Mathf.Max(1f, r.Details.width - Theme.Padding * 2f - Theme.ScrollTrackWidth);
@@ -549,7 +697,7 @@ namespace Live.GUI
 
             if (lineCount == 0)
             {
-                GD.Text(new Rect(r.Details.x + Theme.Padding, r.Details.y + Theme.Padding, innerWidth, row),
+                Text(new Rect(r.Details.x + Theme.Padding, r.Details.y + Theme.Padding, innerWidth, row),
                     L.K("picker_no_selection"), GuiStyles.Left, Theme.TextDim);
             }
             else
@@ -566,7 +714,7 @@ namespace Live.GUI
                         if (y > clip.height) break;
                         if (y + row < 0f) continue;
 
-                        GD.TextScrolled(new Rect(0f, y, innerWidth, row), _detailLines[i], GuiStyles.Left,
+                        TextScrolled(new Rect(0f, y, innerWidth, row), _detailLines[i], GuiStyles.Left,
                             i == 0 ? Theme.Text : Theme.TextDim, "Picker/" + _id + "/detail/" + i,
                             clip.Contains(_mouse) && new Rect(0f, y, innerWidth, row).Contains(
                                 new Vector2(_mouse.x - clip.x, _mouse.y - clip.y)));
@@ -594,26 +742,26 @@ namespace Live.GUI
         {
             float row = Theme.OptionRowHeight;
 
-            GD.Text(r.DurabilityLabel, L.K("picker_durability"), GuiStyles.Left, Theme.TextDim);
+            Text(r.DurabilityLabel, L.K("picker_durability"), GuiStyles.Left, Theme.TextDim);
 
             float t = Mathf.Clamp01(_durability / 100f);
-            GD.Fill(r.DurabilityTrack, Theme.WithAlpha(Color.black, 0.55f));
-            GD.Fill(new Rect(r.DurabilityTrack.x, r.DurabilityTrack.y, r.DurabilityTrack.width * t,
+            Fill(r.DurabilityTrack, Theme.WithAlpha(Color.black, 0.55f));
+            Fill(new Rect(r.DurabilityTrack.x, r.DurabilityTrack.y, r.DurabilityTrack.width * t,
                 r.DurabilityTrack.height), Theme.WithAlpha(Theme.Accent, 0.85f));
 
             float knobWidth = Mathf.Max(2f, Theme.ScrollTrackWidth);
-            GD.Fill(new Rect(r.DurabilityTrack.x + r.DurabilityTrack.width * t - knobWidth * 0.5f,
+            Fill(new Rect(r.DurabilityTrack.x + r.DurabilityTrack.width * t - knobWidth * 0.5f,
                     r.DurabilityTrack.y - r.DurabilityTrack.height * 0.4f, knobWidth, r.DurabilityTrack.height * 1.8f),
                 Color.white);
 
             HandleDurabilityDrag(r.DurabilityTrack);
 
-            GD.Text(r.DurabilityValue, Mathf.RoundToInt(_durability) + "%", GuiStyles.Right, Theme.Text);
+            Text(r.DurabilityValue, Mathf.RoundToInt(_durability) + "%", GuiStyles.Right, Theme.Text);
 
-            GD.Fill(r.DurabilityField, Theme.WithAlpha(Color.black, 0.55f));
-            GD.Border(r.DurabilityField, _durabilityFocus ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f),
+            Fill(r.DurabilityField, Theme.WithAlpha(Color.black, 0.55f));
+            Border(r.DurabilityField, _durabilityFocus ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f),
                 Theme.OutlineWidth);
-            GD.Text(new Rect(r.DurabilityField.x + Theme.Padding, r.DurabilityField.y,
+            Text(new Rect(r.DurabilityField.x + Theme.Padding, r.DurabilityField.y,
                     Mathf.Max(0f, r.DurabilityField.width - Theme.Padding * 2f), r.DurabilityField.height),
                 _durabilityText, GuiStyles.Left, Theme.Text);
 
@@ -623,14 +771,12 @@ namespace Live.GUI
                 _searchFocus = false;
                 _durabilityText = string.Empty;
             }
-
-            if (Button(r.Add, L.K("picker_add"))) AddCurrent();
         }
 
         private void PaintAdded(Rects r)
         {
-            GD.Fill(r.Added, Theme.WithAlpha(Color.black, 0.35f));
-            GD.Border(r.Added, Theme.WithAlpha(Theme.TextDim, 0.5f), Theme.OutlineWidth);
+            Fill(r.Added, Theme.WithAlpha(Color.black, 0.35f));
+            Border(r.Added, Theme.WithAlpha(Theme.TextDim, 0.5f), Theme.OutlineWidth);
 
             IReadOnlyList<PickerPick> picks = Picks();
             float row = Theme.OptionRowHeight;
@@ -642,7 +788,7 @@ namespace Live.GUI
 
             if (count == 0)
             {
-                GD.Text(new Rect(r.Added.x + Theme.Padding, r.Added.y, Mathf.Max(0f, r.Added.width - Theme.Padding * 2f), row),
+                Text(new Rect(r.Added.x + Theme.Padding, r.Added.y, Mathf.Max(0f, r.Added.width - Theme.Padding * 2f), row),
                     L.K("empty"), GuiStyles.Left, Theme.TextDim);
             }
             else
@@ -660,17 +806,17 @@ namespace Live.GUI
                     Rect label = new Rect(line.x, line.y, Mathf.Max(0f, line.width - row), row);
                     bool selected = index == _pickIndex;
 
-                    if (selected) GD.Fill(line, Theme.WithAlpha(Theme.Accent, 0.3f));
-                    else if (line.Contains(_mouse)) GD.Fill(line, Theme.WithAlpha(Color.white, 0.08f));
+                    if (selected) Fill(line, Theme.WithAlpha(Theme.Accent, 0.3f));
+                    else if (line.Contains(_mouse)) Fill(line, Theme.WithAlpha(Color.white, 0.08f));
 
-                    GD.TextScrolled(new Rect(label.x + Theme.Padding, label.y,
+                    TextScrolled(new Rect(label.x + Theme.Padding, label.y,
                             Mathf.Max(0f, label.width - Theme.Padding), label.height),
                         PickText(pick), GuiStyles.Left, selected ? Theme.Enabled : Theme.Text,
                         "Picker/" + _id + "/pick/" + index + "/" + pick.Id, label.Contains(_mouse));
 
                     bool removeHot = remove.Contains(_mouse);
-                    if (removeHot) GD.Fill(remove, Theme.WithAlpha(Theme.Disabled, 0.45f));
-                    GD.Text(remove, "×", GuiStyles.Center, removeHot ? Color.white : Theme.TextDim);
+                    if (removeHot) Fill(remove, Theme.WithAlpha(Theme.Disabled, 0.45f));
+                    Text(remove, "×", GuiStyles.Center, removeHot ? Color.white : Theme.TextDim);
 
                     if (Clicked(remove))
                     {
@@ -705,7 +851,7 @@ namespace Live.GUI
         /// <summary>半透明幽灵轮廓：到指针模式下把「生成点」画在鼠标世界坐标上，玩家点确认前就知道落在哪。</summary>
         private void DrawGhost()
         {
-            if (!_useCursor) return;
+            if (!_placing) return;
 
             Camera cam = Camera.main;
             if (cam == null) return;
@@ -719,20 +865,21 @@ namespace Live.GUI
             float radius = Mathf.Max(6f * Theme.Scale, Mathf.Abs(edge.x - screen.x));
 
             Rect ghost = new Rect(screen.x - radius, Screen.height - screen.y - radius, radius * 2f, radius * 2f);
+            // 幽灵预览不过 Fade：它指着世界，要能看清（半透明窗口下再乘 0.45 就看不见了）。
             GD.Fill(ghost, Theme.WithAlpha(Theme.Accent, 0.12f));
             GD.Border(ghost, Theme.WithAlpha(Theme.Accent, 0.6f), Theme.OutlineWidth);
         }
 
-        private static void DrawScrollBar(Rect area, int scroll, int maxScroll)
+        private void DrawScrollBar(Rect area, int scroll, int maxScroll)
         {
             float trackWidth = Theme.ScrollTrackWidth;
             float x = area.xMax - trackWidth;
-            GD.Fill(new Rect(x, area.y, trackWidth, area.height), Theme.WithAlpha(Color.black, 0.35f));
+            Fill(new Rect(x, area.y, trackWidth, area.height), Theme.WithAlpha(Color.black, 0.35f));
 
             float ratio = maxScroll <= 0 ? 1f : 1f / (maxScroll + 1f);
             float thumbHeight = Mathf.Max(Theme.RowHeight * 0.8f, area.height * ratio);
             float t = maxScroll <= 0 ? 0f : Mathf.Clamp01((float)scroll / maxScroll);
-            GD.Fill(new Rect(x, area.y + (area.height - thumbHeight) * t, trackWidth, thumbHeight),
+            Fill(new Rect(x, area.y + (area.height - thumbHeight) * t, trackWidth, thumbHeight),
                 Theme.WithAlpha(Theme.Accent, 0.85f));
         }
 
@@ -740,16 +887,16 @@ namespace Live.GUI
         {
             bool hot = area.Contains(_mouse);
             Color fill = toggled ? Theme.Accent : Color.black;
-            GD.Fill(area, Theme.WithAlpha(fill, toggled ? 0.55f : (hot ? 0.55f : 0.45f)));
-            GD.Border(area, hot || toggled ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f), Theme.OutlineWidth);
-            GD.Text(area, label, GuiStyles.Center, Theme.Text);
+            Fill(area, Theme.WithAlpha(fill, toggled ? 0.55f : (hot ? 0.55f : 0.45f)));
+            Border(area, hot || toggled ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f), Theme.OutlineWidth);
+            Text(area, label, GuiStyles.Center, Theme.Text);
             return Clicked(area);
         }
 
         // ───────────────────────── 数据 ─────────────────────────
 
         /// <summary>
-        /// 拉一次列表：只在搜索文本或数据源版本号变化时重建（签名必须是 O(1)，每帧都会问一次）。
+        /// 拉一次列表：只在搜索文本 / 分类 / 数据源版本号变化时重建（版本号必须是 O(1)，每帧都会问一次）。
         /// 事件里重建而不是 Layout 里：Layout 事件已经被 Draw 挡掉了，这里拿到的一定是能画的帧。
         /// </summary>
         private void Refill()
@@ -758,12 +905,17 @@ namespace Live.GUI
             try { revision = _source.Revision; }
             catch (Exception exception) { LogOnce(exception); revision = 0; }
 
-            if (string.Equals(_builtQuery, _query, StringComparison.Ordinal) && revision == _builtRevision) return;
+            ValidateCategory();
+
+            if (string.Equals(_builtQuery, _query, StringComparison.Ordinal)
+                && string.Equals(_builtCategory, _categoryId, StringComparison.Ordinal)
+                && revision == _builtRevision) return;
 
             _builtQuery = _query;
+            _builtCategory = _categoryId;
             _builtRevision = revision;
             _filtered.Clear();
-            try { _source.Search(_query, _filtered); }
+            try { _source.Search(_query, _categoryId, _filtered); }
             catch (Exception exception) { LogOnce(exception); }
 
             if (_filtered.Count > MaxEntries) _filtered.RemoveRange(MaxEntries, _filtered.Count - MaxEntries);
@@ -783,6 +935,27 @@ namespace Live.GUI
 
             if (!stillThere) _selectedId = _filtered.Count > 0 && _filtered[0] != null ? _filtered[0].Id : null;
             _listScroll = 0;
+        }
+
+        /// <summary>
+        /// 落盘的分类可能在新版本里没了（分类表变了 / 换了数据源）：找不到就退回「全部」，
+        /// 否则玩家会对着一个永远空着的列表发呆。
+        /// </summary>
+        private void ValidateCategory()
+        {
+            if (_categoryId == null) return;
+
+            IReadOnlyList<PickerCategory> categories = Categories();
+            if (categories == null || categories.Count == 0) return;
+
+            for (int i = 0; i < categories.Count; i++)
+            {
+                PickerCategory category = categories[i];
+                if (category != null && string.Equals(category.Id, _categoryId, StringComparison.Ordinal)) return;
+            }
+
+            _categoryId = null;
+            _dirty = true;
         }
 
         private IReadOnlyList<PickerPick> Picks()
@@ -912,17 +1085,14 @@ namespace Live.GUI
             _pickIndex = -1;
         }
 
+        /// <summary>
+        /// 「确认」= 在默认位置（玩家前方）生成全部已添加条目，永远不取鼠标坐标；
+        /// 鼠标世界坐标只有放置模式的点击路径（PlaceInWorld）才传给数据源。
+        /// </summary>
         private void Confirm()
         {
-            Vector2? target = null;
-            if (_useCursor)
-            {
-                Camera cam = Camera.main;
-                if (cam != null) target = MouseWorld(cam);
-            }
-
             string message;
-            try { message = _source.Confirm(target); }
+            try { message = _source.Confirm(null); }
             catch (Exception exception)
             {
                 LogOnce(exception);
@@ -930,6 +1100,78 @@ namespace Live.GUI
             }
 
             if (!string.IsNullOrEmpty(message)) Notifications.Show(message, false);
+        }
+
+        /// <summary>「到指针」= 放置模式开关（进入前要求已添加列表非空，否则点世界什么都不会出现）。</summary>
+        private void TogglePlacement()
+        {
+            if (_placing)
+            {
+                _placing = false;
+                return;
+            }
+
+            IReadOnlyList<PickerPick> picks = Picks();
+            if (picks == null || picks.Count == 0)
+            {
+                Notifications.Show(L.K("picker_nothing_added"), false);
+                return;
+            }
+
+            _searchFocus = false;
+            _durabilityFocus = false;
+            _placing = true;
+        }
+
+        /// <summary>
+        /// 放置模式的点击路径：下一次落在窗口外的左键点击就地生成（不再按「确认」），右键退出。
+        /// 「点窗口自身不算放置」的判据是 rects.Bounds.Contains(_mouse) —— 与窗口吃掉点击用的是
+        /// 同一个矩形，所以标题栏拖动 / 按钮 / 输入框都照常工作。
+        /// </summary>
+        private void HandlePlacement(Rects r)
+        {
+            if (!_placing) return;
+
+            Event e = Event.current;
+            if (e == null) return;
+
+            if (e.type == EventType.MouseDown && e.button == 1)
+            {
+                _placing = false;
+                e.Use();
+                return;
+            }
+
+            if (e.type != EventType.MouseDown || e.button != 0) return;
+            if (r.Bounds.Contains(_mouse)) return;
+
+            Camera cam = Camera.main;
+            if (cam == null) return;
+
+            e.Use();
+            PlaceInWorld(MouseWorld(cam));
+        }
+
+        /// <summary>
+        /// 就地生成：数据源的 Confirm(target) 用鼠标世界坐标走一次完整生成。
+        /// 生成成功后仍留在放置模式（列表不清空 = 可以连续摆；与「确认」保留列表的语义一致），
+        /// 已添加列表为空时自动退出。
+        /// </summary>
+        private void PlaceInWorld(Vector2 world)
+        {
+            string message;
+            try { message = _source.Confirm(world); }
+            catch (Exception exception)
+            {
+                LogOnce(exception);
+                message = exception.Message;
+            }
+
+            if (!string.IsNullOrEmpty(message)) Notifications.Show(message, false);
+
+            // 列表空了就没有可摆的东西：退回普通模式（玩家不必再按一次 Esc）。
+            IReadOnlyList<PickerPick> picks = Picks();
+            if (picks == null || picks.Count == 0) _placing = false;
         }
 
         /// <summary>鼠标世界坐标：与 SpawnItem 的「朝向兜底」同一套取数（Camera.main.ScreenToWorldPoint）。</summary>
@@ -1050,7 +1292,7 @@ namespace Live.GUI
 
         /// <summary>
         /// 键盘：搜索框 / 耐久框靠自己画的焦点分流（面板打开时游戏键位已被阻断，走 Input 才「一定能收到」）。
-        /// Esc：正在输入 → 只取消聚焦；否则关窗口（与 PathNav 同一套手感）。
+        /// Esc：放置模式 → 退出放置模式；正在输入 → 只取消聚焦；否则关窗口（与 PathNav 同一套手感）。
         /// </summary>
         private void HandleKeys()
         {
@@ -1059,6 +1301,13 @@ namespace Live.GUI
             if (Input.GetKeyDown(KeyCode.Escape))
             {
                 _keyFrame = Time.frameCount;
+                if (_placing)
+                {
+                    _placing = false;
+                    _searchFocus = false;
+                    _durabilityFocus = false;
+                    return;
+                }
                 if (_searchFocus || _durabilityFocus)
                 {
                     _searchFocus = false;
@@ -1135,6 +1384,10 @@ namespace Live.GUI
             _yEntry = _config.Bind(Section, prefix + "y", DefaultY(), "选择器窗口 Y 坐标（像素，缩放无关）");
             _widthEntry = _config.Bind(Section, prefix + "width", WidthBase, "选择器窗口宽度（逻辑像素，乘 GUI 缩放）");
             _heightEntry = _config.Bind(Section, prefix + "height", HeightBase, "选择器窗口高度（逻辑像素，乘 GUI 缩放）");
+            _categoryEntry = _config.Bind(Section, prefix + "category", string.Empty,
+                "选择器窗口上次选的分类 id（空 = 全部）");
+
+            _categoryId = _categoryEntry != null && _categoryEntry.Value.Length > 0 ? _categoryEntry.Value : null;
 
             _x = _xEntry.Value;
             _y = _yEntry.Value;
@@ -1161,6 +1414,7 @@ namespace Live.GUI
                 if (_yEntry != null) _yEntry.Value = _y;
                 if (_widthEntry != null) _widthEntry.Value = _widthBase;
                 if (_heightEntry != null) _heightEntry.Value = _heightBase;
+                if (_categoryEntry != null) _categoryEntry.Value = _categoryId ?? string.Empty;
                 _config.Save();
             }
             catch (Exception exception)
