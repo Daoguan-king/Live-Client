@@ -5,7 +5,7 @@
 # Live — Casualties Unknown mod menu
 
 **Live** is a **Casualties Unknown mod menu** and offline **trainer** for the single-player survival-horror game *Casualties Unknown* (Unity 2022.3 / Mono / x64).
-It puts 66 **cheats** behind one in-game ClickGUI — **ESP** through walls, an **aimbot** that only ever touches your own gun, **god mode**, **infinite ammo**, **noclip** and **teleport**, plus a radar, a status HUD and trajectory preview.
+It puts 78 **cheats** behind one in-game ClickGUI — **ESP** through walls, an **aimbot** that only ever touches your own gun, **god mode**, **infinite ammo**, **noclip** and **teleport**, plus a radar, a status HUD and trajectory preview.
 Press **R-SHIFT** mid-run, flip the switches you want, press it again (or **Esc**) and keep playing: no launcher, no second process, no save editing.
 
 > Why “Live”? Because I just want the little dog to live. 🥲
@@ -19,14 +19,14 @@ Changelog: [CHANGELOG.md](CHANGELOG.md). Per-module evidence and known limits: [
 | Game | Casualties Unknown (Unity 2022.3.62, Mono, x64) |
 | Loader | BepInEx **5.4.x x64** (built against 5.4.23.5; BepInEx 6 is not supported) |
 | Built with | .NET Framework 4.8, C# 9 |
-| Version | 1.1.0 — 66 modules in 6 categories |
+| Version | 1.3.0 — 78 modules in 8 categories |
 | License | MIT, free |
 
 ## Features
 
-Everything is a live toggle: no restart, no save file to edit. Module names below are the ones that exist in 1.1.0; the full table with per-module reasoning and known limits is in [docs/MODULES.md](docs/MODULES.md).
+Everything is a live toggle: no restart, no save file to edit. Module names below are the ones that exist in 1.3.0; the full table with per-module reasoning and known limits is in [docs/MODULES.md](docs/MODULES.md).
 
-### Combat (10)
+### Combat (12)
 
 - **Aimbot** — every shot you fire bends toward the closest hostile inside your view cone. Turret, guard and trap-gun fire is filtered out by call stack, so it never redirects anything but your own gun.
 - **Infinite ammo** — magazines refill as you shoot, including a magazine you emptied; it also works with no magazine inserted at all.
@@ -36,17 +36,26 @@ Everything is a live toggle: no restart, no save file to edit. Module names belo
 - **No jam / No recoil** — jams never happen, and recoil (optionally spread) is zeroed per shot.
 - **Melee range / Melee speed** — longer swings and a shorter attack cooldown with fists and every melee weapon.
 - **No durability loss** — guns stop wearing out per shot, armor stops taking damage, items in your pack stop decaying.
+- **Auto break / Kill aura** — break the destructible props around you, or auto-attack the creature types you pick; both off by default, both use your own gun or melee.
 
-### Player (18)
+### Player (15)
 
-- **God mode (Immortal)** — a full-body heal in one click: every limb, bleeding, fractures, infection, radiation, internal injuries. It leaves hunger, thirst, temperature and weight alone unless you tick the box. It is a one-shot heal, not permanent invulnerability — bind it to a key.
-- **Radiation / Temperature / Wetness / Stamina / Happiness** — pin each one to a value from a slider (radiation in gy, temperature 32–41 °C).
+- **Temperature / Wetness / Stamina / Happiness** — pin each one to a value from a slider (temperature 32–41 °C).
 - **No blackout / No ragdoll** — pain and shock can no longer knock you out or drop you into ragdoll; death still works normally.
 - **No tinnitus** — the ringing and the muffled "deaf" filter after an explosion are gone.
 - **Auto eat & drink** — eats or drinks when hunger or thirst drops, with per-item white/black lists.
-- **Minigame helpers** — amputate, bone setting and shard removal finish instantly; bandaging keeps going only until the bleeding is covered.
 - **Reach** — pick things up from farther away, optionally through walls.
 - **Merchant favor / Clean / Fragile creatures / Injection HUD** — max trader reputation, never get dirty, drop a chosen creature to 1 HP, and read exactly how much of each drug went into you.
+- **Ninja** — turrets and gun mines never raise the alarm, and mines, shock rings and bear traps let you walk away (the ceiling turret has no such branch, a known exception).
+- **Conjure** — craft the recipe in your hand even with missing parts; empty slots stay empty and you get one product per craft.
+- **Life editor** — 21 torso fields, 9 per limb, debuffs and skill XP in one window, clamped to the game's own ranges, with one-click heal / full blood / clear debuffs / reset.
+
+### Medical (7)
+
+- **God mode (Immortal)** — a full-body heal in one click: every limb, bleeding, fractures, infection, radiation, internal injuries. It leaves hunger, thirst, temperature and weight alone unless you tick the box. It is a one-shot heal, not permanent invulnerability — bind it to a key.
+- **Radiation** — pin radiation to a value in gy (0–30) instead of chasing it with pills.
+- **Minigame helpers** — amputate, bone setting and shard removal finish instantly; bandaging keeps going only until the bleeding is covered.
+- **Anti-disturb** — the mirrored screen and inverted controls from brain damage are stopped at the source (off by default).
 
 ### Movement (12)
 
@@ -56,23 +65,31 @@ Everything is a live toggle: no restart, no save file to edit. Module names belo
 - **Teleport** — jump to where your cursor points (default key F).
 - **Air jump / Anti-gravity / No fall damage / No slipping / Jesus (walk on fluids) / Cargo walk** — the small quality-of-life ones.
 
-### Render (12)
+### Render (13)
 
 - **ESP** — boxes and names for items, creatures, traps, containers and crystals, with health bars for hostiles; carried items can be hidden.
 - **Radar** and **Status HUD** — a draggable minimap-style radar, plus stamina, temperature, hunger, thirst, bleeding rate, radiation, intelligence and the current layer timer in one panel.
 - **Eye / Night vision / Anti screen effects / FOV** — see past the line-of-sight mask, brighten the dark, kill the pain/blackout overlays, widen the camera.
 - **Trajectory prediction** — the real bullet path for guns, a spread fan for shotguns, bouncing arcs for thrown items.
 - **Freecam / Lock highlight / Explosive timers** — a camera you can fly around, glowing lockpick and keypad targets, and fuses counted down on screen.
+- **KillSense** — the real attack range of each trap: dropper lines (40 m), spike reach (6 m), turret and gun-mine lines (200 m) that stop at the ground, the 12 m mine blast circle, radiation isodose curves, and a sonic cannon's line of sight instead of a fan (off by default).
 
-### World (8)
+### World (11)
 
 - **Instant lockpick / Auto pickup / Super miner / Detonate / Force save / Bargain / Big cleanup / Skip layer** — open any lock instantly, hoover up loot, mine faster, blow what you place, save from anywhere, haggle to max, clean the map by item id, and drop straight to a chosen layer.
+- **Save editor** — main menu only: read and write `save.sv` tab by tab (body 36 / skills 15 / limbs / items / world 14), with a `.bak` backup before writing and an automatic rollback if the read-back does not match.
+- **No place limit** — scrap, scaffolding and climbing rope go where you point instead of a fixed 5 units away.
 
-### Misc (6)
+### Misc (7)
 
 - **Spawn item** — 300 items by wiki category, spawned with full condition and ammo.
+- **Creature spawner** — search any creature prefab by name and spawn it at your cursor; the same picker now drives item spawning too.
 - **Search** — highlight anything by name in Chinese *or* English, with a watch list and off-screen arrows.
-- **Xray**, **Ignore intelligence**, **Sound player**, **Language switch** (switches the *game* language, reloads the scene).
+- **Xray**, **Ignore intelligence**, **Music player** (local wav/ogg/mp3 with lyrics), **Language switch** (switches the *game* language, reloads the scene).
+
+### Custom (1)
+
+- **Custom rules** — build your own rules from a trigger and an action (15 triggers, 10 actions, plus cooldown, dose and body part), saved to `custom.json` and applied immediately, with a "test now" button.
 
 ## Install
 
@@ -87,10 +104,10 @@ Everything is a live toggle: no restart, no save file to edit. Module names belo
 
    ```
    [Live] 输入拦截补丁已挂载，覆盖 44 个方法
-   [Live] Live 1.1.0 已加载，模块 66 个
+   [Live] Live 1.3.0 已加载，模块 78 个
    ```
 
-   These two loader lines are hard-coded Chinese in 1.1.0: the first says the input-blocking patches are mounted over N methods, the second says Live 1.1.0 loaded with 66 modules. If neither line appears, check that BepInEx is version 5 (not 6), that the game is the x64 build, and that the dll really sits in `plugins\Live\`.
+   These two loader lines are hard-coded Chinese in 1.3.0: the first says the input-blocking patches are mounted over N methods, the second says Live 1.3.0 loaded with 78 modules. If neither line appears, check that BepInEx is version 5 (not 6), that the game is the x64 build, and that the dll really sits in `plugins\Live\`.
 
 4. Press **R-SHIFT** in game.
 
@@ -156,7 +173,7 @@ dotnet build -c Release -p:GameFolder="D:\Steam\steamapps\common\Casualties Unkn
 
 | File | Contents |
 | --- | --- |
-| [docs/MODULES.md](docs/MODULES.md) | all 66 modules, what each one patches, and the known limits |
+| [docs/MODULES.md](docs/MODULES.md) | all 78 modules, what each one patches, and the known limits |
 | [docs/GUI-API.md](docs/GUI-API.md) | the module ↔ GUI contract (setting types, routing, draw primitives) |
 | [docs/AIM.md](docs/AIM.md) | aimbot evidence chain (FireInfo / TurretScript::Shoot / targetLookPos) |
 | [docs/MISC.md](docs/MISC.md) | spawn, search, sound, language switch, intelligence notes |

@@ -1,10 +1,10 @@
 # Live 模块总表
 
-共 **67** 个模块，按 GUI 分类排列。GUI 用 `R-SHIFT` 开关；模块行右侧方块点击即开关。
+共 **78** 个模块，按 GUI 分类排列（战斗 / 玩家 / 医疗 / 移动 / 视觉 / 世界 / 杂项 / 自定义，八个分类）。GUI 用 `R-SHIFT` 开关；模块行右侧方块点击即开关。
 
 生成方式：从 Live/Modules/**/*.cs 的 Name/DisplayName/Description 反射元数据抽取。
 
-## 战斗（10）
+## 战斗（12）
 
 | 显示名 | 类 | 说明 |
 | --- | --- | --- |
@@ -12,36 +12,46 @@
 | 自动拉栓 | `AutoRack` | 泵动枪开火后自动完成「拉栓—推回」两段动作；半自动/全自动由游戏本身循环，无需干预。 |
 | 自动装弹 | `AutoReload` | 手持枪械缺弹时自动从背包取弹药装填：弹匣枪插弹匣（`!hasMag || roundsInMag <= 0`，空弹匣先用游戏自己的 `UnloadMag` 卸下再装），管式枪逐发喂弹。 |
 | 自定义射速 | `CustomFireRate` | 开火时把 desiredGasTime（枪机复进间隔）按倍率缩短，适用于半自动/全自动枪械；泵动枪节奏由拉栓决定。缩短后的复进间隔有 1.25 帧下限（约 30 发/秒封顶）：低于一帧会把 `gasTime` 打成负值、枪机冻在开位，这正是旧版「有概率卡壳」的真因。 |
-| 不掉耐久 | `Durability` | 玩家侧三条耐久写点全部跳过：开枪磨损（`GunScript::Fire` 的 `condition -= conditionLossPerShot*0.01`）、护具受损（`Limb::DamageWearables`）、物品自然老化（`Item::HandleDecay`，含电池掉电）；开关「保护背包」默认开。 |
+| 不掉耐久 | `Durability` | 玩家侧三条耐久写点全部跳过：开枪磨损（`GunScript::Fire` 的 `condition -= conditionLossPerShot*0.01`）、护具受损（`Limb::DamageWearables`）、物品自然老化（`Item::HandleDecay`，含电池掉电）；开关「保护背包」默认开。另外两条边界：耐久回补只放行 `rotSpeed < 0` 的（icepack −0.9/s、chestdrain、spacedrain），正常腐坏照旧拦；开枪后的耐久回填只补回本枪扣掉的那部分，不再顺手把枪补满。 |
 | 无限子弹 | `InfiniteAmmo` | 弹匣未满即补满（含打空的那一发——旧版只补非空弹匣，导致全自动枪打空后击针不复位、扣扳机无反应）。弹匣枪不走 `roundsInMag` 而是弹匣物品：模块在 `LoadMag` 之后把插上的弹匣回满，并每 0.5s 回满背包里的空弹匣（`magCapacity` 全程序集只有 LoadMag 读、无写入点，所以直接补字段对弹匣枪无效）。不造弹药、不改耐久、不改卡壳概率。**没插弹匣时同样生效**：游戏的开火门禁与 `Fire` 都不读 `hasMag`（它只用于选贴图），缺的是容量与上膛两环——容量兜底为 1、上膛交给 `GunCycle`；刻意不写 `hasMag`，否则「退弹匣」会凭空搓出一只弹匣。 |
 | 近战范围 | `MeleeRange` | 攻击瞬间把 AttackInfo.distance（挥击盒 / 刺击射线的长度）乘以倍率；空手与所有近战武器一并生效，不影响枪械。 |
 | 近战攻速 | `MeleeSpeed` | 近战命中/挥出后把角色攻击冷却按倍率缩短，并同步 UI 冷却圈；空手与所有近战武器一并生效。 |
 | 不卡壳 | `NoJam` | JamChance() 归零，并在开火后撤销卡壳分支留下的 `gasTime` / `racked` / 枪膛弹壳残留——否则会出现「卡一次就永久哑火」。 |
 | 无后坐力 | `NoRecoil` | 开火瞬间把 knockBack（物理反冲 + 抬枪角度）置 0，可选同时把 verticalSpread（弹道散布）置 0；开火结束立即还原原值。 |
+| 自动破坏 | `AutoBreak` | 自动对准并打掉角色周围的可破坏地面物件（陷阱、尖刺/尖刺藤、铅灌丛、物资箱这类 `BuildingEntity` 装饰物），默认**关**。候选先取 `EntityCache.Traps` 与 `Containers`（同一张 0.5s 快照），尖刺藤/地菱树/铅灌丛这类两边都不收的装饰物另补一次 1s 节流的 `FindObjectsOfType<BuildingEntity>` 兜底。可破坏判据全读组件字段：`health > 0`、`!indestructible`、`!cantHit`、`!animal`、物体上没有激活的 `Body`，玩家自用的固定装置（加热器/维生舱泵/淋浴/按钮/灯具）不打；判据作用在**瞄点碰撞体自己的** `BuildingEntity` 上（扣血只认命中体自己的组件），所以「父物体有壳、碰撞体在子物体」的物件不会再漏排除。出手复用玩家当前的枪（`GunScript::Fire`，方向由本模块的 `TurretScript::Shoot` prefix 改写）或近战（`Body::UseItemInHand` → `Body::Attack`，先写 `targetLookPos`），带攻击间隔。 |
+| 杀戮光环 | `KillAura` | 自动瞄准并攻击实体（敌对 / 幸存者 / 商人 / 动物 / 全部可筛），默认**关**。选靶直接复用 `EntityCache.Bodies` 与 `Hostiles`（与 ESP/雷达/自瞄同一张 0.5s 快照，不另扫场景），瞄点与视线公式与「自瞄」同源（抽到 `CombatUtil`）。攻击入口是玩家自己的枪（`GunScript::Fire(false)`，方向由本模块的 `TurretScript::Shoot` prefix 改写）或近战（`Body::UseItemInHand`）。与「自瞄」共存：方向改写只在本模块自己调 `Fire` 的那段同步调用里生效（补丁 `Priority.Last` 且只认自己的 pending），玩家手动开的枪仍归自瞄。 |
 
-## 玩家（18）
+## 玩家（15）
 
 | 显示名 | 类 | 说明 |
 | --- | --- | --- |
-| 截肢大师 | `AmputateMaster` | 截肢小游戏瞬间完成：切到第一刀就判定断肢，后续清理流程仍由游戏执行。 |
 | 我有洁癖 | `AutoClean` | 污垢值恒为 0：血迹与脏污不会显示，也不会影响情绪与商人互动。 |
 | 自动吃喝 | `AutoEat` | 饥饿低于阈值吃食物、口渴低于阈值喝背包里的液体容器（走 `WaterContainerItem.Drink`），两个阈值独立可调。食物与液体各有一份黑白名单，界面是矿透那套「分类 → 条目 → 加入/移出/清空」选择器（分类取自 `ItemDatabase`，液体取自 `Liquids.Registry`），配置里仍存 id 逗号串、旧 INI 原样兼容；白名单为空时退回旧的自动判定，黑名单永远优先排除。 |
-| 包扎大师 | `BandageMaster` | 包扎小游戏自动推进，但**按出血量缠**：`bandageSlowAmount >= bleedAmount`（两者衰减/止血都按 1.25/s，量纲一致）即视为已覆盖，立即收手，剩下的绷带留给人手；每缠一次复判，绷带 `condition` 见底也停。「智能包扎」开关（默认开）关掉即回到旧的无脑缠。进会话时若本来就被覆盖，则一个动作都不做（不吃绷带、不叠阿片）。 |
-| 正骨大师 | `BoneMaster` | 正骨小游戏瞬间完成：打开即复位脱臼关节并关闭小游戏。 |
 | 保持心情 | `Mood` | 每帧写玩家 `Body.happiness` 底数，并额外 postfix `Body::get_totalHappiness` 直接钉住界面读到的推导值——旧版只写底数，疼痛/失血/饥饿/惊恐/洗脑各自还会打折，于是「设 100 显示 96」。关闭时还原进入前的底数。 |
 | 刷好感 | `MerchantFavor` | 把场景内商人好感度写成滑条值（每秒刷新）。量纲就是游戏自己的 `TraderScript.reputation`：**0–200**，200 是交易界面的满条与满读数（`UpdateTradeTexts` 按 `reputation / 200` 画条、文本 Clamp 0..200），默认 200。关闭时只回滚「当前值仍等于我们写入值」的商人，已失活或被游戏改过的商人保留基线。 |
 | 无昏迷 | `NoBlackout` | consciousness 恒定 100，疼痛与休克再也不会让你昏迷（死亡判定不看该值，死亡流程不受影响）。 |
 | 不倒地 | `NoRagdoll` | 玩家永不进入布娃娃状态：陷阱、爆炸冲击、休克击倒都会被忽略（死亡时仍然正常倒地）。 |
 | 隔空取物 | `Reach` | 放大交互距离（10 * 倍率，默认 3 倍）；「穿墙取物」开关额外接管 `Body::DoPickupCheck`——拖进背包走的是这条硬编码 `Distance < 10f` + Ground 层 Linecast 的路径，不接管则过不了墙。 |
-| 拔片大师 | `ShardMaster` | 拔弹片小游戏打开即完成：碎片一次性清空，小游戏自动关闭。 |
 | 无限体力 | `Stamina` | 每帧把玩家体力回填到设定值，跑跳、攻击、手摇都不再消耗。 |
 | 保持温度 | `Temperature` | 每帧把玩家 `Body.temperature` 钳在滑条值（32–41 ℃，默认 37）。体温是摄氏 Single，游戏自己按 `MoveTowards(37, 0.05)` 回归；本模块只覆盖玩家。关闭时还原进入前的温度。 |
-| 万灵药 | `Immortal` | 一次性全身治疗，成功后自动关闭。**默认只治伤**：单肢走游戏自己的 `Limb::Heal()`（肌肉/皮肤回满、骨折与脱臼计时器归零、感染/出血/疼痛/碎片清零），另补 `bandageSlowAmount = 0`，再写 21 个躯干字段（脑/血容量/血氧/血压/心率/血管/呼吸/中风/栓塞/气胸/脓毒/感染/**辐射病**/内出血/创伤/听力/爪/毁容/失明等）；**不碰**饥饿、口渴、体温、体重、精力、心情、意识、体力这些常规数值，也不拆掉药物组件。勾选「包括体重、饱食度等」才改走完整 `Body::Heal(false)`（等价旧版）。内部 Name 仍是 `Immortal`，改名会丢旧配置。 |
 | 脆皮生物 | `FragileCreatures` | 把指定生物的血量钳到 1（摸一下就死）。血量载体是 `BuildingEntity.health`（`_health < 0.5` 才判死，所以写 1 不会自杀，之后任何伤害必死）；每 0.5s 只往下钳、绝不抬高，`indestructible` 跳过。选择器按「动物 / 其他实体」分组，候选取自当前场景真实存在的实体；**名单为空 = 没有目标**（清空即停止钳制）。所有被钳实体都会按 `InstanceID` 记录钳制前原值，并在「清空名单 / 移出名单 / 实体销毁 / 关闭模块」四条路径上立即写回、写回后从字典移除（幂等）。商人带 `TraderScript` 时下限取 200.01：它的脚本以 `health >= 200` 判存活（`TraderScript::OnWillRenderObject` IL_0869-0879），钳到 1 会直接进尸体分支。 |
 | 永不耳鸣 | `NoTinnitus` | 三处一起压：每帧把 `Body.hearingLoss` 清零（它经 `HandleAmbientSound` 换算成 `SoundCutoff` 低通，是「闷响」的来源）、把 `PlayerCamera.globalMuteTime`（爆炸致聋计时，按 -15 dB/s 压全局音量）清零、吞掉 `Sound.Play("tinnitus")` 这一个音效字符串（全程序集只有 3 个播放点）。 |
-
-| 抗辐射 | `Radiation` | 把玩家辐射钳到滑条值，单位就是界面上的 **gy**（0–30，默认 0）。内部 `Body.radiationSickness` 是 0–100，`WoundView::UpdateView` 里乘 0.3 再格式化成 `{0:0.0}gy`，所以写入是 `gy / 0.3`；游戏拿**原字段**判闪红——`radiationSickness` > 25（界面约 7.5gy）就闪红（`WoundView::UpdateView` IL_0c78-0c84：ldfld radiationSickness / ldc.r4 25 / cgt），30gy（= 100）才是满格。关闭时还原进入前的值。 |
 | 小狗抖水 | `Wet` | 每帧把玩家 `Body.wetness` 归零：湿透会让体温按 `wetness * 0.001` 每帧掉、材质 `_Wetness` 变湿、滴水粒子变多，归零后一并消失。关闭时还原进入前的值。 |
+| 无中生有 | `Conjure` | 默认**关**：手持配方的材料不足时仍按游戏自己的 `Recipe.GetItemsForRecipeThorough` 产出成品——缺料只补空位，空槽不扣任何东西，产物只生成一次（连点不会刷出多份）。 |
+| 人生修改器 | `LifeEditor` | 默认**关**：躯干 21 个字段（源自 `BodyFields.Rows`）+ 每个肢体 9 个字段 + 负面状态 + 技能经验，滑条/数值写回前按游戏自己的 `Clamp` 值域钳制；工具条有「全部治疗」「满血」「清空负面」「重置为默认」。窗口是 `LifeEditorWindow`，只在游戏内生效。 |
+| 忍者 | `Ninja` | 默认**关**：炮塔/枪雷在被扫描前先压掉 `beepTime`/`didBeep`，让它们直接走「已发现」分支；地雷/电圈/捕兽夹在触发入口判定碰撞体属于玩家才吞。已知例外：`CeilingTurret` 没有「是否玩家」分支。 |
+
+## 医疗（7）
+
+| 显示名 | 类 | 说明 |
+| --- | --- | --- |
+| 截肢大师 | `AmputateMaster` | 截肢小游戏瞬间完成：切到第一刀就判定断肢，后续清理流程仍由游戏执行。 |
+| 抗干扰 | `AntiDisturb` | 掐掉 `Body::BrainControlReverse` 协程（返回空协程），脑外伤引发的画面镜像与操作反向一起消失；默认**关**。 |
+| 包扎大师 | `BandageMaster` | 包扎小游戏自动推进，但**按出血量缠**：`bandageSlowAmount >= bleedAmount`（两者衰减/止血都按 1.25/s，量纲一致）即视为已覆盖，立即收手，剩下的绷带留给人手；每缠一次复判，绷带 `condition` 见底也停。「智能包扎」开关（默认开）关掉即回到旧的无脑缠。进会话时若本来就被覆盖，则一个动作都不做（不吃绷带、不叠阿片）。 |
+| 正骨大师 | `BoneMaster` | 正骨小游戏瞬间完成：打开即复位脱臼关节并关闭小游戏。 |
+| 万灵药 | `Immortal` | 一次性全身治疗，成功后自动关闭。**默认只治伤**：单肢走游戏自己的 `Limb::Heal()`（肌肉/皮肤回满、骨折与脱臼计时器归零、感染/出血/疼痛/碎片清零），另补 `bandageSlowAmount = 0`，再写 21 个躯干字段（脑/血容量/血氧/血压/心率/血管/呼吸/中风/栓塞/气胸/脓毒/感染/**辐射病**/内出血/创伤/听力/爪/毁容/失明等）；**不碰**饥饿、口渴、体温、体重、精力、心情、意识、体力这些常规数值，也不拆掉药物组件。勾选「包括体重、饱食度等」才改走完整 `Body::Heal(false)`（等价旧版）。内部 Name 仍是 `Immortal`，改名会丢旧配置。 |
+| 抗辐射 | `Radiation` | 把玩家辐射钳到滑条值，单位就是界面上的 **gy**（0–30，默认 0）。内部 `Body.radiationSickness` 是 0–100，`WoundView::UpdateView` 里乘 0.3 再格式化成 `{0:0.0}gy`，所以写入是 `gy / 0.3`；游戏拿**原字段**判闪红——`radiationSickness` > 25（界面约 7.5gy）就闪红（`WoundView::UpdateView` IL_0c78-0c84：ldfld radiationSickness / ldc.r4 25 / cgt），30gy（= 100）才是满格。关闭时还原进入前的值。 |
+| 拔片大师 | `ShardMaster` | 拔弹片小游戏打开即完成：碎片一次性清空，小游戏自动关闭。 |
 
 ## 移动（12）
 
@@ -60,7 +70,7 @@
 | 不脚滑 | `NoSlippery` | 站在冰面等 slippery 方块上不再打滑（清除游戏每帧算出的 slippery 状态）。液体造成的打滑不受影响。 |
 | 移动速度 | `Speed` | 按倍率同时放大水平加速度与游戏限速（只放大加速度会被限速夹回）。仅玩家生效。 |
 
-## 视觉（12）
+## 视觉（13）
 
 | 显示名 | 类 | 说明 |
 | --- | --- | --- |
@@ -76,8 +86,9 @@
 | 状态栏 HUD | `StatusHud` | 常驻小面板，实时显示体力、体温、饥饿/口渴、意识、疼痛、出血速度（升/分，`totalBleedSpeed` > 0.06 闪红）、辐射（gy，`radiationSickness` > 25 即约 7.5gy 时闪红）、智力、当前层数、本层剩余时间以及血量；0.5s 节流，缩放 0.6–2.5，位置可拖动（仅在 GUI 可见时），剩余时间在 `maxTimePerLayer == 0` 的层不显示。鼠标靠近时（与拖动命中同一坐标判据）0.12s 内淡到 0.25，GUI 打开期间保持不透明。 |
 | 注射剂量 HUD | `InjectionHud` | 第一行「{剩余}/{总量}mL」（总量 = 这支注射器注射前的液体总量，剩余 = 总量 − 本次已注入），第二行「已注射：」，之后每种药剂一行「药剂名：XXmL」。注射小游戏一打开就显示（`MinigameBase.main.currentMinigame is SyringeMinigame`），没注射时是 `0.0/总量mL`；鼠标靠近时整体淡出到 0.25。观察点是 `WaterContainerItem::Inject` 的 Prefix（Postfix 太晚——`Drain` 已清空栈），用游戏自己的 `CalculateDrain(amount)` 读分摊结果：满速小游戏是 `mult * 80`（80 ml/s），`Liquids.Registry[liquidId].injectable` 为真才计入。药剂名走 `Locale` 本地化，取不到才退回 liquidId。 |
 | 轨迹预测 | `Trajectories` | 拿枪时与真实弹道同源：起点 = `GunScript.barrel.transform.position`（游戏 `Fire` 里的 `pos`），方向 = `(transform.right + transform.up * Random.Range(-1,1) * verticalSpread) * sign`，终点 = 沿该方向第一处 Ground 命中；霰弹枪按 `atan(verticalSpread)` 画半圆散射扇形（两条边线就是 rand=∓1 的那两颗弹丸），颜色可配。手持可投掷物时用游戏自己的 `Body.ThrowVelocity` + `Physics2D.gravity` 做欧拉积分（步长取 `Time.fixedDeltaTime`，限制 0.0001–0.05s）——弧线随按住时间变远、落点画圈，可继续 1–4 段反弹（每段衰减）。起点用手持物品自身的 `transform.position`（槽锚点在身体中心偏下，用它会让整条弧线看起来偏上），碰撞层含 Ground/Wall/BlockGround/BuildingHit；枪械与空手仍是直线射线。 |
+| 杀意感知 | `KillSense` | 默认**关**：把陷阱真实的攻击判定范围画出来，而不是凭感觉画个圈。钟乳石/冰锥/碎颅者 = 向下 40m 射线（`StalactiteDropper`，`DropReach`）；尖刺 `SpikeStabberScript` = 向上 6m；炮塔 = 200m 且被 Ground 层截断；顶置炮塔沿 `-lowerGun.up` 实时跟着炮管转；枪雷 = 1m 扳机 + 200m 弹道；地雷 = 12m 爆炸圆；音波炮 = 径向 + 视线（不是扇形）；辐射 = 按 `radAtZero` 算等剂量线 `R = sqrt(max(1, radAtZero/0.1))/0.3` 画虚线。不画的：BearTrap/FanTrap/Sawblade/LaserDrone/Coil/活塞/弹跳板/BarbedFence/GroundGlass/Geyser/GrabberPlant（脚本内没有距离字段）。 |
 
-## 世界（9）
+## 世界（11）
 
 | 显示名 | 类 | 说明 |
 | --- | --- | --- |
@@ -88,23 +99,28 @@
 | 强制保存 | `ForceSave` | 点一次「保存并返回主菜单」（二次确认 3 秒内有效）：按游戏自己的存档流程 `SaveGame()`（同步单存档，`save.sv`）并在保存前把 `biomeDepth` 临时减 1 复刻 `ConsoleScript` 的存盘口径，然后 `PlayerCamera::ToMainMenu()` 回主菜单。刻意不用 `WorldGeneration::SaveAndExit()`（它改掉落/陷阱稀有度、写 `PlayerPrefs` 最深层、还发技能经验）。第 9 层及以后拒绝保存（与游戏一致）。 |
 | 讲价高手 | `Bargain` | 交易界面打开时自动逐次讲价，讲价次数停在惩罚阈值之前（`TraderScript::TryHaggle` 里 `haggleAmount >= 8` 开始扣好感，界面按钮硬门槛是 `< 10`，模块取 7）。每一步都用游戏自己的 `ValueMultiplier()` 实测价格倍率，倍率没变好就回滚并停手；遇到食人族商人（character == 2 会转为「咬人」分支）直接拒绝。每 0.25s 推一步。 |
 | 超级矿工 | `SuperMiner` | 近战挖方块时放大结构伤害（只对玩家自己出手生效；最低结构伤害 >0 时徒手也能破方块）。 |
-
 | 大扫除 | `BigCleanup` | 按半径（1–100m，默认 20）清理指定 id 的物品（默认 `casing` 弹壳），目标用分类/条目选择器挑（分类走 wiki 物品库）；两步确认（解锁 → 立即清理），点击时只做一次 `Item::allItems` 快照 + 距离判定，跳过玩家携带物（parent 上溯命中玩家即跳过），销毁走 `Object.Destroy` 而不是容器破裂（后者会把内容撒到地上）。 |
-
 | 寻路 | Baritone | 2D 网格 A*：中键呼出快速导航（底部 / 顶部 / 物品 / 生物 / XY / 停止），终端也接受 #goto x y、#top、#bottom、#item 名字、#entity 名字、#stop、#help。只算路与绘制，不替你移动。世界侧用物理采样（Physics2D.OverlapBox 打 Ground 层，按格缓存）判断放得下 / 站得住 / 有藤蔓 / 有水；玩家碰撞箱取运行期 col.size（蹲伏高 = 高 × 0.5），起点格是脚底所在格。跳跃上限用能量法 v²/(2g)×0.9 从 actualJumpSpeed 与 rb.gravityScale 反推，不信设置里的格数。搜索按每帧节点预算 2500 + 总节点 300000 + 2ms 时间片分帧推进，找不到完整路径时给 best-so-far 的部分路径（虚线）。玩家离开已规划路径后会自动按同一目标重算（默认开：普通 0.4s 冷却，上次无解则 3s），搜索进入终态时弹一条「找到 / 部分 / 无路径」提示；中键热键默认 F9：K 会同时呼出游戏自带的「部位选择轮盘」并把面板挤掉（实机确认），所以默认避开 K；热键被绑成 None 时退化成 Mouse2。三轮补充：顶部/底部改成「整行」目标（GoalRow，行内任意一格站得住就算到达，行是往里扫出来的可站行），不再锁玩家所在列的一个点；起点格放不下或站不住时自动吸附到 8 格内最近的可站格并记日志（站在空投箱这类非 Ground 物体上不再「展开 1 节点就失败」）；挖掘带固定惩罚（3 格挖边 80 代价 vs 绕行 15 格 15.3）并且可以整体调倍率，每格单价还按方块耐久（BlockInfo.health / 基准 60，夹 0.25–20 倍）折算，硬岩更贵、软土更便宜（权重滑条 0 = 回到每格同价）；水里新增「出水」边：水面那格是空气且站得住时，可以直接游上去爬上岸（以前水里 canJump 为假、游泳边只连液体，玩家会被困在水池里）；站在已挖开的洞里不再要求落脚才允许继续下挖（修「离空气还差一格就停」）；挖穿地板后如果下面是空洞，会直接落进去并接回走路（修掉「一挖就停不下来」）；挖开总量只提示不吞路径，超出上限时仍画虚线路径；一条路径最多挖开 12 格（设置可调，0 = 不限），超了整条作废并提示「需要挖开 N 格，超过上限」——防的是「盾构机式」一路挖到底；新增「最大横向跳跃距离」（1–8 格，默认 3）允许路径跨过空隙，起跳与落点都要站得住、空中不穿墙，跳不跳得过另说；危险源按半径 2 格标注（本格满额、邻圈半额，炮塔/地雷/辐射的实际影响范围大于一格），倍率滑条上限 40；新增「避开危险区域」（默认开，陷阱/敌对/尸体/岩浆按 4 倍系数加价，玩家脚下恒 0）；断崖处画淡色 ▲/▼ 提示爬升/落下（不保证安全）。二轮补充：物品/生物目标默认跟随同类（到达后自动改寻最近的未到过同类，半径 1–3 格，无候选则停止并提示）；路径按屏幕矩形裁剪后绘制（不再出现只画一小段），可挖方块额外画橙色框（默认关；开启后除水平掘进，还允许从地板往下挖、以及在已挖出的洞里继续向左右/向下掘进，落点按"挖开后的几何"算，因此是乐观边）；移动集新增贴墙下滑与蹬墙跳；面板自身的滚轮受「界面设置 · 滚轮反转」控制；面板底部有一行可直接输入 # 命令（游戏自带终端里输入 # 会被它自己的解析吃掉）。 |
+| 无视距离放置 | `NoPlaceLimit` | 废料 / 脚手架 / 攀爬绳这类 placeable 物品不再被硬编码的 5 单位落点卡住：接管 `Body::UseItemInHand`（只对玩家 + 手中 placeable），落点改用 `targetLookPos`，预览方块用 Postfix 跟到同一落点；不改 `WorldGeneration::SetBlock`，也不放行地形合法性（`GetBlock > 0` 仍然拒绝）。「含攀爬绳」开关默认开。 |
+| 存档修改器 | `SaveEditor` | 默认**关**，且**只在主菜单可用**：直接读写 `%persistentDataPath%/save.sv`（gzip + JSON + ASCII），压缩/解压走游戏自己的 `SaveSystem.Zip/Unzip`。页签覆盖身体 36 项 / 技能 15 项 / 肢体 12×15 / 物品 4×N / 世界 14 项。写回前自动备份 `.bak`，写完回读校验，不一致自动回滚。游戏内禁用（判据：`HudLayer.InGame` 为假、world 不存在、没有玩家身体，排除暂停菜单）。非 ASCII 名字写成 üXXXX 转义，绕开游戏写档只认 ASCII 的缺陷。面板 `SaveEditorPanel` 挂在 HUD 层。 |
 
-
-
-## 杂项（6）
+## 杂项（7）
 
 | 显示名 | 类 | 说明 |
 | --- | --- | --- |
 | 切换语言 | `LanguageSwitch` | 列出磁盘 `Lang` 目录里的语言文件，点「切换」让游戏自己重载场景并应用该语言。 |
 | 刷物品 | `SpawnItem` | 分类 → 物品 → 数量 → 「生成」：用 `Utils.Create` 在玩家脚下生成并补满状态与弹药，注册由 `Item::Start` 自动完成。分类与顺序按 wiki「物品分类清单」（医疗/药品/食物/液体/容器/工具/实用物品/废料/其他/不可获取），300 个物品 300/300 命中，游戏内部 category 只在漏项时兜底。 |
+| 刷生物 | `SpawnCreature` | 万物皆可刷：左栏搜索 + 列表、右栏明细（可滚动）、耐久滑条 + 「添加」、已添加列表逐行 ✕ 删除，底部「到指针」/「确认」，窗口可拖拽、可拉尺寸、记位置。生成走 `Utils.Create(String)`，生物 id 就是预制体名（与游戏 `spawn` 命令同一约定），名单来自 `Resources.LoadAll("")` 按 `Body` / `BuildingEntity.animal` 过滤（当前实测 12 个预制体）——所以新版本多出来的生物不用改代码也会出现。刷物品复用同一个窗口（`PickerWindow`）。 |
 | 无视智力 | `IgnoreIntelligence` | 把玩家 `Skills.INT` 抬到设定值，绕过配方可见性/识别/阅读/撬锁等级等智力门槛；关闭时若游戏未自行改动则还原原值。开启期间**吞掉玩家本体的 INT 经验**（`Skills::AddExp` prefix）：钉住的等级再升级没有意义，而升级链在 41 级以上会溢出成死循环（见限制表）。另用 `UpdateExpBoundaries` postfix 修补已溢出的负阈值。 |
 | 查找 | `Search` | 按关键词在屏幕上高亮匹配的物品与生物（匹配合成标签、prefab 名、`ItemInfo.fullName`、`Item.id`、`Item.label`，并借 `LocaleAliases` 用 Lang 目录的双语对照做跨语言匹配，于是中文安装下输入 Ripped dressing / Bruise kit 也能命中；敌对实体走 `EntityCache.Hostiles`，所以搜「暗影爬行者」也能命中）；另有关注列表（分类 → 条目 → 加入/移出/清空，与矿透同一套选择器；类目含物品各分类 + 生物/实体 + 陷阱 + 容器 + 水晶），关注项不依赖关键词恒显示，也可以用「物品分类 → 物品」两级下拉直接选出目标；屏幕外目标画屏幕边缘三角箭头 + 距离（上限默认 8）。结果直接画在 HUD 上。 |
-| 音响 | `SoundPlayer` | 枚举游戏内音效（实测 485 个）并用 `Sound.Play` 在世界坐标播放，二维声道、无衰减。 |
+| 音响 | `SoundPlayer` | 本地音乐播放器（不再是「枚举游戏内置音效」）：支持 wav / ogg / mp3（游戏自身也只认这三种），扫描 `%USERPROFILE%\Music\LiveMusic`（设置里可改），播放器窗口 `MusicWindow` 可拖拽并记忆位置。歌词走游戏公开的 `Body.talker.Talk(...)` 通道；角色昏迷 / 脑损伤 / 过场时该通道不可用，降级为自绘 HUD 字幕条，并在窗口里写明降级原因（游戏没有 `Subtitle`/`Caption` 类型，`AsmScan` 穷举为 0）。LRC 支持一行多时间标签、`[offset:±ms]`、增强型逐字标签（剥样式保留整行）；双语按 `L.Language` 选 `.zh.lrc`/`.en.lrc` 或 `stem.json` 的双字段，缺失时回退并标记。 |
 | 矿透 | `Xray` | 按方块 id 列表（默认 `34,35`）在半径内高亮方块并画屏幕边缘箭头（箭头与「查找」共用 `HudArrow`）。数据源是游戏自己的 `WorldGeneration::GetBlock` + `BlockInfo`，0.5s 刷新，换图自动失效重扫。 |
+
+## 自定义（1）
+
+| 显示名 | 类 | 说明 |
+| --- | --- | --- |
+| 自定义 | `CustomRules` | 默认**开**：不写代码的规则引擎——触发条件 15 种 + 动作 10 种，外加冷却、剂量、部位参数；规则存在 `BepInEx/config/Live/custom.json`，改动即时生效，编辑器（`CustomRulesWindow`）里还带「立即测试」。 |
 
 ## 已知限制与待实机验证
 
@@ -119,7 +135,6 @@
 | 视野 | 正交相机靠换算 `orthographicSize`：**它同时是地图边界钳制依据**，拉大后能平移到的地图边缘反而收窄、也可能看到地图外。若主相机挂着 `PixelPerfectCamera`（会在自己 LateUpdate 重写 size），模块按类型名反射禁用它。 |
 | 刷好感 | 只写 `TraderScript::reputation`，界面读数还要减去 `(100 - consciousness) * 0.5`，所以商人昏迷时显示偏低。注意：`TraderScript::Start` 本就把 reputation 写成 100，**从未见面的商人天生 100%**，那不是模块写的。 |
 | 自动吃喝 | 吃靠分类字符串 `category == "food"`（游戏改版即失效）；喝不走分类（水壶 category 是 "custom"），改按 `AmountOf("water") > 0` 找。`Body::Eat` 内部会 `DropItem(2)`（游戏原有行为）。 |
-| 包扎大师 | 每次缠绕让 `Painkillers.opiateAmount += 0.1037`（游戏原值），所以每帧次数过高会阿片过量；现默认 1 次/帧并加会话阿片上限（≈1.556，约一次完整手动包扎），仍可能把 `limb.pain` 压成负数。 |
 | 血条 | 血量 = `min(brainHealth, 各 Limb 的 skinHealth/muscleHealth)/100`，不是 `bloodVolumePercentage`（后者 IL 是 `0.5 + bloodVolume/200`）。 |
 | 雷达 | 数据源是 `Live/Modules/Render/EntityCache.cs` 的分层快照（Items / Bodies / Hostiles / Traps / Containers / Crystals），统一 0.5s 节拍（`EntityCache.RefreshInterval`，`EntityCache.cs:41`）：物品层读游戏自带的 `Item.allItems`，其余层由 `FindObjectsOfType` 只在 `Ensure()` / `EnsureHostiles()` / `EnsureTraps()` 里按该节拍扫一次，绝不每帧扫场景；陷阱层是 `FindObjectsOfType<BuildingEntity>` + 两道行为判据（`EntityCache.cs:230-234`），不再是 8 类类型白名单。携带中的物品仍留在 `Item.allItems` 里（拾取只是 SetParent），已单独过滤。 |
 | 超级矿工 | 只放大**玩家自己** `Body::Attack` 的 `structuralDamage`；不补 `WorldGeneration::DamageBlock`，否则炮塔与 AI 的破坏也一起变大。 |
@@ -127,7 +142,7 @@
 | 自瞄 | 只对玩家开的枪生效，判据两条：`FireInfo.ignoreBody` 为真，且这一枪确实在玩家自己的 `GunScript::Fire` 调用栈里（`AimFireGunPatch` 登记、finalizer 清除，`Aim.cs:645-649`）。旧版「枪口距持枪手 ≤3m」已从判据里删除，只留常量 `LegacyMuzzleRange`（`Aim.cs:156`）在每弹种首次开火时打一条对照取证（`NoteMuzzle`）。候选 = `Hostiles` + `Traps`；「瞄准陷阱」默认开。瞄点取 `Collider2D.bounds.center`（员工的视觉在子物体、可命中盒在根上，旧代码朝头顶 +1.2m 会从头上掠过），视线判定只被 Ground 挡且有两处豁免：命中点距瞄准点 0.35m 内（`LineTolerance`，`Aim.cs:293`，天花板炮塔贴着的安装面），命中物属于目标自己的层级（`Owned`：本体/子物体/父链，`Aim.cs:333-337`，暗影爬行者整只在 Ground 层）。 |
 | 雷达/ESP 拖动 | 只在 GUI 可见时可以拖动，避免把左键漏给游戏。 |
 | 切换语言 | `Locale.ChangeLanguage` 会 `SceneManager.LoadScene(当前场景)` 整场景重载；重载期间屏幕会黑一下，属游戏自身行为。 |
-| 音响 | 音效列表来自 `Resources.LoadAll`（`Sounds` 与 `Sounds/music` 两目录），子目录是否递归未定论；按 `AudioClip` 重载播放以免 `clip.name` 丢目录前缀。 |
+| 音响 | 只认 wav / ogg / mp3（游戏自身也是这三种）；歌词优先走游戏自己的对话通道，角色昏迷 / 脑损伤 / 过场时游戏侧通道不可用，改画自绘 HUD 字幕条，窗口里会写明降级原因。增强型 LRC 的逐字标签只剥掉，不逐字高亮。 |
 | 无视智力与卡死 | 真正会卡死主线程的是**升级循环**，不是配方：`Skills::CheckForLevelUp` 是 `while (expINT >= maxINT) { INT++; UpdateExpBoundaries(); }`，而 `maxINT = GetExperienceForLevel(INT+1)` 在 41 级以上溢出 int（42 级入场经验 5.6e9），Mono 的 float→int 越界得 `int.MinValue` ⇒ 条件恒真、主线程同步死循环（`OnUpdate` 停摆，看门狗也不会打印）。触发入口都是 `Skills::AddExp(2, …)`：跳层 +80、蓝图 +25、纳米机 +200、合成 +10、PDA +35、讲价 +2.5。 |
 | 刷物品 | 依赖 `Item::GlobalItems` 的 Key 作 `Resources` 路径；生成表 243 个 Key、建库 300 条（含重名与别名）。分类显示名与顺序取 wiki（内部 key 仍是游戏 category）；生成的物品不在自动拾取白名单里。 |
 | 查找 | 生物没有名字字段（`types 'Character|Animal'` TOTAL=0），所以生物用合成标签显示。屏幕外目标改画屏幕边缘三角箭头 + 距离，箭头数量上限可调（默认 8）。 |
@@ -150,7 +165,6 @@
 | 永不耳鸣 | 吞的是 `Sound.Play("tinnitus")` 这一个字符串；若耳鸣还由别的 clip 名或常驻 `AudioSource` 表现则漏网（程序集里只有这 3 个播放点，暂判覆盖）。 |
 | 注射剂量 HUD | 显示的是「这一支注射器本次注射的消耗」；量纲是 ml（满速小游戏 80 ml/s，单次注射另有两处 50 / 33.334）；多种药剂按栈内比例分摊，所以「合计」等于本次实际消耗，各行相加可能有浮点误差。只在注射界面打开且 `WaterContainerItem::Inject` 被调用时记录。 |
 | 脆皮生物 | 只钳 `BuildingEntity.health` 且只往下钳；未激活/远处的实体最迟 0.5s 才被钳，之前那一小段是正常血量。名单里的 id 是 prefab 键（`BuildingEntity.id`），显示名是 `Locale.GetBuilding(id)`。 |
-| 万灵药 | 默认路径不写饥饿/口渴/体温/体重/精力/心情，也不 Destroy 药物组件；骨折由游戏自己的 `Limb::MendBone` 收尾时会 `happiness += 5` 并解锁成就 `GOODASNEW`，这是游戏逻辑不是本模块写的。 |
 | 寻路 | ① 不自动移动，只画路径（用户明确要求）。② 顶部 / 底部不是世界边界那一行——边界通常是实心岩石，取 maxY-1 会永远无路径；实现改为沿玩家所在列找第一个放得下且有落脚面的格。③ 游戏没有浮力/游泳物理（buoyancy/swim/density 全程序集 0 处），涉水只是按液体格加价。④ 没有梯子（str ladder 零命中），可攀爬物只有藤蔓/绳索（Climbable 组件）。⑤ 未移植 Baritone 的 Parkour/斜跳组合与执行器；对角走默认关。⑥ 物理接触间隙实测 0.12（脚底比格底高 0.12），Fits 必须抬起这个间隙，否则所有落脚点都会被判成放不下。⑦ 挖方块只是标记：算法会把「挖开这 1–3 格」算进路径并画橙色框，但不会替你挖（默认关）。⑧ 搜索失败/部分成功时日志有摘要（nodes / cells / best / dist / 四方向 solid-fits-foot 计数），判据过严或地形无路都靠它区分。
 | 跳层 | 90 秒超时只在「世界没在生成」时释放 `doingRegen`；若 `generatingWorld` 仍为真说明游戏侧真卡住，模块只能提示退主菜单，强行放行会让物理拿空世界跑。 |
 | 自瞄门禁 | 现在的判据是「这一枪在玩家自己的 `GunScript::Fire` 调用栈里」，不再看枪口到手心的距离；每弹种首次开火会打一条 `[Combat]` 日志（枪口→瞄准枢轴的距离、弹丸数、散布），实机一次即可核对。射线只终止于 Ground 层（`TurretScript::Shoot` IL_0302-0317），Body/Limb/Descriptor 命中只扣血不挡弹。 |

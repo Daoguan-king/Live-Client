@@ -25,7 +25,7 @@
 | 不建议 | 1 |
 | **合计** | **47**（视觉 12 / 移动 6 / 玩家 11 / 战斗 7 / 世界 5 / 杂项 6）——这是**本清单的候选条目数**，不是模组已实现的模块数（后者见下） |
 
-代码里已实现的模块数（`Live/Modules/**/*.cs` 中 `: ModuleBase` 与 `: Live.Core.ModuleBase` 两种继承写法各计一次，共 66 个）：战斗 10 / 玩家 18 / 移动 12 / 视觉 12 / 世界 8 / 杂项 6 = **66**。分类取自各模块的 `Category` 属性，不是文件所在目录（`Modules/Player/InjectionHud.cs` 声明的是 `ModuleCategory.Render`，`InjectionHud.cs:146`）。复现：`grep -rn ': *ModuleBase' Live/Modules/ --include=*.cs | wc -l`（50）+ `grep -rn ': *Live\.Core\.ModuleBase' Live/Modules/ --include=*.cs | wc -l`（16）= 66。
+代码里已实现的模块数（`Live/Modules/**/*.cs` 里每个模块类的 `Category` 属性计一次，共 78 个）：战斗 12 / 玩家 15 / **医疗 7** / 移动 12 / 视觉 13 / 世界 11 / 杂项 7 / **自定义 1** = **78**。分类取自各模块的 `Category` 属性，不是文件所在目录（`Modules/Player/InjectionHud.cs` 声明的是 `ModuleCategory.Render`，`InjectionHud.cs:146`）；枚举顺序就是 GUI 分组顺序：Combat, Player, Medical, Movement, Render, World, Misc, Custom（`Live/Core/ModuleCategory.cs:20-27`）。**医疗**与**自定义**是 1.3.0 新增的两个分类：医疗收纳小游戏与治疗类（6 个模块从「玩家」迁入，配置段名不变，旧配置不丢），自定义是参数化规则引擎（1 个模块 + `BepInEx/config/Live/custom.json`）。复现：`grep -rho 'ModuleCategory\.[A-Za-z]*' Live/Modules --include=*.cs | sort | uniq -c` → Combat 12 / Player 15 / Medical 7 / Movement 12 / Render 13 / World 11 / Misc 7 / Custom 1，合计 78。
 
 ---
 
