@@ -95,7 +95,7 @@ namespace Live.Modules.World.Path
             _cmd.Focus = false;
             _cmd.Text = "";
             _entitiesBuilt = false;   // 每次打开都按最新快照重建生物列表
-            HudLayer.WantsInput = true;
+            HudLayer.RequestInput(this);
         }
 
         /// <summary>关闭并复位输入闩；重复调用无副作用（模块禁用 / 场景切换都走这里）。</summary>
@@ -109,7 +109,7 @@ namespace Live.Modules.World.Path
             _x.Text = "";
             _y.Text = "";
             _cmd.Text = "";
-            HudLayer.WantsInput = false;
+            HudLayer.ReleaseInput(this);
         }
 
         public bool Visible

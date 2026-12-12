@@ -1,0 +1,1467 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Reflection;
+using Live.Core;
+using Live.GUI.Hud;
+using Live.Modules.Player;
+using UnityEngine;
+using UGUI = UnityEngine.GUI;
+using GD = Live.GUI.Draw;
+
+namespace Live.GUI
+{
+    /// <summary>
+    /// 人生修改器窗口（「玩家」分类的 LifeEditor 模块）：把玩家全部可调属性与器官做成一个可编辑窗口。
+    ///
+    /// 骨架照 DebugPanel（<see cref="DebugPanel"/>）：
+    ///   · 视觉 = Theme 尺寸 + Draw 原语 + GuiStyles，没有第二套样式/控件库；
+    ///   · 输入 = Open() 置 HudLayer.WantsInput、Close() 复位，Plugin.SyncInputLock 随即阻断游戏键鼠；
+    ///   · 打开时只登记「下一帧收起 ClickGUI」的意图，由 HUD 层执行（DebugPanel.cs:87-91 同一做法）；
+    ///   · 绘制异常一律 Close() + 只记一条日志，绝不让输入闩停在 true。
+    /// 额外加了拖拽与位置记忆（同 GuiWindow.HandleEvents 的 MouseDrag 写法）。
+    ///
+    /// 数据来源（不另造表）：
+    ///   · 躯干 21 项 = Live/Modules/Player/BodyFields.cs:100-123 的 Table（名字/Kind/OnlyWhenAlive/默认值都从那里读，
+    ///     本文件只补「编辑器安全区间」，见 Spec() 的逐行注释）；写入方式沿用同一个 FieldInfo + 类型对账 + 单字段失败不拖垮整体。
+    ///   · 器官 = Body::limbs 的每个 Limb，字段取自 Limb::skinHealth/muscleHealth/infectionAmount/pain/bleedAmount/
+    ///     infected/dislocated/broken/splinted（AsmScan members ^Limb$ 复核）。
+    ///   · 技能与经验 = Body::skills 的 Game.Skills::STR/RES/INT（Int32）与 expSTR/expRES/expINT（Single），
+    ///     等级上限取 Skills::GetExperienceForLevel 的分段（10/20/30 三个折点，见该方法的 IL）。
+    ///
+    /// 安全：
+    ///   · 未进入游戏（PlayerCamera.main/body 为空）只画提示，一个字段都不写；
+    ///   · 玩家已死亡同样拒绝写入（Body::alive 就是「脑健康 &gt; 0」，把脑健康写回 100 会把尸体判定翻回活着）；
+    ///   · 写入前按 [Min,Max] 钳制并取整，越界每个字段只记一条日志；每次写回/每个工具条动作各汇总一条日志。
+    /// </summary>
+    internal sealed class LifeEditorWindow : IHudElement
+    {
+        /// <summary>窗口宽基准（× Theme.Scale，与 DebugPanel.WidthBase 同一约定）。</summary>
+        private const float WidthBase = 520f;
+
+        /// <summary>窗口高基准（× Theme.Scale），实际取它与屏幕高的较小值。</summary>
+        private const float HeightBase = 620f;
+
+        /// <summary>自动刷新间隔（秒）：只在「自动刷新」开着时按这个节奏重读游戏数值。</summary>
+        private const float RefreshInterval = 0.5f;
+
+        private const float LabelFraction = 0.36f;
+        private const float ValueFraction = 0.16f;
+        private const float ButtonFraction = 0.16f;
+
+        /// <summary>唯一实例：模块只拿它做 Open/Close，不构造第二份状态。</summary>
+        internal static readonly LifeEditorWindow Instance = new LifeEditorWindow();
+
+        /// <summary>「自动刷新」开关（模块的 BoolSetting 写入；默认开）。</summary>
+        internal static bool AutoRefresh = true;
+
+        // ───────────────────────────── 行 / 分组模型 ─────────────────────────────
+
+        /// <summary>一行 = 一个可编辑字段。读写都是一次反射调用，钳制/取整/日志在写入方统一处理。</summary>
+        private sealed class Row
+        {
+            internal string Key;
+            internal string FieldName;
+            internal string LabelKey;
+            internal string Suffix;
+
+            internal bool IsBool;
+            internal bool ReadOnly;
+            internal bool OnlyWhenAlive;
+
+            internal float Min;
+            internal float Max;
+            internal int Decimals;
+
+            /// <summary>动态上界（技能经验：随等级行的待写值变化），null = 用 Max。</summary>
+            internal Func<float> MaxFn;
+
+            internal Func<float> ReadFloat;
+            internal Action<float> WriteFloat;
+            internal Func<bool> ReadBool;
+            internal Action<bool> WriteBool;
+
+            internal float DefaultFloat;
+            internal bool DefaultBool;
+
+            internal float Pending;
+            internal bool PendingBool;
+            internal float Live;
+            internal bool LiveBool;
+            internal bool Dirty;
+
+            internal float MaxValue
+            {
+                get
+                {
+                    if (MaxFn == null) return Max;
+                    try { return MaxFn(); }
+                    catch (Exception exception)
+                    {
+                        PlayerLog.Once("LifeEditor.max." + Key, exception);
+                        return Max;
+                    }
+                }
+            }
+
+            internal void Read()
+            {
+                if (IsBool)
+                {
+                    LiveBool = ReadBool != null && ReadBool();
+                    if (!Dirty) PendingBool = LiveBool;
+                    return;
+                }
+
+                Live = ReadFloat == null ? 0f : ReadFloat();
+                if (!Dirty) Pending = Live;
+            }
+        }
+
+        /// <summary>一个分组：躯干 / 器官（其下每个 Limb 一个子分组）/ 负面状态 / 技能与经验。</summary>
+        private sealed class Section
+        {
+            internal string Key;
+            internal Func<string> TitleFn;
+            internal readonly List<Row> Rows = new List<Row>();
+            internal readonly List<Section> Children = new List<Section>();
+
+            internal string Title => TitleFn == null ? string.Empty : TitleFn();
+        }
+
+        /// <summary>一次写入操作的计数：汇总成一条日志，不逐字段刷屏。</summary>
+        private sealed class Op
+        {
+            internal int Written;
+            internal int Clamped;
+            internal int Skipped;
+        }
+
+        /// <summary>编辑器安全区间（BodyFields 表只给默认值，区间取游戏自己的 Clamp/阈值，逐行注明出处）。</summary>
+        private struct Spec
+        {
+            internal readonly string LabelKey;
+            internal readonly float Min;
+            internal readonly float Max;
+            internal readonly int Decimals;
+            internal readonly string Suffix;
+            internal readonly float Default;
+
+            internal Spec(string labelKey, float min, float max, int decimals, float @default, string suffix = "")
+            {
+                LabelKey = labelKey;
+                Min = min;
+                Max = max;
+                Decimals = decimals;
+                Default = @default;
+                Suffix = suffix;
+            }
+        }
+
+        // ───────────────────────────── 状态 ─────────────────────────────
+
+        private bool _open;
+        private bool _closeGuiPending;
+
+        private float _x = -1f;
+        private float _y = -1f;
+        private bool _dragging;
+        private Vector2 _grab;
+
+        private float _scroll;
+        private float _contentHeight;
+
+        private int _clickFrame = -1;
+        private int _wheelFrame = -1;
+        private int _escFrame = -1;
+
+        private Vector2 _mouse;
+
+        private string _dragRow;
+
+        private Body _rowsBody;
+        private int _rowsLimbCount = -1;
+        private Limb _rowsLimbFirst;
+
+        private readonly List<Section> _sections = new List<Section>();
+        private readonly List<Row> _allRows = new List<Row>();
+        private readonly Dictionary<string, Row> _rowsByKey = new Dictionary<string, Row>(StringComparer.Ordinal);
+        private readonly HashSet<string> _collapsed = new HashSet<string>(StringComparer.Ordinal);
+        private readonly HashSet<string> _knownSections = new HashSet<string>(StringComparer.Ordinal);
+        private readonly HashSet<string> _clampLogged = new HashSet<string>(StringComparer.Ordinal);
+        private readonly HashSet<string> _warned = new HashSet<string>(StringComparer.Ordinal);
+
+        private static bool _errorLogged;
+
+        /// <summary>躯干字段表的唯一出处是 BodyFields.Rows（表在那边只写一次，这里不复制第二份）。</summary>
+        private static readonly Dictionary<string, FieldInfo> FieldCache =
+            new Dictionary<string, FieldInfo>(StringComparer.Ordinal);
+
+        public bool Visible => _open;
+
+        // ───────────────────────────── 生命周期 ─────────────────────────────
+
+        internal void Open()
+        {
+            if (_open) return;
+
+            try
+            {
+                _open = true;
+                _scroll = 0f;
+                _dragRow = null;
+                _dragging = false;
+                _rowsBody = null;          // 下次绘制重建行（换局/读档后 Limb 实例会变）
+                _rowsLimbCount = -1;
+                _rowsLimbFirst = null;
+
+                HudLayer.Register(this);
+                HudLayer.RequestInput(this);
+
+                // 按钮就在 ClickGUI 的设置弹层里：收起它才知道窗口画在哪（实际收起在下一帧 HUD 绘制时）。
+                ClickGuiManager gui = LivePlugin.Instance == null ? null : LivePlugin.Instance.ClickGui;
+                _closeGuiPending = gui != null && gui.Visible;
+            }
+            catch (Exception exception)
+            {
+                Close();
+                LogOnce(exception);
+            }
+        }
+
+        internal void Toggle()
+        {
+            if (_open) Close();
+            else Open();
+        }
+
+        /// <summary>关闭并复位输入闩；重复调用无副作用（关闭按钮 / Esc / 绘制异常都走这里）。</summary>
+        internal void Close()
+        {
+            _open = false;
+            _dragRow = null;
+            _dragging = false;
+            _closeGuiPending = false;
+            HudLayer.Unregister(this);
+            HudLayer.ReleaseInput(this);
+        }
+
+        public void Draw()
+        {
+            if (!_open) return;
+
+            try
+            {
+                if (_closeGuiPending) HideClickGui();
+                DrawCore();
+            }
+            catch (Exception exception)
+            {
+                Close();
+                LogOnce(exception);
+            }
+        }
+
+        private void HideClickGui()
+        {
+            _closeGuiPending = false;
+            ClickGuiManager gui = LivePlugin.Instance == null ? null : LivePlugin.Instance.ClickGui;
+            if (gui != null && gui.Visible) gui.Toggle();
+        }
+
+        // ───────────────────────────── 绘制 ─────────────────────────────
+
+        private void DrawCore()
+        {
+            EnsureRows();
+            RefreshValues(false);
+
+            float width = WidthBase * Theme.Scale;
+            float height = PanelHeight();
+            if (_x < 0f) _x = (Screen.width - width) * 0.5f;
+            if (_y < 0f) _y = Mathf.Max(0f, (Screen.height - height) * 0.35f);
+            ClampPosition();
+
+            Rect panel = new Rect(_x, _y, width, height);
+            _mouse = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
+
+            bool inGameNow = InGameNow();
+            bool writable = inGameNow && PlayerAlive();
+            _contentHeight = inGameNow
+                ? MeasureSections(_sections) + (writable ? 0f : Theme.OptionRowHeight + Theme.Padding)
+                : HintHeight();
+
+            HandleKeys();   // 先处理 Esc：后面任何一行绘制抛异常也不影响关闭
+
+            GD.Fill(panel, Theme.WithAlpha(Theme.Background, Mathf.Max(0.88f, Theme.Opacity)));
+            GD.Border(panel, Theme.WindowOutline, Theme.OutlineWidth);
+
+            Rect title = new Rect(panel.x, panel.y, panel.width, Theme.TitleBarHeight);
+            GD.Fill(title, Theme.TitleBackground);
+            GD.Text(new Rect(panel.x + Theme.Padding, panel.y,
+                    Mathf.Max(0f, panel.width - Theme.Padding * 2f), Theme.TitleBarHeight),
+                L.K("life_editor"), GuiStyles.Center, Theme.Text);
+
+            float left = panel.x + Theme.Padding;
+            float inner = Mathf.Max(1f, panel.width - Theme.Padding * 2f);
+
+            Rect toolbar = new Rect(left, panel.y + Theme.TitleBarHeight + Theme.Padding, inner, Theme.ButtonHeight);
+            DrawToolbar(toolbar, new Vector2(_mouse.x - toolbar.x, _mouse.y - toolbar.y), writable);
+
+            float top = toolbar.yMax + Theme.Padding;
+            Rect content = new Rect(left, top, inner, Mathf.Max(1f, panel.yMax - Theme.Padding - top));
+            DrawContent(content, inGameNow, writable);
+
+            HandleDrag(title);
+        }
+
+        private static float PanelHeight()
+        {
+            return Mathf.Min(Screen.height * 0.82f, HeightBase * Theme.Scale);
+        }
+
+        private void DrawContent(Rect content, bool inGame, bool writable)
+        {
+            _scroll = Mathf.Clamp(_scroll, 0f, Mathf.Max(0f, _contentHeight - content.height));
+
+            GD.Fill(content, Theme.WithAlpha(Color.black, 0.25f));
+            GD.Border(content, Theme.WithAlpha(Theme.TextDim, 0.35f), Theme.OutlineWidth);
+
+            UGUI.BeginGroup(content);
+            try
+            {
+                Vector2 local = new Vector2(_mouse.x - content.x, _mouse.y - content.y);
+                float y = -_scroll;
+
+                if (!inGame)
+                {
+                    DrawHint(local, content.width, ref y);
+                }
+                else
+                {
+                    if (!writable) y = DrawWarn(local, content.width, y, L.K("le_dead"));
+                    y = DrawSections(_sections, 0, content.width, local, y);
+                }
+            }
+            finally
+            {
+                UGUI.EndGroup();
+            }
+
+            if (_contentHeight > content.height) DrawScrollBar(content);
+        }
+
+        private void DrawScrollBar(Rect content)
+        {
+            float trackWidth = Theme.ScrollTrackWidth;
+            float x = content.xMax - trackWidth;
+            GD.Fill(new Rect(x, content.y, trackWidth, content.height), Theme.WithAlpha(Color.black, 0.35f));
+
+            float ratio = Mathf.Clamp01(content.height / Mathf.Max(1f, _contentHeight));
+            float thumbHeight = Mathf.Max(Theme.RowHeight * 0.8f, content.height * ratio);
+            float maxScroll = Mathf.Max(1e-3f, _contentHeight - content.height);
+            float t = Mathf.Clamp01(_scroll / maxScroll);
+            GD.Fill(new Rect(x, content.y + (content.height - thumbHeight) * t, trackWidth, thumbHeight),
+                Theme.WithAlpha(Theme.Accent, 0.85f));
+        }
+
+        private float DrawSections(List<Section> sections, int depth, float width, Vector2 local, float y)
+        {
+            for (int i = 0; i < sections.Count; i++)
+            {
+                Section section = sections[i];
+                bool collapsed = _collapsed.Contains(section.Key);
+                float headerHeight = Theme.OptionRowHeight;
+
+                Rect header = new Rect(0f, y, width, headerHeight);
+                bool hot = header.Contains(local);
+                GD.Fill(header, Theme.WithAlpha(Color.black, hot ? 0.5f : 0.35f));
+                GD.Fill(new Rect(0f, y, Mathf.Max(1f, Theme.OutlineWidth * 2f), headerHeight),
+                    Theme.WithAlpha(Theme.Accent, 0.6f));
+
+                float indent = Theme.Padding * (2f + depth * 4f);
+                float arrowSize = Mathf.Max(Theme.OutlineWidth * 3f, Theme.RowHeight * 0.5f);
+                Rect arrow = new Rect(indent, y + (headerHeight - arrowSize) * 0.5f, arrowSize, arrowSize);
+                GD.Arrow(arrow, !collapsed, collapsed ? Theme.TextDim : Theme.Accent);
+                GD.Text(new Rect(arrow.xMax + Theme.Padding, y,
+                        Mathf.Max(0f, width - arrow.xMax - Theme.Padding * 2f), headerHeight),
+                    section.Title, GuiStyles.Left, depth == 0 ? Theme.Text : Theme.TextDim);
+
+                if (Clicked(header, local))
+                {
+                    if (collapsed) _collapsed.Remove(section.Key);
+                    else _collapsed.Add(section.Key);
+                    collapsed = !collapsed;
+                }
+
+                y += headerHeight;
+                if (collapsed) continue;
+
+                for (int r = 0; r < section.Rows.Count; r++)
+                {
+                    DrawRow(section.Rows[r], new Rect(0f, y, width, Theme.RowHeight), local, indent, section.Title);
+                    y += Theme.RowHeight;
+                }
+
+                y = DrawSections(section.Children, depth + 1, width, local, y);
+            }
+
+            return y;
+        }
+
+        private float MeasureSections(List<Section> sections)
+        {
+            float height = 0f;
+            for (int i = 0; i < sections.Count; i++)
+            {
+                Section section = sections[i];
+                height += Theme.OptionRowHeight;
+                if (_collapsed.Contains(section.Key)) continue;
+                height += section.Rows.Count * Theme.RowHeight;
+                height += MeasureSections(section.Children);
+            }
+            return height;
+        }
+
+        private void DrawRow(Row row, Rect area, Vector2 local, float indent, string category)
+        {
+            float rh = area.height;
+            if (area.Contains(local)) GD.Fill(area, Theme.WithAlpha(Color.white, 0.06f));
+
+            float buttonWidth = Mathf.Max(Theme.RowHeight * 2.6f, area.width * ButtonFraction);
+            float valueWidth = Mathf.Max(Theme.RowHeight * 3.2f, area.width * ValueFraction);
+            float labelWidth = Mathf.Max(Theme.RowHeight * 4f, area.width * LabelFraction);
+            float sliderWidth = Mathf.Max(Theme.RowHeight, area.width - labelWidth - valueWidth - buttonWidth);
+
+            Rect labelRect = new Rect(area.x + indent, area.y, Mathf.Max(1f, labelWidth - indent), rh);
+            Rect sliderRect = new Rect(labelRect.xMax, area.y, sliderWidth, rh);
+            Rect valueRect = new Rect(sliderRect.xMax, area.y, valueWidth, rh);
+            Rect buttonRect = new Rect(area.xMax - buttonWidth, area.y + (rh - Theme.ButtonHeight) * 0.5f,
+                Mathf.Max(1f, buttonWidth - Theme.Padding), Mathf.Min(rh, Theme.ButtonHeight));
+
+            GD.TextScrolled(labelRect, L.K(row.LabelKey), GuiStyles.Left,
+                row.ReadOnly ? Theme.WithAlpha(Theme.TextDim, 0.8f) : Theme.Text,
+                row.Key + "/label", area.Contains(local) && labelRect.Contains(local));
+
+            if (row.IsBool)
+            {
+                DrawBool(row, sliderRect, rh, local);
+            }
+            else
+            {
+                DrawSlider(row, sliderRect, rh, local);
+                GD.Text(valueRect, FormatValue(row), GuiStyles.Right,
+                    row.ReadOnly ? Theme.TextDim : (row.Dirty ? Theme.Enabled : Theme.Text));
+            }
+
+            if (row.ReadOnly)
+            {
+                GD.Text(buttonRect, L.K("le_readonly"), GuiStyles.Center, Theme.WithAlpha(Theme.TextDim, 0.7f));
+                return;
+            }
+
+            if (Button(buttonRect, L.K("le_write"), new Vector2(local.x - buttonRect.x, local.y - buttonRect.y)))
+                WriteRowWithLog(row, category);
+        }
+
+        private void DrawBool(Row row, Rect area, float rh, Vector2 local)
+        {
+            float size = Mathf.Min(rh * 0.6f, Theme.ButtonHeight);
+            Rect box = new Rect(area.x + Theme.Padding, area.y + (rh - size) * 0.5f, size, size);
+            GD.Fill(box, row.PendingBool ? Theme.Enabled : Theme.Disabled);
+            GD.Border(box, Theme.WithAlpha(Color.black, 0.55f), Theme.OutlineWidth);
+            GD.Text(new Rect(box.xMax + Theme.Padding, area.y,
+                    Mathf.Max(0f, area.width - size - Theme.Padding * 2f), rh),
+                row.PendingBool ? L.K("on") : L.K("off"), GuiStyles.Left, Theme.TextDim);
+
+            if (row.ReadOnly) return;
+            Rect hit = new Rect(area.x, area.y, area.width, rh);
+            if (!Clicked(hit, local)) return;
+            row.PendingBool = !row.PendingBool;
+            row.Dirty = true;
+        }
+
+        private void DrawSlider(Row row, Rect area, float rh, Vector2 local)
+        {
+            float trackHeight = Mathf.Max(Theme.OutlineWidth * 2f, rh * 0.28f);
+            Rect track = new Rect(area.x + Theme.Padding, area.y + (rh - trackHeight) * 0.5f,
+                Mathf.Max(1f, area.width - Theme.Padding * 2f), trackHeight);
+
+            float min = row.Min;
+            float max = Mathf.Max(min, row.MaxValue);
+            float span = max - min;
+            float t = span <= 1e-6f ? 0f : Mathf.Clamp01((row.Pending - min) / span);
+
+            GD.Fill(track, Theme.WithAlpha(Color.black, 0.55f));
+            if (!row.ReadOnly)
+                GD.Fill(new Rect(track.x, track.y, track.width * t, trackHeight), Theme.WithAlpha(Theme.Accent, 0.8f));
+
+            float knobWidth = Theme.ScrollTrackWidth;
+            GD.Fill(new Rect(track.x + track.width * t - knobWidth * 0.5f, track.y - trackHeight * 0.6f,
+                knobWidth, trackHeight * 2.2f), row.ReadOnly ? Theme.TextDim : Color.white);
+
+            if (row.ReadOnly) return;
+            HandleSlider(row, track, rh, local);
+        }
+
+        /// <summary>滑条：按下即改待写值，拖动继续；拖动状态记在 _dragRow（跨帧、移出窗口也能拖）。</summary>
+        private void HandleSlider(Row row, Rect track, float rh, Vector2 local)
+        {
+            if (GuiVisible()) return;
+            Event e = Event.current;
+            if (e == null) return;
+
+            if (_dragRow != null && _dragRow == row.Key)
+            {
+                if (e.type == EventType.MouseUp)
+                {
+                    _dragRow = null;
+                    return;
+                }
+
+                if (e.type == EventType.MouseDrag || e.type == EventType.MouseDown)
+                {
+                    SetPendingFromMouse(row, track, local.x);
+                    e.Use();
+                }
+                return;
+            }
+
+            if (e.type != EventType.MouseDown || e.button != 0) return;
+            if (_clickFrame == Time.frameCount) return;
+
+            Rect hit = new Rect(track.x, track.y - (rh - track.height) * 0.5f, track.width, rh);
+            if (!hit.Contains(local)) return;
+
+            _clickFrame = Time.frameCount;
+            _dragRow = row.Key;
+            SetPendingFromMouse(row, track, local.x);
+            e.Use();
+        }
+
+        private static void SetPendingFromMouse(Row row, Rect track, float x)
+        {
+            float max = Mathf.Max(row.Min, row.MaxValue);
+            float t = Mathf.Clamp01((x - track.x) / Mathf.Max(1f, track.width));
+            float value = Mathf.Lerp(row.Min, max, t);
+            value = Round(row, value);
+            row.Pending = Mathf.Clamp(value, row.Min, max);
+            row.Dirty = true;
+        }
+
+        private static float Round(Row row, float value)
+        {
+            return row.Decimals <= 0 ? Mathf.Round(value) : (float)Math.Round(value, row.Decimals);
+        }
+
+        private static string FormatValue(Row row)
+        {
+            if (row.IsBool) return row.PendingBool ? L.K("on") : L.K("off");
+            return row.Pending.ToString("F" + Mathf.Max(0, row.Decimals), CultureInfo.InvariantCulture) + (row.Suffix ?? string.Empty);
+        }
+
+        // ───────────────────────────── 工具条 ─────────────────────────────
+
+        private void DrawToolbar(Rect bar, Vector2 local, bool writable)
+        {
+            float gap = Theme.Padding;
+            float width = Mathf.Max(1f, (bar.width - gap * 4f) / 5f);
+
+            if (writable)
+            {
+                if (Button(new Rect(bar.x, bar.y, width, bar.height), L.K("le_heal_all"), local)) HealAll();
+                if (Button(new Rect(bar.x + (width + gap), bar.y, width, bar.height), L.K("le_full_health"), local)) FullHealth();
+                if (Button(new Rect(bar.x + (width + gap) * 2f, bar.y, width, bar.height), L.K("le_clear_negative"), local)) ClearNegative();
+                if (Button(new Rect(bar.x + (width + gap) * 3f, bar.y, width, bar.height), L.K("le_reset_defaults"), local)) ResetDefaults();
+            }
+            else
+            {
+                Dim(new Rect(bar.x, bar.y, width, bar.height), L.K("le_heal_all"));
+                Dim(new Rect(bar.x + (width + gap), bar.y, width, bar.height), L.K("le_full_health"));
+                Dim(new Rect(bar.x + (width + gap) * 2f, bar.y, width, bar.height), L.K("le_clear_negative"));
+                Dim(new Rect(bar.x + (width + gap) * 3f, bar.y, width, bar.height), L.K("le_reset_defaults"));
+            }
+
+            if (Button(new Rect(bar.x + (width + gap) * 4f, bar.y, width, bar.height), L.K("le_close"), local))
+                Close();
+        }
+
+        // ───────────────────────────── 提示 ─────────────────────────────
+
+        private void DrawHint(Vector2 local, float width, ref float y)
+        {
+            y = DrawWarn(local, width, y, L.K("le_not_in_game"));
+        }
+
+        private static float HintHeight()
+        {
+            return Theme.OptionRowHeight + Theme.Padding * 2f;
+        }
+
+        private float DrawWarn(Vector2 local, float width, float y, string text)
+        {
+            float rowHeight = Theme.OptionRowHeight;
+            Rect area = new Rect(0f, y, width, rowHeight);
+            GD.Fill(area, Theme.WithAlpha(Theme.Disabled, 0.18f));
+            GD.Border(area, Theme.WithAlpha(Theme.Disabled, 0.6f), Theme.OutlineWidth);
+            GD.TextScrolled(new Rect(area.x + Theme.Padding, area.y,
+                    Mathf.Max(0f, area.width - Theme.Padding * 2f), area.height),
+                text, GuiStyles.Left, Theme.Text, "le/warn/" + text, area.Contains(local));
+            return y + rowHeight + Theme.Padding;
+        }
+
+        // ───────────────────────────── 行构建 ─────────────────────────────
+
+        private void EnsureRows()
+        {
+            Body body = SafeBody();
+            if (body == null) return;
+
+            Limb[] limbs = null;
+            try { limbs = body.limbs; }
+            catch (Exception exception) { LogOnce(exception); }
+
+            int count = limbs == null ? 0 : limbs.Length;
+            Limb first = count > 0 ? limbs[0] : null;
+            if (ReferenceEquals(_rowsBody, body) && _rowsLimbCount == count && ReferenceEquals(_rowsLimbFirst, first)) return;
+
+            _rowsBody = body;
+            _rowsLimbCount = count;
+            _rowsLimbFirst = first;
+
+            _sections.Clear();
+            _allRows.Clear();
+            _rowsByKey.Clear();
+
+            BuildTorso(body);
+            BuildOrgans(body, limbs);
+            BuildNegative(body);
+            BuildSkills(body);
+
+            RefreshValues(true);
+        }
+
+        private void BuildTorso(Body body)
+        {
+            Section section = new Section { Key = "torso", TitleFn = () => L.K("le_torso") };
+            _sections.Add(section);
+
+            BodyFieldRow[] table = TorsoTable(out string error);
+            if (table == null)
+            {
+                WarnOnce("torso.table", L.K("le_torso_unavailable") + "：" + error);
+                return;
+            }
+
+            for (int i = 0; i < table.Length; i++)
+            {
+                BodyFieldRow declared = table[i];
+                if (declared == null) continue;
+
+                FieldInfo field = declared.Resolve();
+                if (field == null)
+                {
+                    WarnOnce("torso." + declared.Name, "Body::" + declared.Name + " 不存在，已跳过（游戏改名？）");
+                    continue;
+                }
+
+                if (field.FieldType != declared.ExpectedType)
+                {
+                    WarnOnce("torso.type." + declared.Name, "Body::" + declared.Name + " 类型不符：表里是 " +
+                        declared.ExpectedType.Name + "，实际是 " + field.FieldType.Name + "，已跳过");
+                    continue;
+                }
+
+                Spec spec = SpecFor(declared.Name);
+                Row row = Field(body, typeof(Body), declared.Name, "body.", spec.LabelKey,
+                    spec.Min, spec.Max, spec.Decimals, spec.Suffix, false, spec.Default);
+                if (row == null) continue;
+
+                row.OnlyWhenAlive = declared.OnlyWhenAlive;
+                if (declared.Kind == BodyFieldKind.Boolean)
+                {
+                    row.IsBool = true;
+                    row.DefaultBool = (bool)declared.TargetValue;
+                }
+                else
+                {
+                    row.DefaultFloat = Convert.ToSingle(declared.TargetValue, CultureInfo.InvariantCulture);
+                }
+
+                AddRow(section, row);
+            }
+        }
+
+        private void BuildOrgans(Body body, Limb[] limbs)
+        {
+            Section section = new Section { Key = "organs", TitleFn = () => L.K("le_organs") };
+            _sections.Add(section);
+            if (limbs == null) return;
+
+            for (int i = 0; i < limbs.Length; i++)
+            {
+                Limb limb = limbs[i];
+                if (limb == null) continue;
+
+                int index = i;
+                Section child = new Section { Key = "limb." + index, TitleFn = () => LimbTitle(limb, index) };
+                section.Children.Add(child);
+
+                // 值域见 Limb::Update 的 Clamp(0,100)：muscleHealth/skinHealth/infectionAmount/pain/bleedAmount。
+                AddRow(child, Field(limb, typeof(Limb), "muscleHealth", "limb." + index + ".", "le_muscle_health", 0f, 100f, 1, "", false, 100f));
+                AddRow(child, Field(limb, typeof(Limb), "skinHealth", "limb." + index + ".", "le_skin_health", 0f, 100f, 1, "", false, 100f));
+                AddRow(child, Field(limb, typeof(Limb), "infectionAmount", "limb." + index + ".", "le_infection", 0f, 100f, 1, "", false, 0f));
+                AddRow(child, Field(limb, typeof(Limb), "pain", "limb." + index + ".", "le_pain", 0f, 100f, 1, "", false, 0f));
+                AddRow(child, Field(limb, typeof(Limb), "bleedAmount", "limb." + index + ".", "le_bleed", 0f, 100f, 1, "", false, 0f));
+                AddRow(child, Field(limb, typeof(Limb), "infected", "limb." + index + ".", "le_infected", 0f, 1f, 0, "", false));
+                AddRow(child, Field(limb, typeof(Limb), "dislocated", "limb." + index + ".", "le_dislocated", 0f, 1f, 0, "", false));
+                AddRow(child, Field(limb, typeof(Limb), "broken", "limb." + index + ".", "le_broken", 0f, 1f, 0, "", false));
+                AddRow(child, Field(limb, typeof(Limb), "splinted", "limb." + index + ".", "le_splinted", 0f, 1f, 0, "", false));
+            }
+        }
+
+        private void BuildNegative(Body body)
+        {
+            Section section = new Section { Key = "negative", TitleFn = () => L.K("le_negative") };
+            _sections.Add(section);
+
+            // 出血/血气胸/疾病/辐射病在躯干表里也有：复用同一批 Row，两处显示同一份待写值，避免两个滑条打架。
+            Share(section, "body.internalBleeding");
+            Share(section, "body.hemothorax");
+            Share(section, "body.sicknessAmount");
+            Share(section, "body.radiationSickness");
+
+            AddRow(section, Field(body, typeof(Body), "temperature", "body.", "le_temperature", 32f, 41f, 1, "°C", false, 37f));
+            AddRow(section, Field(body, typeof(Body), "happiness", "body.", "le_happiness", -100f, 100f, 1, "", false, 0f));
+            AddRow(section, Field(body, typeof(Body), "wetness", "body.", "le_wetness", 0f, 100f, 1, "", false, 0f));
+            AddRow(section, Field(body, typeof(Body), "dirtyness", "body.", "le_dirtyness", 0f, 100f, 1, "", false, 0f));
+
+            // 疼痛：averagePain 每帧由 Body::HandleBody 重算，写它没用；编辑落点是每个 Limb 的 pain。
+            Row pain = new Row
+            {
+                Key = "limb.all.pain",
+                FieldName = "pain",
+                LabelKey = "le_pain_all",
+                Min = 0f,
+                Max = 100f,
+                Decimals = 1
+            };
+            Body owner = body;
+            pain.ReadFloat = () =>
+            {
+                Limb[] all = owner.limbs;
+                if (all == null) return 0f;
+                float sum = 0f;
+                int n = 0;
+                for (int i = 0; i < all.Length; i++)
+                {
+                    if (all[i] == null) continue;
+                    sum += all[i].pain;
+                    n++;
+                }
+                return n == 0 ? 0f : sum / n;
+            };
+            pain.WriteFloat = value =>
+            {
+                Limb[] all = owner.limbs;
+                if (all == null) return;
+                for (int i = 0; i < all.Length; i++)
+                {
+                    if (all[i] != null) all[i].pain = value;
+                }
+            };
+            AddRow(section, pain);
+
+            AddRow(section, Field(body, typeof(Body), "averagePain", "read.body.", "le_avg_pain", 0f, 100f, 1, "", true));
+            AddRow(section, Field(body, typeof(Body), "totalBleedSpeed", "read.body.", "le_bleed_speed", 0f, 100f, 2, "", true));
+        }
+
+        private void BuildSkills(Body body)
+        {
+            Section section = new Section { Key = "skills", TitleFn = () => L.K("le_skills") };
+            _sections.Add(section);
+
+            Skills skills = body.skills;
+            if (skills == null)
+            {
+                WarnOnce("skills.null", "Body::skills 为空，技能分组不可用");
+                return;
+            }
+
+            // 等级是 Int32；GetExperienceForLevel 的分段折点在 10 / 20 / 30（见其 IL），30 是最后一个折点，故取 0..30。
+            Row str = Field(skills, typeof(Skills), "STR", "skills.", "le_str", 0f, 30f, 0, "", false, 0f,
+                false, value => skills.UpdateExpBoundaries());
+            Row res = Field(skills, typeof(Skills), "RES", "skills.", "le_res", 0f, 30f, 0, "", false, 0f,
+                false, value => skills.UpdateExpBoundaries());
+            Row intel = Field(skills, typeof(Skills), "INT", "skills.", "le_int", 0f, 30f, 0, "", false, 0f,
+                false, value => skills.UpdateExpBoundaries());
+            AddRow(section, str);
+            AddRow(section, res);
+            AddRow(section, intel);
+
+            AddRow(section, ExpRow(skills, "expSTR", "le_exp_str", str));
+            AddRow(section, ExpRow(skills, "expRES", "le_exp_res", res));
+            AddRow(section, ExpRow(skills, "expINT", "le_exp_int", intel));
+
+            int[] baseLevels = null;
+            try { baseLevels = Skills.BaseSkills(body.charType); }
+            catch (Exception exception) { LogOnce(exception); }
+
+            SetDefault(str, baseLevels, 0);
+            SetDefault(res, baseLevels, 1);
+            SetDefault(intel, baseLevels, 2);
+
+            SetExpDefault("skills.expSTR", baseLevels, 0);
+            SetExpDefault("skills.expRES", baseLevels, 1);
+            SetExpDefault("skills.expINT", baseLevels, 2);
+        }
+
+        private Row ExpRow(Skills skills, string fieldName, string labelKey, Row level)
+        {
+            // 经验上界 = 当前（待写）等级升到下一级所需的经验，与 Skills::UpdateExpBoundaries 的 maxSTR 同源。
+            Row row = Field(skills, typeof(Skills), fieldName, "skills.", labelKey, 0f, 1f, 0, "", false, 0f);
+            if (row == null) return null;
+            row.MaxFn = () =>
+            {
+                int levelValue = Mathf.RoundToInt(level == null ? 0f : level.Pending);
+                return Mathf.Max(1f, Skills.GetExperienceForLevel(levelValue + 1));
+            };
+            return row;
+        }
+
+        private static void SetDefault(Row row, int[] levels, int index)
+        {
+            if (row == null || levels == null || index >= levels.Length) return;
+            row.DefaultFloat = levels[index];
+        }
+
+        private void SetExpDefault(string key, int[] levels, int index)
+        {
+            Row row;
+            if (!_rowsByKey.TryGetValue(key, out row) || row == null) return;
+            if (levels == null || index >= levels.Length) return;
+            row.DefaultFloat = Skills.GetExperienceForLevel(levels[index]);
+        }
+
+        private void Share(Section section, string key)
+        {
+            Row row;
+            if (!_rowsByKey.TryGetValue(key, out row) || row == null) return;
+            section.Rows.Add(row);
+        }
+
+        private void AddRow(Section section, Row row)
+        {
+            if (section == null || row == null) return;
+            section.Rows.Add(row);
+            _allRows.Add(row);
+            _rowsByKey[row.Key] = row;
+            try { row.Read(); }
+            catch (Exception exception) { PlayerLog.Once("LifeEditor.read." + row.Key, exception); }
+
+            // 每个分组第一次出现时决定默认展开/折叠：只有肢体子分组默认收起。
+            if (!_knownSections.Add(section.Key)) return;
+            if (section.Key.StartsWith("limb.", StringComparison.Ordinal)) _collapsed.Add(section.Key);
+        }
+
+        private static string LimbTitle(Limb limb, int index)
+        {
+            string name = null;
+            try { name = limb.shortName; }
+            catch (Exception) { }
+            if (string.IsNullOrEmpty(name))
+            {
+                try { name = limb.fullName; }
+                catch (Exception) { }
+            }
+            return string.IsNullOrEmpty(name) ? L.K("le_limb") + " " + (index + 1) : name;
+        }
+
+        // ───────────────────────────── 反射行工厂 ─────────────────────────────
+
+        private static Row Field(object owner, Type ownerType, string fieldName, string keyPrefix, string labelKey,
+            float min, float max, int decimals, string suffix = "", bool readOnly = false, float defaultValue = 0f,
+            bool defaultBool = false, Action<float> afterWrite = null)
+        {
+            FieldInfo field = FieldOf(ownerType, fieldName);
+            if (field == null)
+            {
+                WarnOnceStatic("field." + ownerType.Name + "." + fieldName,
+                    ownerType.Name + "::" + fieldName + " 不存在，已跳过（游戏改名？）");
+                return null;
+            }
+
+            Row row = new Row
+            {
+                Key = keyPrefix + fieldName,
+                FieldName = fieldName,
+                LabelKey = labelKey,
+                Min = min,
+                Max = max,
+                Decimals = decimals,
+                Suffix = suffix,
+                ReadOnly = readOnly,
+                DefaultFloat = defaultValue,
+                DefaultBool = defaultBool
+            };
+
+            FieldInfo resolved = field;
+            object target = owner;
+
+            if (resolved.FieldType == typeof(bool))
+            {
+                row.IsBool = true;
+                row.ReadBool = () => (bool)resolved.GetValue(target);
+                if (!readOnly) row.WriteBool = value => resolved.SetValue(target, value);
+                return row;
+            }
+
+            if (resolved.FieldType == typeof(int))
+            {
+                row.ReadFloat = () => Convert.ToInt32(resolved.GetValue(target), CultureInfo.InvariantCulture);
+                if (!readOnly)
+                {
+                    row.WriteFloat = value =>
+                    {
+                        resolved.SetValue(target, Mathf.RoundToInt(value));
+                        if (afterWrite != null) afterWrite(value);
+                    };
+                }
+                return row;
+            }
+
+            if (resolved.FieldType == typeof(float))
+            {
+                row.ReadFloat = () => Convert.ToSingle(resolved.GetValue(target), CultureInfo.InvariantCulture);
+                if (!readOnly)
+                {
+                    row.WriteFloat = value =>
+                    {
+                        resolved.SetValue(target, value);
+                        if (afterWrite != null) afterWrite(value);
+                    };
+                }
+                return row;
+            }
+
+            WarnOnceStatic("field.type." + ownerType.Name + "." + fieldName,
+                ownerType.Name + "::" + fieldName + " 类型不符：" + resolved.FieldType.Name + "，已跳过");
+            return null;
+        }
+
+        private static FieldInfo FieldOf(Type type, string name)
+        {
+            string key = type.FullName + "::" + name;
+            FieldInfo field;
+            if (FieldCache.TryGetValue(key, out field)) return field;
+
+            field = type.GetField(name, BindingFlags.Instance | BindingFlags.Public);
+            FieldCache[key] = field;
+            return field;
+        }
+
+        private static BodyFieldRow[] TorsoTable(out string error)
+        {
+            error = null;
+            BodyFieldRow[] table = BodyFields.Rows;
+            if (table == null || table.Length == 0) error = "BodyFields.Rows 为空（表被改名？）";
+            return table;
+        }
+
+        /// <summary>
+        /// 21 个躯干字段的编辑器区间。默认值不在这里：它来自 BodyFields 表的 TargetValue（= Body::Heal 的 stfld 值）。
+        /// 区间出处：
+        ///   · brainHealth / strokeAmount / septicShock / fibrillationProgress / respiratoryRate / bloodOxygen /
+        ///     hearingLoss / internalBleeding / traumaAmount / clawHealth / dirtyness = 0..100（游戏自己的 Mathf.Clamp）
+        ///   · bloodVolume = 0..200（HandleCirculation 钳 -100..200；负血量无意义，下限取 0）
+        ///   · bloodViscosity = -100..100（HandleCirculation IL_019c）
+        ///   · bloodVesselSize = 0.85..1.15（HandleCirculation IL_0779）
+        ///   · heartRate = 0..215（HandleCirculation IL_0793）
+        ///   · bloodPressure = 0..300（Remap 60..110/140..200，阈值 20/78/145；上限给到 300 覆盖极端值）
+        ///   · hemothorax / sicknessAmount / radiationSickness = 0..100（100 点即占满对应扣减系数）
+        /// </summary>
+        private static Spec SpecFor(string name)
+        {
+            switch (name)
+            {
+                case "brainHealth": return new Spec("le_brain_health", 0f, 100f, 1, 100f);
+                case "bloodVolume": return new Spec("le_blood_volume", 0f, 200f, 1, 100f);
+                case "bloodOxygen": return new Spec("le_blood_oxygen", 0f, 100f, 1, 100f);
+                case "bloodPressure": return new Spec("le_blood_pressure", 0f, 300f, 0, 120f);
+                case "heartRate": return new Spec("le_heart_rate", 0f, 215f, 0, 70f);
+                case "bloodVesselSize": return new Spec("le_blood_vessel_size", 0.85f, 1.15f, 2, 1f);
+                case "bloodViscosity": return new Spec("le_blood_viscosity", -100f, 100f, 1, 0f);
+                case "respiratoryRate": return new Spec("le_respiratory_rate", 0f, 100f, 1, 100f);
+                case "strokeAmount": return new Spec("le_stroke_amount", 0f, 100f, 1, 0f);
+                case "hasPulmonaryEmbolism": return new Spec("le_pulmonary_embolism", 0f, 1f, 0, 0f);
+                case "fibrillationProgress": return new Spec("le_fibrillation", 0f, 100f, 1, 0f);
+                case "septicShock": return new Spec("le_septic_shock", 0f, 100f, 1, 0f);
+                case "sicknessAmount": return new Spec("le_sickness", 0f, 100f, 1, 0f);
+                case "radiationSickness": return new Spec("le_radiation_sickness", 0f, 100f, 1, 0f);
+                case "internalBleeding": return new Spec("le_internal_bleeding", 0f, 100f, 1, 0f);
+                case "hemothorax": return new Spec("le_hemothorax", 0f, 100f, 1, 0f);
+                case "traumaAmount": return new Spec("le_trauma", 0f, 100f, 1, 0f);
+                case "hearingLoss": return new Spec("le_hearing_loss", 0f, 100f, 1, 0f);
+                case "clawHealth": return new Spec("le_claw_health", 0f, 100f, 1, 100f);
+                case "disfigured": return new Spec("le_disfigured", 0f, 1f, 0, 0f);
+                case "eyeGone": return new Spec("le_eye_gone", 0f, 1f, 0, 0f);
+                default: return new Spec("le_" + name, 0f, 100f, 1, 0f);
+            }
+        }
+
+        // ───────────────────────────── 读/写 ─────────────────────────────
+
+        private void RefreshValues(bool force)
+        {
+            if (!force && !AutoRefresh) return;
+            if (!force && Time.unscaledTime - _lastRefresh < RefreshInterval) return;
+            _lastRefresh = Time.unscaledTime;
+
+            for (int i = 0; i < _allRows.Count; i++)
+            {
+                Row row = _allRows[i];
+                try { row.Read(); }
+                catch (Exception exception) { PlayerLog.Once("LifeEditor.read." + row.Key, exception); }
+            }
+        }
+
+        private float _lastRefresh;
+
+        private static Body SafeBody()
+        {
+            try
+            {
+                Body body = PlayerUtil.PlayerBody;
+                return body != null && PlayerUtil.IsPlayer(body) ? body : null;
+            }
+            catch (Exception exception)
+            {
+                PlayerLog.Once("LifeEditor.body", exception);
+                return null;
+            }
+        }
+
+        private static bool InGameNow()
+        {
+            return SafeBody() != null;
+        }
+
+        private static bool PlayerAlive()
+        {
+            Body body = SafeBody();
+            return body != null && body.alive;
+        }
+
+        /// <summary>单行「写回」：钳制 → 写 → 汇总一条日志。</summary>
+        private void WriteRowWithLog(Row row, string category)
+        {
+            if (row == null || row.ReadOnly) return;
+
+            Op op = new Op();
+            WriteRow(row, op);
+
+            string value = row.IsBool
+                ? (row.PendingBool ? "true" : "false")
+                : row.Pending.ToString("F" + Mathf.Max(0, row.Decimals), CultureInfo.InvariantCulture);
+            PlayerLog.Info("LifeEditor: [" + category + "] 写回 " + row.Key + " = " + value +
+                "（写入 " + op.Written + " 项，钳制 " + op.Clamped + " 项，跳过 " + op.Skipped + " 项）");
+        }
+
+        /// <summary>真正落地一行；返回是否写入成功。所有失败都只记一次、从不抛给调用方。</summary>
+        private bool WriteRow(Row row, Op op)
+        {
+            if (row == null || row.ReadOnly)
+            {
+                if (op != null) op.Skipped++;
+                return false;
+            }
+
+            Body body = SafeBody();
+            if (body == null)
+            {
+                if (op != null) op.Skipped++;
+                return false;
+            }
+
+            if (!body.alive)
+            {
+                if (op != null) op.Skipped++;
+                return false;
+            }
+
+            if (row.OnlyWhenAlive && !body.alive)
+            {
+                if (op != null) op.Skipped++;
+                return false;
+            }
+
+            if (row.IsBool)
+            {
+                if (row.WriteBool == null)
+                {
+                    if (op != null) op.Skipped++;
+                    return false;
+                }
+
+                try
+                {
+                    row.WriteBool(row.PendingBool);
+                    row.LiveBool = row.PendingBool;
+                    row.Dirty = false;
+                    if (op != null) op.Written++;
+                    return true;
+                }
+                catch (Exception exception)
+                {
+                    PlayerLog.Once("LifeEditor.write." + row.Key, exception);
+                    if (op != null) op.Skipped++;
+                    return false;
+                }
+            }
+
+            if (row.WriteFloat == null)
+            {
+                if (op != null) op.Skipped++;
+                return false;
+            }
+
+            float value = ClampValue(row, row.Pending, op);
+            try
+            {
+                row.WriteFloat(value);
+                row.Pending = value;
+                row.Live = value;
+                row.Dirty = false;
+                if (op != null) op.Written++;
+                return true;
+            }
+            catch (Exception exception)
+            {
+                PlayerLog.Once("LifeEditor.write." + row.Key, exception);
+                if (op != null) op.Skipped++;
+                return false;
+            }
+        }
+
+        private float ClampValue(Row row, float raw, Op op)
+        {
+            float min = row.Min;
+            float max = Mathf.Max(min, row.MaxValue);
+            float clamped = Mathf.Clamp(raw, min, max);
+            bool hit = Math.Abs(clamped - raw) > 1e-4f;
+
+            float value = Mathf.Clamp(Round(row, clamped), min, max);
+            if (!hit) return value;
+
+            if (op != null) op.Clamped++;
+            LogClamp(row, raw, value, min, max);
+            return value;
+        }
+
+        /// <summary>越界日志每个字段只记一次（同 PlayerLog.Once 的语义，但这里成功路径也要留痕）。</summary>
+        private void LogClamp(Row row, float raw, float value, float min, float max)
+        {
+            if (!_clampLogged.Add(row.Key)) return;
+            PlayerLog.Info("LifeEditor: " + row.Key + " 越界 " + raw.ToString("F2", CultureInfo.InvariantCulture) +
+                " 已钳制到 " + value.ToString("F" + Mathf.Max(0, row.Decimals), CultureInfo.InvariantCulture) +
+                "（允许 " + min.ToString("F2", CultureInfo.InvariantCulture) + " – " + max.ToString("F2", CultureInfo.InvariantCulture) + "）");
+        }
+
+        // ───────────────────────────── 工具条动作 ─────────────────────────────
+
+        private bool EnsureWritable(string action)
+        {
+            Body body = SafeBody();
+            if (body == null)
+            {
+                PlayerLog.Info("LifeEditor: [" + action + "] 未进入游戏，未写入任何字段");
+                return false;
+            }
+
+            if (!body.alive)
+            {
+                PlayerLog.Info("LifeEditor: [" + action + "] 玩家已死亡，未写入任何字段（写入脑健康会把尸体判定翻回活着）");
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>全部治疗：四肢走游戏自己的 Limb::Heal（+ Immortal 补的 bandageSlowAmount），躯干走 BodyFields.Apply。</summary>
+        private void HealAll()
+        {
+            if (!EnsureWritable("全部治疗")) return;
+
+            Body body = SafeBody();
+            if (body == null) return;
+
+            int limbs = 0;
+            try
+            {
+                Limb[] all = body.limbs;
+                if (all != null)
+                {
+                    for (int i = 0; i < all.Length; i++)
+                    {
+                        Limb limb = all[i];
+                        if (limb == null) continue;
+                        limb.Heal();
+                        limb.bandageSlowAmount = 0f;
+                        if (limb.dismembered) limb.Reattach();
+                        limbs++;
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                PlayerLog.Once("LifeEditor.heal.limbs", exception);
+            }
+
+            BodyFieldReport report = default;
+            try { report = BodyFields.Apply(body); }
+            catch (Exception exception) { PlayerLog.Once("LifeEditor.heal.torso", exception); }
+
+            AfterBulkWrite();
+            PlayerLog.Info("LifeEditor: [全部治疗] 四肢 " + limbs + " 个（Limb::Heal + bandageSlowAmount=0 + 断肢再接）；躯干写入 " +
+                report.Written + "/" + report.Declared +
+                (report.Skipped == 0 ? "" : "（跳过 " + report.Skipped + "：" + report.SkippedNames + "）"));
+        }
+
+        /// <summary>满血：只补生命池（四肢肌肉/皮肤、脑、血容量、血氧、爪），不碰感染/出血/辐射。</summary>
+        private void FullHealth()
+        {
+            if (!EnsureWritable("满血")) return;
+
+            Op op = new Op();
+            SetByField("brainHealth", 100f, op, null);
+            SetByField("bloodVolume", 100f, op, null);
+            SetByField("bloodOxygen", 100f, op, null);
+            SetByField("clawHealth", 100f, op, null);
+            SetByField("muscleHealth", 100f, op, "limb.");
+            SetByField("skinHealth", 100f, op, "limb.");
+
+            AfterBulkWrite();
+            PlayerLog.Info("LifeEditor: [满血] 写入 " + op.Written + " 项，钳制 " + op.Clamped + " 项，跳过 " + op.Skipped + " 项");
+        }
+
+        /// <summary>清空负面：出血/血气胸/疾病/辐射病归零，四肢感染与出血与疼痛归零、infected=false，体温回 37。</summary>
+        private void ClearNegative()
+        {
+            if (!EnsureWritable("清空负面")) return;
+
+            Op op = new Op();
+            SetByField("internalBleeding", 0f, op, null);
+            SetByField("hemothorax", 0f, op, null);
+            SetByField("sicknessAmount", 0f, op, null);
+            SetByField("radiationSickness", 0f, op, null);
+            SetByField("temperature", 37f, op, null);
+            SetByField("infectionAmount", 0f, op, "limb.");
+            SetByField("bleedAmount", 0f, op, "limb.");
+            SetByField("pain", 0f, op, "limb.");
+            SetBoolByField("infected", false, op, "limb.");
+
+            AfterBulkWrite();
+            PlayerLog.Info("LifeEditor: [清空负面] 写入 " + op.Written + " 项，钳制 " + op.Clamped + " 项，跳过 " + op.Skipped +
+                " 项；心情未改动");
+        }
+
+        /// <summary>重置为默认：只把待写值恢复成默认值（躯干 = BodyFields 表值、肢体 = 100/0、技能 = BaseSkills），不写回。</summary>
+        private void ResetDefaults()
+        {
+            int count = 0;
+            string previous = _dragRow;
+            _dragRow = null;
+
+            for (int i = 0; i < _allRows.Count; i++)
+            {
+                Row row = _allRows[i];
+                if (row == null || row.ReadOnly) continue;
+
+                if (row.IsBool)
+                {
+                    row.PendingBool = row.DefaultBool;
+                    row.Dirty = row.PendingBool != row.LiveBool;
+                }
+                else
+                {
+                    row.Pending = row.DefaultFloat;
+                    row.Dirty = Math.Abs(row.Pending - row.Live) > 1e-4f;
+                }
+
+                count++;
+            }
+
+            _dragRow = previous;
+            PlayerLog.Info("LifeEditor: [重置为默认] " + count + " 行的待写值已恢复为默认，未写回（点各行「写回」或「全部治疗」才会落地）");
+        }
+
+        private void SetByField(string fieldName, float value, Op op, string keyPrefix)
+        {
+            for (int i = 0; i < _allRows.Count; i++)
+            {
+                Row row = _allRows[i];
+                if (row == null || row.IsBool || row.ReadOnly) continue;
+                if (!string.Equals(row.FieldName, fieldName, StringComparison.Ordinal)) continue;
+                if (keyPrefix != null && !row.Key.StartsWith(keyPrefix, StringComparison.Ordinal)) continue;
+
+                row.Pending = value;
+                row.Dirty = true;
+                WriteRow(row, op);
+            }
+        }
+
+        private void SetBoolByField(string fieldName, bool value, Op op, string keyPrefix)
+        {
+            for (int i = 0; i < _allRows.Count; i++)
+            {
+                Row row = _allRows[i];
+                if (row == null || !row.IsBool || row.ReadOnly) continue;
+                if (!string.Equals(row.FieldName, fieldName, StringComparison.Ordinal)) continue;
+                if (keyPrefix != null && !row.Key.StartsWith(keyPrefix, StringComparison.Ordinal)) continue;
+
+                row.PendingBool = value;
+                row.Dirty = true;
+                WriteRow(row, op);
+            }
+        }
+
+        /// <summary>工具条动作改了身体：立刻重读一遍并把未写回的行也刷新掉（动作本身就是全局覆盖）。</summary>
+        private void AfterBulkWrite()
+        {
+            for (int i = 0; i < _allRows.Count; i++)
+            {
+                Row row = _allRows[i];
+                if (row == null) continue;
+                row.Dirty = false;
+                try { row.Read(); }
+                catch (Exception exception) { PlayerLog.Once("LifeEditor.read." + row.Key, exception); }
+            }
+            _lastRefresh = Time.unscaledTime;
+        }
+
+        // ───────────────────────────── 输入 ─────────────────────────────
+
+        /// <summary>ClickGUI 画在本层之上：它可见时窗口只显示、不接输入，避免同一次点击被两层各吃一遍。</summary>
+        private static bool GuiVisible()
+        {
+            ClickGuiManager gui = LivePlugin.Instance == null ? null : LivePlugin.Instance.ClickGui;
+            return gui != null && gui.Visible;
+        }
+
+        private bool Clicked(Rect area, Vector2 local)
+        {
+            if (GuiVisible()) return false;
+            Event e = Event.current;
+            if (e == null || e.type != EventType.MouseDown || e.button != 0) return false;
+            if (!area.Contains(local)) return false;
+            if (_clickFrame == Time.frameCount) return false;
+            _clickFrame = Time.frameCount;
+            e.Use();
+            return true;
+        }
+
+        private bool Button(Rect area, string label, Vector2 local)
+        {
+            bool hot = area.Contains(local);
+            GD.Fill(area, Theme.WithAlpha(hot ? Theme.Accent : Color.black, hot ? 0.55f : 0.45f));
+            GD.Border(area, hot ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f), Theme.OutlineWidth);
+            GD.Text(area, label, GuiStyles.Center, Theme.Text);
+            return Clicked(area, local);
+        }
+
+        private static void Dim(Rect area, string label)
+        {
+            GD.Fill(area, Theme.WithAlpha(Color.black, 0.35f));
+            GD.Border(area, Theme.WithAlpha(Theme.TextDim, 0.3f), Theme.OutlineWidth);
+            GD.Text(area, label, GuiStyles.Center, Theme.WithAlpha(Theme.TextDim, 0.6f));
+        }
+
+        /// <summary>标题栏拖动；位置记在 _x/_y（关闭再打开仍在原处）。</summary>
+        private void HandleDrag(Rect title)
+        {
+            if (GuiVisible()) return;
+            Event e = Event.current;
+            if (e == null) return;
+
+            if (_dragging)
+            {
+                if (e.type == EventType.MouseDrag && e.button == 0)
+                {
+                    _x = _mouse.x - _grab.x;
+                    _y = _mouse.y - _grab.y;
+                    ClampPosition();
+                    e.Use();
+                }
+                else if (e.type == EventType.MouseUp)
+                {
+                    _dragging = false;
+                }
+                return;
+            }
+
+            if (e.type != EventType.MouseDown || e.button != 0) return;
+            if (!title.Contains(_mouse)) return;
+            if (_clickFrame == Time.frameCount) return;
+
+            _clickFrame = Time.frameCount;
+            _dragging = true;
+            _grab = _mouse - new Vector2(_x, _y);
+            e.Use();
+        }
+
+        private void ClampPosition()
+        {
+            float width = WidthBase * Theme.Scale;
+            float height = PanelHeight();
+            _x = Mathf.Clamp(_x, 0f, Mathf.Max(0f, Screen.width - width));
+            _y = Mathf.Clamp(_y, 0f, Mathf.Max(0f, Screen.height - height));
+        }
+
+        /// <summary>滚轮 + Esc。Esc 在 ClickGUI 可见时让开（它自己会关 GUI），一次按键只关一层。</summary>
+        private void HandleKeys()
+        {
+            if (GuiVisible()) return;
+            Event e = Event.current;
+            Rect content = new Rect(_x, _y + Theme.TitleBarHeight, WidthBase * Theme.Scale, PanelHeight() - Theme.TitleBarHeight);
+            if (e != null && e.type == EventType.ScrollWheel && content.Contains(_mouse) && _wheelFrame != Time.frameCount)
+            {
+                _wheelFrame = Time.frameCount;
+                int dir = e.delta.y > 0f ? -1 : 1;
+                if (ClickGuiManager.ScrollInverted) dir = -dir;
+                _scroll = Mathf.Clamp(_scroll + dir * Theme.RowHeight * 2f, 0f,
+                    Mathf.Max(0f, _contentHeight - content.height));
+                e.Use();
+            }
+
+            if (_escFrame == Time.frameCount) return;
+
+            if (!Input.GetKeyDown(KeyCode.Escape)) return;
+
+            _escFrame = Time.frameCount;
+            Close();
+        }
+
+        // ───────────────────────────── 日志 ─────────────────────────────
+
+        private void WarnOnce(string key, string message)
+        {
+            if (!_warned.Add(key)) return;
+            PlayerLog.Info("LifeEditor: " + message);
+        }
+
+        private static readonly HashSet<string> Warned = new HashSet<string>(StringComparer.Ordinal);
+
+        private static void WarnOnceStatic(string key, string message)
+        {
+            if (!Warned.Add(key)) return;
+            PlayerLog.Info("LifeEditor: " + message);
+        }
+
+        private static void LogOnce(Exception exception)
+        {
+            if (_errorLogged) return;
+            _errorLogged = true;
+            PlayerLog.Once("LifeEditor.window", exception);
+        }
+    }
+}

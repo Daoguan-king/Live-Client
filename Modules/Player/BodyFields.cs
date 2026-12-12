@@ -123,6 +123,12 @@ namespace Live.Modules.Player
         };
 
         /// <summary>
+        /// 表本身（只读用途）：需要「按这张表逐字段生成编辑行」的地方（如人生修改器）直接读这里，
+        /// 而不是反射私有静态字段——反射在表被改名时是静默失败，编译期能抓到的才是对的。
+        /// </summary>
+        internal static BodyFieldRow[] Rows => Table;
+
+        /// <summary>
         /// 按表写一遍并返回报告。死亡/未生成一律不写（未生成是 body 为 null，玩家死亡由 OnlyWhenAlive 拒绝）。
         /// 失败只跳字段：缺字段、类型不符各记一条警告，单个字段写抛异常也只记一次并继续，从不整模块放弃。
         /// </summary>

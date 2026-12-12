@@ -82,7 +82,7 @@ namespace Live.GUI
                 _scroll = 0;
                 _statusFrame = -1;
                 HudLayer.Register(this);
-                HudLayer.WantsInput = true;
+                HudLayer.RequestInput(this);
 
                 // 按钮就在 ClickGUI 里：收起它才知道面板画在哪。实际收起发生在下一帧 HUD 绘制时。
                 ClickGuiManager gui = LivePlugin.Instance == null ? null : LivePlugin.Instance.ClickGui;
@@ -103,7 +103,7 @@ namespace Live.GUI
             _scroll = 0;
             _closeGuiPending = false;
             HudLayer.Unregister(this);
-            HudLayer.WantsInput = false;
+            HudLayer.ReleaseInput(this);
         }
 
         public void Draw()

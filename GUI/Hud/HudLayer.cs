@@ -29,10 +29,31 @@ namespace Live.GUI.Hud
         public static bool EditMode;
 
         /// <summary>
-        /// 某个 HUD 元素自己需要鼠标（例如寻路的快速导航面板）：置真时 Plugin 会把游戏输入一并阻断，
-        /// 并把 EditMode 打开，元素的点击才拿得到。元素关闭时必须复位，否则游戏键鼠会被一直吃掉。
+        /// 申请了鼠标/键盘的 HUD 元素集合：Plugin 在 <see cref="WantsInput"/> 为真时阻断游戏输入并打开 EditMode。
+        /// 用「持有者」而不是一个共享布尔——过去是单个 bool，谁关闭都会把别人的闩一起放开
+        /// （调试面板 + 快速导航 + 选择器同时打开时，先关的那个会让其它窗口的点击穿透到游戏）。
         /// </summary>
-        public static bool WantsInput;
+        private static readonly HashSet<object> InputOwners = new HashSet<object>();
+
+        /// <summary>是否有元素正在要输入。由 <see cref="RequestInput"/> / <see cref="ReleaseInput"/> 维护，只读。</summary>
+        public static bool WantsInput => InputOwners.Count > 0;
+
+        /// <summary>申请输入闩（幂等）。必须在元素关闭/注销时 <see cref="ReleaseInput"/>，否则游戏键鼠会被一直吃掉。</summary>
+        public static void RequestInput(object owner)
+        {
+            if (owner == null) return;
+            InputOwners.Add(owner);
+        }
+
+        /// <summary>释放输入闩（幂等）。</summary>
+        public static void ReleaseInput(object owner)
+        {
+            if (owner == null) return;
+            InputOwners.Remove(owner);
+        }
+
+        /// <summary>兜底：元素异常消失时清空所有持有者（Plugin 在切换场景/重新加载时调用）。</summary>
+        public static void ReleaseAllInput() => InputOwners.Clear();
 
         /// <summary>
         /// 由 ClickGUI 的「界面设置」写入（默认隐藏）。为 true 时 HUD 元素在非游戏状态

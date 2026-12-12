@@ -1,0 +1,519 @@
+using System;
+using System.Collections.Generic;
+using Live.Core;
+using Live.GUI;
+using Live.GUI.Hud;
+using UnityEngine;
+using GD = Live.GUI.Draw;
+using UGUI = UnityEngine.GUI;
+
+namespace Live.Modules.Render
+{
+    /// <summary>
+    /// 杀意感知（KillSense）：把陷阱**真实的攻击判定范围**画在屏幕上（Render 分类，默认关）。
+    ///
+    /// 数据来源：EntityCache.Traps（0.5s 陷阱层，只读公开成员）＋ EntityCache.Crystals（0.5s 水晶层）。
+    /// 本模块不扫场景、不改 EntityCache：每 0.5s 从两条快照里 GetComponentInChildren 绑定一次脚本，
+    /// 之后每帧只做投影与绘制（不 FindObjectsOfType、不 GetComponent）。
+    ///
+    /// 判定参数逐条 AsmScan 取证（Assembly-CSharp.dll，IL 偏移 = 方法内偏移）：
+    ///
+    ///  ① 垂直向下直线 —— 钟乳石 stalactite / 冰锥 icestalactite / 碎颅者 skullcrusher（同一脚本）
+    ///     StalactiteDropper::OnWillRenderObject IL_0000-0035：
+    ///       Physics2D.Raycast(transform.position, Vector2.down, 40, LayerMask.GetMask("Body","Limb"))
+    ///       → 命中且计数到 0 就 Drop（IL_008b-00a1）。⇒ 判定 = 正下方 40 m 的垂直射线（只判生物）。
+    ///     绘制：从陷阱中心向下的直线，长度 min(40m, 首次 Ground 命中)；地面以下的部分不画。
+    ///
+    ///  ② 向上判定框 —— 尖刺 spikestabber（以及任何挂该脚本的穿刺类陷阱）
+    ///     SpikeStabberScript::CheckStab IL_0000-0025：
+    ///       Physics2D.RaycastAll(transform.position, transform.up, 6)（不设掩码）
+    ///       → 对命中的 Limb 结算伤害（IL_005c-02aa）。IL_031b 另外的 OverlapCircleAll(pos, 15, Body|Limb)
+    ///       只写 eyeScareTime/eyePanicTime（IL_0356-0392），是「吓」不是伤害，故不算判定范围。
+    ///     ⇒ 判定 = 正上方 6 m 的射线。绘制：向上直线，长度 min(6m, 首次 Ground 命中)。
+    ///
+    ///  ③ 水平直线 —— 炮塔 turret
+    ///     TurretScript::Update IL_0163-01c1 组装 FireInfo（pos = barrel.position，
+    ///       dir = transform.right * transform.localScale.x），交 TurretScript::Shoot；
+    ///     Shoot IL_0000-003c：Physics2D.RaycastAll(pos, dir, 200, Ground|Body|Limb|Descriptor)，
+    ///       IL_0302-0317 命中 layer 6（Ground）即 break。⇒ 判定 = 枪口沿朝向 200 m 的即时命中线。
+    ///     绘制：barrel.position 沿 transform.right * sign(localScale.x) 的直线，截断于 Ground。
+    ///
+    ///  ④ 会转向的直线 —— 顶置炮塔 ceilingturret
+    ///     CeilingTurret::OnWillRenderObject IL_0300-0311 把 gunAngle 钳到 [-80,80]（desiredAngle =
+    ///       SignedAngle(down, player - turret)，IL_0113-014c），IL_03bb-0408 以
+    ///       pos = lowerGun.position、dir = -lowerGun.up 交 TurretScript::Shoot（同样 200 m + Ground 截断）。
+    ///     绘制：每帧读 lowerGun 的当前朝向 → 直线跟着炮管转。
+    ///
+    ///  ⑤ 枪雷 gunmine
+    ///     GunmineScript::OnWillRenderObject IL_0020 先向 transform.up 打 1 m 的 Body|Limb 射线当扳机
+    ///     （IL_0000-0040），开火时 IL_0105-0114 pos = position + up*0.25、dir = up，交 TurretScript::Shoot。
+    ///     ⇒ 判定 = 枪口向上的 200 m 即时命中线（截断于 Ground）。
+    ///     若同一预制体还挂 MineScript，则另画 ⑥ 的爆炸圆（两者互不替代）。
+    ///
+    ///  ⑥ 圆形（爆炸）—— 地雷 landmine（任何挂 MineScript 的装置）
+    ///     MineScript::Update IL_0046-0076：new ExplosionParams() 后只改 position = transform.position + up
+    ///       与 dismemberChance = 0.15 ⇒ range 取默认值；ExplosionParams::.ctor IL_0081-0087 写 range = 12。
+    ///     WorldGeneration::CreateExplosion IL_01e1-01ed：Physics2D.OverlapCircleAll(position, range)
+    ///       ⇒ 判定 = 以 (position + up) 为心、半径 12 m 的圆。
+    ///     绘制：圆环，圆心 = transform.position + Vector2.up。
+    ///
+    ///  ⑦ 音波炮 soundcannon
+    ///     SoundCannon::Update IL_0090-0096：Distance(cannon, player) &lt; maxDistance 且 IL_00a0 CanSeePos
+    ///       （IL_0000-0024：到玩家的 Ground LinecastAll 无遮挡）才在 IL_01c0 结算伤害。
+    ///       ⇒ 判定是「半径 = maxDistance 的圆 + 视线」，**不是**扇形/直线：脚本里唯一的转向代码
+    ///       （IL_0129-0192）只是把子物体朝玩家拧过去做演出，伤害与角度无关。
+    ///     绘制：圆环（半径 = 运行时读到的 SoundCannon.maxDistance；该字段 public，预制体值由游戏提供，
+    ///       本模块不猜）。视线条件不画，因为它只让圆内的安全角变大，不会让圆外的人受伤。
+    ///
+    ///  ⑧ 辐射范围 —— 辐射桶 radbarrel / 废弃燃料 spentfuel / 带 CrystalIrradiated 的水晶
+    ///     RadioactiveObject::Update IL_0025-004b：
+    ///       d = 0.3 * Distance；dose = radAtZero / Mathf.Max(1, d*d)；IL_004c-0052 只有 dose &gt; 0.1 才结算。
+    ///       ⇒ 剂量率随距离按 1/d² 衰减，**没有硬半径**；本模块画「dose = 0.1 的等剂量线」：
+    ///       R = sqrt(max(1, radAtZero / 0.1)) / 0.3（radAtZero = 零距离剂量率，public 字段）。
+    ///     水晶的剂量率是 CrystalIrradiated::Start IL_000b-0021：AddComponent&lt;RadioactiveObject&gt;()
+    ///       后 radAtZero = 4 * crystalSize。⇒ 同一公式，不需要给水晶单独开参数。
+    ///     绘制：虚线圆环（虚线表示「没有硬边界」）。
+    ///
+    ///  没有可画参数的陷阱（降级 = 不画，报告里列出）：捕兽夹 BearTrap / 风扇 FanTrap / 锯片 SawbladeScript /
+    ///  激光无人机 LaserDroneScript / 线圈 CoilScript / 活塞 / 弹跳板 / 铁丝网 / 玻璃碎片 / 落盖菇的菌盖
+    ///  （DamagingCrate）—— 它们的判定由碰撞体接触或逐帧动画事件驱动，脚本里没有距离/角度字段可读；
+    ///  落盖菇本体（mushroomdropper）同理（掉落体本身是 DamagingCrate）。
+    ///
+    /// 每帧开销上界：
+    ///   · 形状条数 ≤ MaxHazards(128) + 单个装置最多 3 条余量；
+    ///   · 直线类每条 ≤ 1 次 Physics2D.RaycastNonAlloc，全帧预算 64 条；用完的帧直线画满射程，不再打射线；
+    ///   · 圆环类按屏幕半径 12..72 段绘制，整圈在屏幕外时直接跳过；
+    ///   · 射线命中缓冲与形状表复用，只有 0.5s 一次的重建往 List 里写 struct，稳态零每帧 GC。
+    /// </summary>
+    public sealed class KillSense : ModuleBase, IHudElement
+    {
+        private enum Kind
+        {
+            Drop,       // 向下直线
+            Spike,      // 向上直线
+            Turret,     // 沿 transform.right 的直线
+            Ceiling,    // 沿 -lowerGun.up 的直线
+            Gunmine,    // 枪雷：position + up*0.25 沿 up
+            Blast,      // 地雷爆炸圆
+            Sound,      // 音波炮圆（距离 + 视线）
+            Radiation   // 辐射等剂量线（虚线）
+        }
+
+        /// <summary>一条待画的判定范围：脚本实例 + 形状参数（0.5s 重建，绘制期只读）。</summary>
+        private struct Hazard
+        {
+            internal Kind Kind;
+            internal Transform Owner;    // 位置来源（陷阱/水晶根）
+            internal Transform Muzzle;   // 直线起点（barrel / lowerGun），无则为 null
+            internal float Length;       // 直线最大长度（米）
+            internal float Radius;       // 圆半径（米），直线为 0
+        }
+
+        private const float MineBlastRadius = 12f;      // ExplosionParams::.ctor IL_0081-0087
+        private const float DropReach = 40f;            // StalactiteDropper::OnWillRenderObject IL_0015
+        private const float SpikeReach = 6f;            // SpikeStabberScript::CheckStab IL_0020
+        private const float ShotReach = 200f;           // TurretScript::Shoot IL_000c / Update IL_0238
+        private const float GunmineMuzzleOffset = 0.25f;// GunmineScript::OnWillRenderObject IL_0105
+        private const float RadiationCut = 0.1f;        // RadioactiveObject::Update IL_004d
+        private const float RadiationFalloff = 0.3f;    // RadioactiveObject::Update IL_002a
+        private const int MaxHazards = 128;
+        private const int RayBudgetPerFrame = 64;
+
+        private static readonly string[] GroundLayers = { "Ground" };
+        private static readonly RaycastHit2D[] GroundHits = new RaycastHit2D[8];
+
+        private readonly ColorSetting _color;
+        private readonly SliderSetting _width;
+        private readonly SliderSetting _range;
+
+        private readonly List<Hazard> _hazards = new List<Hazard>();
+        private readonly HashSet<int> _boundScripts = new HashSet<int>();     // 嵌套陷阱时同一脚本只绑一次
+        private readonly HashSet<int> _boundRadiation = new HashSet<int>();
+        private float _nextScan = float.NegativeInfinity;
+        private int _raysLeft = RayBudgetPerFrame;
+        private int _groundMask;
+
+        public KillSense()
+        {
+            _color = Add(new ColorSetting("color", L.K("killsense_color"), Theme.Hex("#FF4B4B")));
+            _width = Add(new SliderSetting("lineWidth", L.K("killsense_line_width"), 1.5, 1.0, 6.0, 1, " px"));
+            _range = Add(new SliderSetting("range", L.K("killsense_range"), 80.0, 10.0, 150.0, 0, " m"));
+        }
+
+        public override string Name => "KillSense";
+
+        public override string DisplayName => L.K("killsense");
+
+        public override string Description => L.K("tooltip_killsense");
+
+        public override ModuleCategory Category => ModuleCategory.Render;
+
+        public override void OnEnable()
+        {
+            _nextScan = float.NegativeInfinity;
+            EntityCache.Acquire();
+            HudLayer.Register(this);
+        }
+
+        public override void OnDisable()
+        {
+            HudLayer.Unregister(this);
+            _hazards.Clear();
+            _boundScripts.Clear();
+            _boundRadiation.Clear();
+            EntityCache.Release();
+        }
+
+        public override void OnUpdate()
+        {
+            try
+            {
+                EntityCache.Ensure();
+                Rebuild();
+            }
+            catch (Exception e) { RenderLog.Once("KillSense.OnUpdate", e); }
+        }
+
+        public bool Visible => Enabled && _hazards.Count > 0;
+
+        // ───────────────────────── 0.5s 重建：快照 → 脚本 → 形状 ─────────────────────────
+
+        private void Rebuild()
+        {
+            float now = Time.unscaledTime;
+            if (now < _nextScan) return;
+            _nextScan = now + EntityCache.RefreshInterval;
+
+            _hazards.Clear();
+            _boundScripts.Clear();
+            _boundRadiation.Clear();
+
+            // ① 陷阱层（EntityCache.Traps 已经是「按行为判定的陷阱」，本模块只读它的 Transform）。
+            List<Entity> traps = EntityCache.Traps;
+            for (int i = 0; i < traps.Count && _hazards.Count < MaxHazards; i++)
+            {
+                Transform t = traps[i].Transform;
+                if (t == null) continue;
+                BindTrap(t);
+            }
+
+            // ② 水晶层里带辐射效果的那些（CrystalIrradiated::Start 在运行时给水晶 AddComponent<RadioactiveObject>）。
+            //    不额外扫场景：两条快照都是 0.5s 同一节拍，桶/燃料在 Traps、辐射水晶在 Crystals。
+            List<Entity> crystals = EntityCache.Crystals;
+            for (int i = 0; i < crystals.Count && _hazards.Count < MaxHazards; i++)
+            {
+                Transform t = crystals[i].Transform;
+                if (t == null) continue;
+
+                RadioactiveObject rad = t.GetComponentInChildren<RadioactiveObject>(true);
+                if (rad != null) AddRadiation(rad);
+            }
+        }
+
+        /// <summary>按「脚本 → 形状」绑定一个陷阱；同一装置可有多条（例如枪雷 + 地雷脚本）。</summary>
+        private void BindTrap(Transform root)
+        {
+            if (_hazards.Count >= MaxHazards) return;   // 单个装置最多 4 条，这里保证硬上界
+
+            StalactiteDropper dropper = root.GetComponentInChildren<StalactiteDropper>(true);
+            if (BindOnce(dropper)) _hazards.Add(Line(Kind.Drop, dropper.transform, null, DropReach));
+
+            SpikeStabberScript spikes = root.GetComponentInChildren<SpikeStabberScript>(true);
+            if (BindOnce(spikes)) _hazards.Add(Line(Kind.Spike, spikes.transform, null, SpikeReach));
+
+            CeilingTurret ceiling = root.GetComponentInChildren<CeilingTurret>(true);
+            if (ceiling != null)
+            {
+                if (ceiling.lowerGun != null && BindOnce(ceiling))
+                    _hazards.Add(Line(Kind.Ceiling, ceiling.transform, ceiling.lowerGun, ShotReach));
+            }
+            else
+            {
+                GunmineScript gunmine = root.GetComponentInChildren<GunmineScript>(true);
+                if (gunmine != null)
+                {
+                    if (BindOnce(gunmine)) _hazards.Add(Line(Kind.Gunmine, gunmine.transform, null, ShotReach));
+                }
+                else
+                {
+                    TurretScript turret = root.GetComponentInChildren<TurretScript>(true);
+                    if (turret != null && turret.barrel != null && BindOnce(turret))
+                        _hazards.Add(Line(Kind.Turret, turret.transform, turret.barrel, ShotReach));
+                }
+            }
+
+            MineScript mine = root.GetComponentInChildren<MineScript>(true);
+            if (BindOnce(mine)) _hazards.Add(Circle(Kind.Blast, mine.transform, MineBlastRadius));
+
+            SoundCannon cannon = root.GetComponentInChildren<SoundCannon>(true);
+            if (cannon != null && BindOnce(cannon))
+            {
+                // maxDistance 是 public 字段：预制体配多少就是多少，绝不自己猜一个半径。
+                float reach = cannon.maxDistance;
+                if (reach > 0.05f) _hazards.Add(Circle(Kind.Sound, cannon.transform, reach));
+            }
+
+            RadioactiveObject rad = root.GetComponentInChildren<RadioactiveObject>(true);
+            if (rad != null) AddRadiation(rad);
+        }
+
+        /// <summary>辐射等剂量线：R = sqrt(max(1, radAtZero / 0.1)) / 0.3（推导见类注释 ⑧）。</summary>
+        private void AddRadiation(RadioactiveObject rad)
+        {
+            if (rad == null) return;
+            if (!_boundRadiation.Add(rad.GetInstanceID())) return;   // 同一实例只画一次
+
+            float radius = RadiationRadius(rad.radAtZero);
+            if (radius <= 0.05f || _hazards.Count >= MaxHazards) return;
+            _hazards.Add(Circle(Kind.Radiation, rad.transform, radius));
+        }
+
+        private static float RadiationRadius(float radAtZero)
+        {
+            // radAtZero <= 0.1 ⇒ 任何距离的剂量率都 ≤ 0.1，游戏根本不会结算（IL_004c-0052）：没有可画的边界。
+            if (radAtZero <= RadiationCut) return 0f;
+            return Mathf.Sqrt(Mathf.Max(1f, radAtZero / RadiationCut)) / RadiationFalloff;
+        }
+
+        /// <summary>同一脚本实例只绑一条形状（嵌套 BuildingEntity 的 GetComponentInChildren 会重复找到子物体）。</summary>
+        private bool BindOnce(MonoBehaviour component)
+        {
+            return component != null && _boundScripts.Add(component.GetInstanceID());
+        }
+
+        private static Hazard Line(Kind kind, Transform owner, Transform muzzle, float length)
+        {
+            return new Hazard { Kind = kind, Owner = owner, Muzzle = muzzle, Length = length };
+        }
+
+        private static Hazard Circle(Kind kind, Transform owner, float radius)
+        {
+            return new Hazard { Kind = kind, Owner = owner, Radius = radius };
+        }
+
+        // ───────────────────────── 每帧绘制 ─────────────────────────
+
+        public void Draw()
+        {
+            if (!Enabled || _hazards.Count == 0) return;
+
+            // OnGUI 每帧会来多趟（Layout/Repaint…），只有 Repaint 真正出像素：射线与投影只跑一趟。
+            Event current = Event.current;
+            if (current != null && current.type != EventType.Repaint) return;
+
+            Camera cam = Camera.main;
+            if (cam == null) return;
+
+            try { Render(cam); }
+            catch (Exception e) { RenderLog.Once("KillSense.Draw", e); }
+        }
+
+        private void Render(Camera cam)
+        {
+            if (_groundMask == 0) _groundMask = LayerMask.GetMask(GroundLayers);
+            _raysLeft = RayBudgetPerFrame;
+
+            Body player = EntityCache.PlayerBody;
+            Vector2 from = player != null ? (Vector2)player.transform.position : (Vector2)cam.transform.position;
+
+            float range = _range.ValueF;
+            float rangeSqr = range * range;
+            float width = Mathf.Max(1f, _width.ValueF * Theme.Scale);
+            Color color = _color.Value;
+            Matrix4x4 saved = UGUI.matrix;
+
+            try
+            {
+                for (int i = 0; i < _hazards.Count; i++)
+                {
+                    Hazard h = _hazards[i];
+                    Transform t = h.Owner;
+                    if (t == null) continue;
+
+                    // 距离粗筛：圆心/陷阱离玩家太远就不画（圆环额外放宽一个半径，避免边缘进了视野却整圈消失）。
+                    Vector2 anchor = t.position;
+                    Vector2 delta = anchor - from;
+                    float limit = range + h.Radius;
+                    if (delta.sqrMagnitude > limit * limit) continue;
+
+                    switch (h.Kind)
+                    {
+                        case Kind.Drop:
+                            DrawLine(t, t.position, Vector2.down, h.Length, color, width, cam, saved);
+                            break;
+
+                        case Kind.Spike:
+                            DrawLine(t, t.position, Up(t), h.Length, color, width, cam, saved);
+                            break;
+
+                        case Kind.Gunmine:
+                            DrawLine(t, (Vector2)t.position + Vector2.up * GunmineMuzzleOffset,
+                                     Up(t), h.Length, color, width, cam, saved);
+                            break;
+
+                        case Kind.Turret:
+                        {
+                            Transform muzzle = h.Muzzle != null ? h.Muzzle : t;
+                            // TurretScript::Update IL_0184-019f：dir = right * localScale.x（负缩放即反向炮塔）。
+                            Vector2 dir = (Vector2)t.right * (t.localScale.x < 0f ? -1f : 1f);
+                            DrawLine(t, muzzle.position, dir, h.Length, color, width, cam, saved);
+                            break;
+                        }
+
+                        case Kind.Ceiling:
+                        {
+                            Transform muzzle = h.Muzzle != null ? h.Muzzle : t;
+                            // CeilingTurret::OnWillRenderObject IL_03d7-03ec：dir = -lowerGun.up（随炮管角度实时转）。
+                            DrawLine(t, muzzle.position, -(Vector2)muzzle.up, h.Length, color, width, cam, saved);
+                            break;
+                        }
+
+                        case Kind.Blast:
+                            // MineScript::Update IL_004d-0061：爆炸点 = transform.position + Vector3.up。
+                            DrawRing((Vector2)t.position + Vector2.up, h.Radius, false, color, width, cam, saved);
+                            break;
+
+                        case Kind.Sound:
+                            DrawRing(t.position, h.Radius, false, color, width, cam, saved);
+                            break;
+
+                        default:
+                            DrawRing(t.position, h.Radius, true, color, width, cam, saved);
+                            break;
+                    }
+                }
+            }
+            finally
+            {
+                UGUI.matrix = saved;
+                UGUI.color = Color.white;
+            }
+        }
+
+        private static Vector2 Up(Transform t)
+        {
+            Vector2 up = t.up;
+            return up.sqrMagnitude < 1e-6f ? Vector2.up : up.normalized;
+        }
+
+        /// <summary>直线：先按 Ground 截断（地形挡住的判定打不到人），再投影成一条屏幕线段 + 末端刻度。</summary>
+        private void DrawLine(Transform owner, Vector2 origin, Vector2 dir, float maxLen,
+                              Color color, float width, Camera cam, Matrix4x4 saved)
+        {
+            if (dir.sqrMagnitude < 1e-6f) return;
+            dir.Normalize();
+
+            float reach = GroundReach(owner, origin, dir, maxLen);
+            Vector2 end = origin + dir * reach;
+
+            if (!WorldProject.TryProjectPair(cam, origin, end, out Vector2 a, out Vector2 b)) return;
+            if (OffScreen(a, b)) return;
+
+            DrawScreenSegment(a, b, width, color, saved);
+            DrawTick(a, b, width, color, saved);
+        }
+
+        /// <summary>
+        /// Ground 截断：与 Esp/Aim 同一条掩码（LayerMask.GetMask("Ground")），只排除陷阱自己的层级，
+        /// 否则贴墙/贴天花板的装置会被自己的安装面截成 0 长度。每帧射线数由 RayBudgetPerFrame 约束。
+        /// </summary>
+        private float GroundReach(Transform owner, Vector2 origin, Vector2 dir, float maxLen)
+        {
+            if (_groundMask == 0 || !TakeRay()) return maxLen;
+
+            int count = Physics2D.RaycastNonAlloc(origin, dir, GroundHits, maxLen, _groundMask);
+            float best = maxLen;
+            for (int i = 0; i < count; i++)
+            {
+                RaycastHit2D hit = GroundHits[i];
+                if (hit.collider == null) continue;
+
+                Transform ht = hit.collider.transform;
+                if (owner != null && (ht == owner || ht.IsChildOf(owner) || owner.IsChildOf(ht))) continue;
+                // 起点落在自己的安装面（天花板/地板）里时 Unity 会给出 distance≈0 的自碰撞：忽略它，
+                // 否则贴顶的钟乳石/贴地的尖刺会被自己的方块截成 0 长度。
+                if (hit.distance < 0.1f) continue;
+                if (hit.distance < best) best = hit.distance;
+            }
+
+            return Mathf.Max(0.02f, best);
+        }
+
+        private bool TakeRay()
+        {
+            if (_raysLeft <= 0) return false;
+            _raysLeft--;
+            return true;
+        }
+
+        /// <summary>两端点同在屏幕某一侧 ⇒ 整段在屏幕外（跨屏的长线仍会画）。</summary>
+        private static bool OffScreen(Vector2 a, Vector2 b)
+        {
+            float w = Screen.width;
+            float h = Screen.height;
+            if ((a.x < 0f && b.x < 0f) || (a.x > w && b.x > w)) return true;
+            if ((a.y < 0f && b.y < 0f) || (a.y > h && b.y > h)) return true;
+            return false;
+        }
+
+        /// <summary>末端刻度：让「判定到这里为止」看得见（屏幕空间的短垂线）。</summary>
+        private static void DrawTick(Vector2 a, Vector2 b, float width, Color color, Matrix4x4 saved)
+        {
+            Vector2 d = b - a;
+            float len = d.magnitude;
+            if (len < 8f) return;
+
+            Vector2 n = new Vector2(-d.y, d.x) / len;
+            float half = Mathf.Max(3f, 4f * Theme.Scale);
+            DrawScreenSegment(b - n * half, b + n * half, Mathf.Max(1f, width * 0.75f), color, saved);
+        }
+
+        /// <summary>
+        /// 圆环：圆心投影后，用「圆心 + 世界半径」的投影差换算屏幕半径（正交相机下两轴同尺度；
+        /// 游戏是 2D 正交视角，这也是 Trajectories.DrawRing / WorldProject.HalfCellPixels 的同一做法）。
+        /// 段数随屏幕半径走（12..72），屏幕外整圈跳过；虚线用于没有硬边界的辐射等剂量线。
+        /// </summary>
+        private static void DrawRing(Vector2 center, float radius, bool dashed,
+                                     Color color, float width, Camera cam, Matrix4x4 saved)
+        {
+            if (radius <= 0.05f) return;
+            if (!WorldProject.TryProject(cam, center, out Vector2 c)) return;
+            if (!WorldProject.TryProject(cam, center + new Vector2(radius, 0f), out Vector2 edge)) return;
+
+            float r = Vector2.Distance(c, edge);
+            if (r < 2f) return;
+            if (c.x + r < 0f || c.x - r > Screen.width || c.y + r < 0f || c.y - r > Screen.height) return;
+
+            int segments = Mathf.Clamp(Mathf.RoundToInt(r * 6.2831853f / 12f), 12, 72);
+            float step = Mathf.PI * 2f / segments;
+            float prevX = c.x + r;
+            float prevY = c.y;
+
+            for (int i = 1; i <= segments; i++)
+            {
+                float angle = i * step;
+                float x = c.x + Mathf.Cos(angle) * r;
+                float y = c.y + Mathf.Sin(angle) * r;
+
+                if (!dashed || (i & 1) == 0)
+                    DrawScreenSegment(new Vector2(prevX, prevY), new Vector2(x, y), width, color, saved);
+
+                prevX = x;
+                prevY = y;
+            }
+        }
+
+        /// <summary>屏幕像素坐标（IMGUI，y 向下）下的一条线：旋转矩形（同 Trajectories.DrawScreenSegment）。</summary>
+        private static void DrawScreenSegment(Vector2 a, Vector2 b, float width, Color color, Matrix4x4 saved)
+        {
+            Vector2 delta = b - a;
+            float len = delta.magnitude;
+            if (len < 0.5f) return;
+
+            UGUI.matrix = saved;
+            GUIUtility.RotateAroundPivot(WorldProject.ScreenAngle(a, b), a);
+            UGUI.color = color;
+            UGUI.DrawTexture(new Rect(a.x, a.y - width * 0.5f, len, width), GD.White, ScaleMode.StretchToFill, true);
+        }
+    }
+}

@@ -1,0 +1,927 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using Live.GUI.Hud;
+using UnityEngine;
+// Live.Modules.World 下有个子命名空间 Path（寻路），裸写 Path 会解析到它，所以 System.IO.Path 走别名。
+using IOPath = System.IO.Path;
+
+namespace Live.Modules.World
+{
+    /// <summary>
+    /// 存档文件的取证结论（全部来自游戏本体，不是猜的）：
+    ///   · 路径：Application.persistentDataPath + "\save.sv"（SaveSystem::SaveGame / HasSave / TryLoadGame 的 IL 里是同一串
+    ///     ldstr "\save.sv" + String::Concat，见 AsmScan str 'save\.sv' 的 6 处命中；PreRunScript::Start 也读同一个文件）。
+    ///   · 格式：gzip(JSON)。SaveSystem::Zip 用 GZipStream(CompressionLevel.Optimal) + StreamWriter(Encoding.ASCII)，
+    ///     SaveSystem::Unzip 用 GZipStream(Decompress) + StreamReader(Encoding.ASCII)；正文由 JsonConvert.SerializeObject 产出。
+    ///     所以：读写都用游戏自己的 Zip/Unzip，既不引新程序集，也保证与游戏字节级的同一套编码。
+    ///   · 生命周期：TryLoadGame 成功读完后 File.Delete(save.sv)（IL 里在方法尾部），所以游戏内没有可改的档；
+    ///     主菜单 PreRunScript::Start 才会读它（loadButton.interactable = SaveSystem.HasSave()）。
+    ///   · 写回风险点：ASCII 编码会把非 ASCII 字符写成 '?'，因此序列化时一律把 >0x7E 的字符转成 \uXXXX。
+    /// </summary>
+    internal enum SaveKind
+    {
+        Object = 0,
+        Array = 1,
+        Number = 2,
+        String = 3,
+        Bool = 4,
+        Null = 5
+    }
+
+    internal sealed class SaveFormatException : Exception
+    {
+        internal SaveFormatException(string message) : base(message) { }
+    }
+
+    /// <summary>
+    /// 极简 JSON DOM：标量保留原文（Raw）——未编辑的值按原文写回，数值精度与写法一个字符都不变。
+    /// 字符串节点存解码后的 Text，写出时统一按 ASCII 安全规则转义。
+    /// </summary>
+    internal sealed class SaveNode
+    {
+        internal SaveKind Kind;
+        internal string Raw;
+        internal string Text;
+        internal List<string> Keys;
+        internal List<SaveNode> Values;
+        internal List<SaveNode> Items;
+
+        internal SaveNode Member(string name)
+        {
+            if (Kind != SaveKind.Object || Keys == null || name == null) return null;
+            for (int i = 0; i < Keys.Count; i++)
+                if (string.Equals(Keys[i], name, StringComparison.Ordinal)) return Values[i];
+            return null;
+        }
+
+        internal string AsDisplay()
+        {
+            if (Kind == SaveKind.String) return Text ?? "";
+            return Raw ?? "";
+        }
+
+        internal void SetInt(long value)
+        {
+            Kind = SaveKind.Number;
+            Raw = value.ToString(CultureInfo.InvariantCulture);
+            Text = null;
+        }
+
+        internal void SetNumber(double value)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value))
+                throw new SaveFormatException("non-finite number");
+            // 存档里这些字段都是 Single：按 float 往返，避免写出一串没意义的 double 尾数。
+            float single = (float)value;
+            Kind = SaveKind.Number;
+            Raw = single == value
+                ? single.ToString("R", CultureInfo.InvariantCulture)
+                : value.ToString("R", CultureInfo.InvariantCulture);
+            Text = null;
+        }
+
+        internal void SetBool(bool value)
+        {
+            Kind = SaveKind.Bool;
+            Raw = value ? "true" : "false";
+            Text = null;
+        }
+
+        internal void SetString(string value)
+        {
+            Kind = SaveKind.String;
+            Text = value ?? "";
+            Raw = null;
+        }
+
+        internal bool TryGetBool(out bool value)
+        {
+            value = string.Equals(Raw, "true", StringComparison.Ordinal);
+            return Kind == SaveKind.Bool && (value || string.Equals(Raw, "false", StringComparison.Ordinal));
+        }
+
+        internal bool TryGetDouble(out double value)
+        {
+            value = 0d;
+            if (Kind != SaveKind.Number || Raw == null) return false;
+            return double.TryParse(Raw, NumberStyles.Float, CultureInfo.InvariantCulture, out value)
+                && !double.IsNaN(value) && !double.IsInfinity(value);
+        }
+    }
+
+    /// <summary>JSON 读写：严格解析（拒绝尾随内容、控制字符、NaN/Infinity），写出时 ASCII 安全转义。</summary>
+    internal static class SaveJson
+    {
+        internal static SaveNode Parse(string text)
+        {
+            if (string.IsNullOrEmpty(text)) throw new SaveFormatException("empty json");
+            int index = 0;
+            SkipWhite(text, ref index);
+            SaveNode node = ParseValue(text, ref index);
+            SkipWhite(text, ref index);
+            if (index != text.Length) throw new SaveFormatException("trailing data at " + index.ToString(CultureInfo.InvariantCulture));
+            return node;
+        }
+
+        internal static string Serialize(SaveNode node)
+        {
+            StringBuilder sb = new StringBuilder(1 << 19);
+            Write(sb, node);
+            return sb.ToString();
+        }
+
+        private static SaveNode ParseValue(string s, ref int i)
+        {
+            SkipWhite(s, ref i);
+            if (i >= s.Length) throw new SaveFormatException("unexpected end of json");
+            switch (s[i])
+            {
+                case '{': return ParseObject(s, ref i);
+                case '[': return ParseArray(s, ref i);
+                case '"':
+                {
+                    SaveNode node = new SaveNode { Kind = SaveKind.String };
+                    node.Text = ParseString(s, ref i);
+                    return node;
+                }
+                case 't': Literal(s, ref i, "true"); return new SaveNode { Kind = SaveKind.Bool, Raw = "true" };
+                case 'f': Literal(s, ref i, "false"); return new SaveNode { Kind = SaveKind.Bool, Raw = "false" };
+                case 'n': Literal(s, ref i, "null"); return new SaveNode { Kind = SaveKind.Null, Raw = "null" };
+                default: return ParseNumber(s, ref i);
+            }
+        }
+
+        private static SaveNode ParseObject(string s, ref int i)
+        {
+            SaveNode node = new SaveNode
+            {
+                Kind = SaveKind.Object,
+                Keys = new List<string>(),
+                Values = new List<SaveNode>()
+            };
+            i++;
+            SkipWhite(s, ref i);
+            if (i < s.Length && s[i] == '}') { i++; return node; }
+
+            while (true)
+            {
+                SkipWhite(s, ref i);
+                if (i >= s.Length || s[i] != '"') throw new SaveFormatException("expected key at " + i.ToString(CultureInfo.InvariantCulture));
+                string key = ParseString(s, ref i);
+                SkipWhite(s, ref i);
+                if (i >= s.Length || s[i] != ':') throw new SaveFormatException("expected ':' at " + i.ToString(CultureInfo.InvariantCulture));
+                i++;
+                SaveNode value = ParseValue(s, ref i);
+                node.Keys.Add(key);
+                node.Values.Add(value);
+                SkipWhite(s, ref i);
+                if (i >= s.Length) throw new SaveFormatException("unterminated object");
+                if (s[i] == ',') { i++; continue; }
+                if (s[i] == '}') { i++; return node; }
+                throw new SaveFormatException("expected ',' or '}' at " + i.ToString(CultureInfo.InvariantCulture));
+            }
+        }
+
+        private static SaveNode ParseArray(string s, ref int i)
+        {
+            SaveNode node = new SaveNode { Kind = SaveKind.Array, Items = new List<SaveNode>() };
+            i++;
+            SkipWhite(s, ref i);
+            if (i < s.Length && s[i] == ']') { i++; return node; }
+
+            while (true)
+            {
+                node.Items.Add(ParseValue(s, ref i));
+                SkipWhite(s, ref i);
+                if (i >= s.Length) throw new SaveFormatException("unterminated array");
+                if (s[i] == ',') { i++; continue; }
+                if (s[i] == ']') { i++; return node; }
+                throw new SaveFormatException("expected ',' or ']' at " + i.ToString(CultureInfo.InvariantCulture));
+            }
+        }
+
+        private static string ParseString(string s, ref int i)
+        {
+            i++;   // 开引号
+            StringBuilder sb = new StringBuilder(32);
+            while (true)
+            {
+                if (i >= s.Length) throw new SaveFormatException("unterminated string");
+                char c = s[i++];
+                if (c == '"') return sb.ToString();
+                if (c != '\\')
+                {
+                    if (c < ' ') throw new SaveFormatException("control character in string");
+                    sb.Append(c);
+                    continue;
+                }
+
+                if (i >= s.Length) throw new SaveFormatException("unterminated escape");
+                char e = s[i++];
+                switch (e)
+                {
+                    case '"': sb.Append('"'); break;
+                    case '\\': sb.Append('\\'); break;
+                    case '/': sb.Append('/'); break;
+                    case 'b': sb.Append('\b'); break;
+                    case 'f': sb.Append('\f'); break;
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    case 'u':
+                    {
+                        if (i + 4 > s.Length) throw new SaveFormatException("bad unicode escape");
+                        int code = 0;
+                        for (int k = 0; k < 4; k++)
+                        {
+                            int d = HexDigit(s[i + k]);
+                            if (d < 0) throw new SaveFormatException("bad unicode escape");
+                            code = (code << 4) | d;
+                        }
+                        i += 4;
+                        sb.Append((char)code);
+                        break;
+                    }
+                    default: throw new SaveFormatException("bad escape '\\" + e + "'");
+                }
+            }
+        }
+
+        private static int HexDigit(char c)
+        {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
+        }
+
+        private static SaveNode ParseNumber(string s, ref int i)
+        {
+            int start = i;
+            if (i < s.Length && s[i] == '-') i++;
+            int digits = 0;
+            while (i < s.Length && s[i] >= '0' && s[i] <= '9') { i++; digits++; }
+            if (digits == 0) throw new SaveFormatException("bad number at " + start.ToString(CultureInfo.InvariantCulture));
+
+            if (i < s.Length && s[i] == '.')
+            {
+                i++;
+                int frac = 0;
+                while (i < s.Length && s[i] >= '0' && s[i] <= '9') { i++; frac++; }
+                if (frac == 0) throw new SaveFormatException("bad fraction at " + start.ToString(CultureInfo.InvariantCulture));
+            }
+
+            if (i < s.Length && (s[i] == 'e' || s[i] == 'E'))
+            {
+                i++;
+                if (i < s.Length && (s[i] == '+' || s[i] == '-')) i++;
+                int exp = 0;
+                while (i < s.Length && s[i] >= '0' && s[i] <= '9') { i++; exp++; }
+                if (exp == 0) throw new SaveFormatException("bad exponent at " + start.ToString(CultureInfo.InvariantCulture));
+            }
+
+            string raw = s.Substring(start, i - start);
+            if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
+                || double.IsNaN(parsed) || double.IsInfinity(parsed))
+                throw new SaveFormatException("number out of range at " + start.ToString(CultureInfo.InvariantCulture));
+
+            return new SaveNode { Kind = SaveKind.Number, Raw = raw };
+        }
+
+        private static void Literal(string s, ref int i, string literal)
+        {
+            if (i + literal.Length > s.Length || string.CompareOrdinal(s, i, literal, 0, literal.Length) != 0)
+                throw new SaveFormatException("bad literal at " + i.ToString(CultureInfo.InvariantCulture));
+            i += literal.Length;
+        }
+
+        private static void SkipWhite(string s, ref int i)
+        {
+            while (i < s.Length)
+            {
+                char c = s[i];
+                if (c == ' ' || c == '\t' || c == '\n' || c == '\r') { i++; continue; }
+                break;
+            }
+        }
+
+        private static void Write(StringBuilder sb, SaveNode node)
+        {
+            if (node == null) { sb.Append("null"); return; }
+
+            switch (node.Kind)
+            {
+                case SaveKind.Object:
+                {
+                    sb.Append('{');
+                    for (int i = 0; i < node.Keys.Count; i++)
+                    {
+                        if (i > 0) sb.Append(',');
+                        AppendString(sb, node.Keys[i]);
+                        sb.Append(':');
+                        Write(sb, node.Values[i]);
+                    }
+                    sb.Append('}');
+                    return;
+                }
+                case SaveKind.Array:
+                {
+                    sb.Append('[');
+                    for (int i = 0; i < node.Items.Count; i++)
+                    {
+                        if (i > 0) sb.Append(',');
+                        Write(sb, node.Items[i]);
+                    }
+                    sb.Append(']');
+                    return;
+                }
+                case SaveKind.String:
+                    AppendString(sb, node.Text);
+                    return;
+                default:
+                    sb.Append(node.Raw ?? "null");
+                    return;
+            }
+        }
+
+        /// <summary>
+        /// ASCII 安全写出：SaveSystem::Zip 的 StreamWriter 用 Encoding.ASCII，非 ASCII 会被写成 '?'。
+        /// 所以这里把 0x7F 以上与所有控制字符都转成 \uXXXX —— 中文自定义名才不会被吃掉。
+        /// </summary>
+        private static void AppendString(StringBuilder sb, string text)
+        {
+            sb.Append('"');
+            if (text != null)
+            {
+                for (int i = 0; i < text.Length; i++)
+                {
+                    char c = text[i];
+                    switch (c)
+                    {
+                        case '"': sb.Append("\\\""); break;
+                        case '\\': sb.Append("\\\\"); break;
+                        case '\b': sb.Append("\\b"); break;
+                        case '\f': sb.Append("\\f"); break;
+                        case '\n': sb.Append("\\n"); break;
+                        case '\r': sb.Append("\\r"); break;
+                        case '\t': sb.Append("\\t"); break;
+                        default:
+                            if (c < ' ' || c > '\u007e')
+                                sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+                            else
+                                sb.Append(c);
+                            break;
+                    }
+                }
+            }
+            sb.Append('"');
+        }
+    }
+
+    /// <summary>存档文件：加载、结构校验、备份、写回、回读校验与回滚。</summary>
+    internal sealed class SaveFile
+    {
+        internal const string SaveName = "save.sv";
+        internal const string BackupName = "save.sv.bak";
+
+        /// <summary>与 SaveSystem 同一条路径（SaveSystem.cs:218/223/238 都是 Application.persistentDataPath + "\save.sv"）。</summary>
+        internal static string SavePath => IOPath.Combine(Application.persistentDataPath, SaveName);
+        internal static string BackupPath => IOPath.Combine(Application.persistentDataPath, BackupName);
+        internal static bool HasSave => File.Exists(SavePath);
+        internal static bool HasBackup => File.Exists(BackupPath);
+
+        /// <summary>
+        /// 「是否在主菜单/非游戏界面」的唯一判据：
+        ///   1) 不在可游玩状态 —— HudLayer.InGame 已经是全仓唯一口径（世界存在且未生成、未暂停、有玩家身体，HudLayer.cs:45-66）；
+        ///   2) 并且没有世界、也没有玩家身体 —— 这一条把「暂停菜单」排除在外（暂停时世界仍在，InGame 为假但绝不是菜单）。
+        /// ForceSave 用的是同一形态的判据（PlayerCamera.main == null || cam.body == null）。
+        /// </summary>
+        internal static bool InMainMenu
+        {
+            get
+            {
+                try
+                {
+                    if (HudLayer.InGame) return false;
+                    WorldGeneration world = WorldGeneration.world;
+                    if (world != null && world.worldExists) return false;
+                    PlayerCamera camera = PlayerCamera.main;
+                    return camera == null || camera.body == null;
+                }
+                catch (Exception)
+                {
+                    return false;   // 判定不了就不给改：写盘这条路宁可不走
+                }
+            }
+        }
+
+        internal SaveNode Root { get; private set; }
+        internal int Bytes { get; private set; }
+        internal bool Dirty { get; set; }
+
+        private readonly Dictionary<string, SaveKind> _shape = new Dictionary<string, SaveKind>(StringComparer.Ordinal);
+        private int _limbs;
+        private int _items;
+
+        internal int LimbCount => _limbs;
+        internal int ItemCount => _items;
+
+        internal static SaveFile Load()
+        {
+            string path = SavePath;
+            if (!File.Exists(path))
+                throw new SaveFormatException("save.sv not found at " + path);
+            return FromBytes(File.ReadAllBytes(path), path);
+        }
+
+        /// <summary>解压 + 解析 + 结构校验。RestoreBackup 也走这里：先证明能读，再覆盖存档。</summary>
+        private static SaveFile FromBytes(byte[] bytes, string source)
+        {
+            string text;
+            try
+            {
+                // 用游戏自己的解压：GZipStream(Decompress) + StreamReader(Encoding.ASCII)。
+                text = SaveSystem.Unzip(bytes);
+            }
+            catch (Exception e)
+            {
+                throw new SaveFormatException("gzip(" + source + "): " + e.Message);
+            }
+
+            SaveFile file = new SaveFile { Bytes = bytes.Length };
+            file.Root = SaveJson.Parse(text);
+            file.CaptureShape();
+            file.Validate();
+            return file;
+        }
+
+        internal string ItemId(int index)
+        {
+            SaveNode items = Root == null ? null : Root.Member("items");
+            if (items == null || index < 0 || index >= items.Items.Count) return "?";
+            SaveNode id = items.Items[index].Member("id");
+            return id == null ? "?" : id.AsDisplay();
+        }
+
+        internal int ItemSlot(int index)
+        {
+            SaveNode items = Root == null ? null : Root.Member("items");
+            if (items == null || index < 0 || index >= items.Items.Count) return -1;
+            SaveNode slot = items.Items[index].Member("slot");
+            return slot != null && slot.TryGetDouble(out double v) ? (int)v : -1;
+        }
+
+        private void CaptureShape()
+        {
+            _shape.Clear();
+            if (Root == null || Root.Kind != SaveKind.Object)
+                throw new SaveFormatException("root is not an object");
+
+            for (int i = 0; i < Root.Keys.Count; i++)
+                _shape[Root.Keys[i]] = Root.Values[i].Kind;
+
+            SaveNode limbs = Root.Member("limbs");
+            SaveNode items = Root.Member("items");
+            _limbs = limbs != null && limbs.Kind == SaveKind.Array ? limbs.Items.Count : 0;
+            _items = items != null && items.Kind == SaveKind.Array ? items.Items.Count : 0;
+        }
+
+        /// <summary>
+        /// 结构校验：复现 TryLoadGame 的硬失败条件（缺 body/limbs/items/bodyComponents/limbComponents/savedRecipeData
+        /// 会抛异常并中断读档；itemComponents 与 items 必须等长，否则后面的按序索引会错位）。
+        /// 另外要求「顶层键集合与类型与加载时完全一致」—— 本工具只改值，绝不增删键或改类型。
+        /// </summary>
+        internal void Validate()
+        {
+            if (Root == null || Root.Kind != SaveKind.Object)
+                throw new SaveFormatException("root is not an object");
+
+            if (Root.Keys.Count != _shape.Count)
+                throw new SaveFormatException("top-level key count changed");
+            for (int i = 0; i < Root.Keys.Count; i++)
+            {
+                if (!_shape.TryGetValue(Root.Keys[i], out SaveKind kind) || kind != Root.Values[i].Kind)
+                    throw new SaveFormatException("top-level shape changed: " + Root.Keys[i]);
+            }
+
+            Require("body", SaveKind.Object);
+            Require("limbs", SaveKind.Array);
+            Require("items", SaveKind.Array);
+            Require("itemComponents", SaveKind.Array);
+            Require("limbComponents", SaveKind.Array);
+            Require("bodyComponents", SaveKind.Object);
+            Require("savedRecipeData", SaveKind.Object);
+            Require("lastHappiness", SaveKind.Array);
+            Require("runSettings", SaveKind.Array);
+
+            if (Root.Member("itemComponents").Items.Count != _items)
+                throw new SaveFormatException("itemComponents/items length mismatch");
+            if (Root.Member("limbComponents").Items.Count != _limbs)
+                throw new SaveFormatException("limbComponents/limbs length mismatch");
+
+            SaveNode recipes = Root.Member("savedRecipeData").Member("saved");
+            if (recipes == null || recipes.Kind != SaveKind.Array)
+                throw new SaveFormatException("savedRecipeData.saved missing");
+        }
+
+        private void Require(string key, SaveKind kind)
+        {
+            SaveNode node = Root.Member(key);
+            if (node == null || node.Kind != kind)
+                throw new SaveFormatException("missing or mistyped: " + key);
+        }
+
+        /// <summary>
+        /// 写回：校验 → 备份(.bak) → 写盘 → 回读逐字节比对 → 失败自动从 .bak 回滚。
+        /// 返回备份文件路径。
+        /// </summary>
+        internal string Write()
+        {
+            if (!InMainMenu)
+                throw new SaveFormatException("not in main menu");
+
+            Validate();
+            SaveSchema.Validate(Root);
+
+            string text = SaveJson.Serialize(Root);
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] > '\u007e')
+                    throw new SaveFormatException("non-ascii character in serialized save");
+            }
+
+            byte[] bytes;
+            try
+            {
+                bytes = SaveSystem.Zip(text);
+            }
+            catch (Exception e)
+            {
+                throw new SaveFormatException("gzip: " + e.Message);
+            }
+
+            string path = SavePath;
+            string backup = BackupPath;
+            bool hadBackup = false;
+            if (File.Exists(path))
+            {
+                File.Copy(path, backup, true);
+                hadBackup = true;
+            }
+
+            try
+            {
+                File.WriteAllBytes(path, bytes);
+
+                string again = SaveSystem.Unzip(File.ReadAllBytes(path));
+                if (!string.Equals(again, text, StringComparison.Ordinal))
+                    throw new SaveFormatException("readback text mismatch");
+                if (!string.Equals(SaveJson.Serialize(SaveJson.Parse(again)), text, StringComparison.Ordinal))
+                    throw new SaveFormatException("readback parse mismatch");
+            }
+            catch
+            {
+                // 回滚：有备份就整份还原，没备份（首次保存）就删掉半成品，绝不留下一个可能坏掉的文件。
+                try
+                {
+                    if (hadBackup) File.Copy(backup, path, true);
+                    else if (File.Exists(path)) File.Delete(path);
+                }
+                catch (Exception)
+                {
+                    // 回滚本身失败也把它抛给上层：提示里会带原始异常，用户还能手动用 .bak 还原。
+                }
+                throw;
+            }
+
+            Bytes = bytes.Length;
+            Dirty = false;
+            return backup;
+        }
+
+        internal static void RestoreBackup()
+        {
+            if (!InMainMenu)
+                throw new SaveFormatException("not in main menu");
+
+            string backup = BackupPath;
+            if (!File.Exists(backup))
+                throw new SaveFormatException("no .bak backup");
+
+            // 顺序是有意的：先证明 .bak 自己能解压 + 解析 + 过结构校验，再覆盖存档。
+            // 反过来的话，一个坏备份会把唯一的好存档盖掉。
+            FromBytes(File.ReadAllBytes(backup), backup);
+            File.Copy(backup, SavePath, true);
+        }
+    }
+
+    internal enum SaveFieldType
+    {
+        Int = 0,
+        Float = 1,
+        Bool = 2,
+        Text = 3
+    }
+
+    internal enum SaveEditError
+    {
+        None = 0,
+        NotANumber = 1,
+        OutOfRange = 2,
+        TypeMismatch = 3
+    }
+
+    /// <summary>
+    /// 一个可编辑字段的描述：定位（section/index/name）+ 类型 + 有代码证据的范围 + 文案键。
+    /// 范围只写有钳制证据的；没有证据的一律 Min/Max = NaN（不编造上限）。
+    /// </summary>
+    internal sealed class SaveField
+    {
+        internal readonly string Section;
+        internal readonly int Index;
+        internal readonly string Name;
+        internal readonly SaveFieldType Type;
+        internal readonly double Min;
+        internal readonly double Max;
+        internal readonly string LabelKey;
+
+        internal SaveField(string section, int index, string name, SaveFieldType type, double min, double max, string labelKey)
+        {
+            Section = section;
+            Index = index;
+            Name = name;
+            Type = type;
+            Min = min;
+            Max = max;
+            LabelKey = labelKey;
+        }
+
+        internal SaveField At(int index) => new SaveField(Section, index, Name, Type, Min, Max, LabelKey);
+
+        internal SaveNode Resolve(SaveNode root)
+        {
+            if (root == null) return null;
+
+            SaveNode node;
+            switch (Section)
+            {
+                case "body":
+                    node = root.Member("body");
+                    break;
+                case "skills":
+                    node = root.Member("body");
+                    if (node != null) node = node.Member("skills");
+                    break;
+                case "limbs":
+                case "items":
+                    node = root.Member(Section);
+                    if (node != null && node.Kind == SaveKind.Array && Index >= 0 && Index < node.Items.Count)
+                        node = node.Items[Index];
+                    else
+                        node = null;
+                    break;
+                default:
+                    node = root;   // world：顶层字段（biome / runTime / cheatedSave …）
+                    break;
+            }
+
+            return node == null ? null : node.Member(Name);
+        }
+
+        internal bool InRange(double value)
+        {
+            if (!double.IsNaN(Min) && value < Min) return false;
+            if (!double.IsNaN(Max) && value > Max) return false;
+            return true;
+        }
+
+        internal SaveEditError Apply(SaveNode node, string text)
+        {
+            if (node == null) return SaveEditError.TypeMismatch;
+            string raw = (text ?? "").Trim();
+
+            switch (Type)
+            {
+                case SaveFieldType.Bool:
+                    if (node.Kind != SaveKind.Bool) return SaveEditError.TypeMismatch;
+                    if (raw.Equals("true", StringComparison.OrdinalIgnoreCase) || raw == "1") node.SetBool(true);
+                    else if (raw.Equals("false", StringComparison.OrdinalIgnoreCase) || raw == "0") node.SetBool(false);
+                    else return SaveEditError.NotANumber;
+                    return SaveEditError.None;
+
+                case SaveFieldType.Int:
+                    if (node.Kind != SaveKind.Number) return SaveEditError.TypeMismatch;
+                    if (!long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out long l))
+                        return SaveEditError.NotANumber;
+                    if (!InRange(l)) return SaveEditError.OutOfRange;
+                    node.SetInt(l);
+                    return SaveEditError.None;
+
+                case SaveFieldType.Float:
+                    if (node.Kind != SaveKind.Number) return SaveEditError.TypeMismatch;
+                    if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out double d))
+                        return SaveEditError.NotANumber;
+                    if (double.IsNaN(d) || double.IsInfinity(d)) return SaveEditError.NotANumber;
+                    if (!InRange(d)) return SaveEditError.OutOfRange;
+                    node.SetNumber(d);
+                    return SaveEditError.None;
+
+                case SaveFieldType.Text:
+                    if (node.Kind != SaveKind.String) return SaveEditError.TypeMismatch;
+                    node.SetString(text ?? "");
+                    return SaveEditError.None;
+
+                default:
+                    return SaveEditError.TypeMismatch;
+            }
+        }
+
+        internal string Display(SaveNode node)
+        {
+            if (node == null) return "?";
+            if (Type == SaveFieldType.Bool)
+                return string.Equals(node.Raw, "true", StringComparison.Ordinal) ? "true" : "false";
+            return node.AsDisplay();
+        }
+
+        internal string RangeText()
+        {
+            if (Type == SaveFieldType.Bool) return "";
+            bool hasMin = !double.IsNaN(Min);
+            bool hasMax = !double.IsNaN(Max);
+            if (!hasMin && !hasMax) return "";
+            string min = hasMin ? Min.ToString("0.###", CultureInfo.InvariantCulture) : "-inf";
+            string max = hasMax ? Max.ToString("0.###", CultureInfo.InvariantCulture) : "+inf";
+            return "[" + min + ", " + max + "]";
+        }
+    }
+
+    /// <summary>
+    /// 字段表。每条范围都带出处（Body.cs / Limb.cs / Item.cs 的行号），没证据的不设上下界。
+    /// </summary>
+    internal static class SaveSchema
+    {
+        internal static readonly SaveField[] Body =
+        {
+            F("body", "bloodVolume", SaveFieldType.Float, 0, double.NaN, "saveeditor_f_bloodvolume"),
+            F("body", "bloodOxygen", SaveFieldType.Float, 0, 100, "saveeditor_f_bloodoxygen"),
+            F("body", "heartRate", SaveFieldType.Float, 0, 215, "saveeditor_f_heartrate"),
+            F("body", "bloodPressure", SaveFieldType.Float, 0, 250, "saveeditor_f_bloodpressure"),
+            F("body", "bloodVesselSize", SaveFieldType.Float, 0.85, 1.15, "saveeditor_f_bloodvesselsize"),
+            F("body", "bloodViscosity", SaveFieldType.Float, -100, 100, "saveeditor_f_bloodviscosity"),
+            F("body", "heartRatePressureOffset", SaveFieldType.Float, -30, 80, "saveeditor_f_heartratepressureoffset"),
+            F("body", "fibrillationProgress", SaveFieldType.Float, 0, 100, "saveeditor_f_fibrillationprogress"),
+            F("body", "fibrillationForced", SaveFieldType.Bool, double.NaN, double.NaN, "saveeditor_f_fibrillationforced"),
+            F("body", "hasPulmonaryEmbolism", SaveFieldType.Bool, double.NaN, double.NaN, "saveeditor_f_haspulmonaryembolism"),
+            F("body", "internalBleeding", SaveFieldType.Float, 0, 100, "saveeditor_f_internalbleeding"),
+            F("body", "hemothorax", SaveFieldType.Float, 0, double.NaN, "saveeditor_f_hemothorax"),
+            F("body", "strokeAmount", SaveFieldType.Float, 0, 100, "saveeditor_f_strokeamount"),
+            F("body", "brainHealth", SaveFieldType.Float, 0, 100, "saveeditor_f_brainhealth"),
+            F("body", "consciousness", SaveFieldType.Float, 0, 100, "saveeditor_f_consciousness"),
+            F("body", "shock", SaveFieldType.Float, 0, 100, "saveeditor_f_shock"),
+            F("body", "painShock", SaveFieldType.Float, 0, 1, "saveeditor_f_painshock"),
+            F("body", "traumaAmount", SaveFieldType.Float, 0, 100, "saveeditor_f_traumaamount"),
+            F("body", "hearingLoss", SaveFieldType.Float, 0, 100, "saveeditor_f_hearingloss"),
+            F("body", "hunger", SaveFieldType.Float, -50, 125, "saveeditor_f_hunger"),
+            F("body", "thirst", SaveFieldType.Float, -50, 250, "saveeditor_f_thirst"),
+            F("body", "stamina", SaveFieldType.Float, 0, 100, "saveeditor_f_stamina"),
+            F("body", "energy", SaveFieldType.Float, double.NaN, double.NaN, "saveeditor_f_energy"),
+            F("body", "temperature", SaveFieldType.Float, double.NaN, double.NaN, "saveeditor_f_temperature"),
+            F("body", "wetness", SaveFieldType.Float, 0, 100, "saveeditor_f_wetness"),
+            F("body", "dirtyness", SaveFieldType.Float, 0, 100, "saveeditor_f_dirtyness"),
+            F("body", "sicknessAmount", SaveFieldType.Float, 0, 100, "saveeditor_f_sicknessamount"),
+            F("body", "immunity", SaveFieldType.Float, 0, 200, "saveeditor_f_immunity"),
+            F("body", "radiationSickness", SaveFieldType.Float, 0, 100, "saveeditor_f_radiationsickness"),
+            F("body", "weightOffset", SaveFieldType.Float, -80, 100, "saveeditor_f_weightoffset"),
+            F("body", "happiness", SaveFieldType.Float, -100, 100, "saveeditor_f_happiness"),
+            F("body", "clawHealth", SaveFieldType.Float, 0, 100, "saveeditor_f_clawhealth"),
+            F("body", "adrenaline", SaveFieldType.Float, 0, 100, "saveeditor_f_adrenaline"),
+            F("body", "disfigured", SaveFieldType.Bool, double.NaN, double.NaN, "saveeditor_f_disfigured"),
+            F("body", "eyeGone", SaveFieldType.Bool, double.NaN, double.NaN, "saveeditor_f_eyegone"),
+            F("body", "bothEyesGone", SaveFieldType.Bool, double.NaN, double.NaN, "saveeditor_f_botheyesgone")
+        };
+
+        internal static readonly SaveField[] Skills =
+        {
+            F("skills", "STR", SaveFieldType.Int, 0, double.NaN, "saveeditor_f_str"),
+            F("skills", "RES", SaveFieldType.Int, 0, double.NaN, "saveeditor_f_res"),
+            F("skills", "INT", SaveFieldType.Int, 0, double.NaN, "saveeditor_f_int"),
+            F("skills", "expSTR", SaveFieldType.Float, 0, double.NaN, "saveeditor_f_expstr"),
+            F("skills", "expRES", SaveFieldType.Float, 0, double.NaN, "saveeditor_f_expres"),
+            F("skills", "expINT", SaveFieldType.Float, 0, double.NaN, "saveeditor_f_expint"),
+            F("skills", "minSTR", SaveFieldType.Int, 0, double.NaN, "saveeditor_f_minstr"),
+            F("skills", "maxSTR", SaveFieldType.Int, 0, double.NaN, "saveeditor_f_maxstr"),
+            F("skills", "minRES", SaveFieldType.Int, 0, double.NaN, "saveeditor_f_minres"),
+            F("skills", "maxRES", SaveFieldType.Int, 0, double.NaN, "saveeditor_f_maxres"),
+            F("skills", "minINT", SaveFieldType.Int, 0, double.NaN, "saveeditor_f_minint"),
+            F("skills", "maxINT", SaveFieldType.Int, 0, double.NaN, "saveeditor_f_maxint"),
+            F("skills", "STRGainMult", SaveFieldType.Float, double.NaN, double.NaN, "saveeditor_f_strgainmult"),
+            F("skills", "RESGainMult", SaveFieldType.Float, double.NaN, double.NaN, "saveeditor_f_resgainmult"),
+            F("skills", "INTGainMult", SaveFieldType.Float, double.NaN, double.NaN, "saveeditor_f_intgainmult")
+        };
+
+        internal static readonly SaveField[] Limb =
+        {
+            F("limbs", "skinHealth", SaveFieldType.Float, 0, 100, "saveeditor_f_skinhealth"),
+            F("limbs", "muscleHealth", SaveFieldType.Float, 0, 100, "saveeditor_f_musclehealth"),
+            F("limbs", "pain", SaveFieldType.Float, 0, 100, "saveeditor_f_pain"),
+            F("limbs", "bleedAmount", SaveFieldType.Float, 0, 100, "saveeditor_f_bleedamount"),
+            F("limbs", "infectionAmount", SaveFieldType.Float, 0, 100, "saveeditor_f_infectionamount"),
+            F("limbs", "shrapnel", SaveFieldType.Int, 0, double.NaN, "saveeditor_f_shrapnel"),
+            F("limbs", "broken", SaveFieldType.Bool, double.NaN, double.NaN, "saveeditor_f_broken"),
+            F("limbs", "dislocated", SaveFieldType.Bool, double.NaN, double.NaN, "saveeditor_f_dislocated"),
+            F("limbs", "splinted", SaveFieldType.Bool, double.NaN, double.NaN, "saveeditor_f_splinted"),
+            F("limbs", "infected", SaveFieldType.Bool, double.NaN, double.NaN, "saveeditor_f_infected"),
+            F("limbs", "dismembered", SaveFieldType.Bool, double.NaN, double.NaN, "saveeditor_f_dismembered"),
+            F("limbs", "blockedBleeding", SaveFieldType.Bool, double.NaN, double.NaN, "saveeditor_f_blockedbleeding")
+        };
+
+        internal static readonly SaveField[] Item =
+        {
+            F("items", "condition", SaveFieldType.Float, 0, 1, "saveeditor_f_condition"),
+            F("items", "label", SaveFieldType.Text, double.NaN, double.NaN, "saveeditor_f_label"),
+            F("items", "favourited", SaveFieldType.Bool, double.NaN, double.NaN, "saveeditor_f_favourited"),
+            F("items", "swatch", SaveFieldType.Int, 0, 7, "saveeditor_f_swatch")
+        };
+
+        internal static readonly SaveField[] World =
+        {
+            F("world", "biome", SaveFieldType.Int, 1, double.NaN, "saveeditor_f_biome"),
+            F("world", "endlessLoops", SaveFieldType.Int, 0, double.NaN, "saveeditor_f_endlessloops"),
+            F("world", "totalTraveled", SaveFieldType.Int, 0, double.NaN, "saveeditor_f_totaltraveled"),
+            F("world", "runTime", SaveFieldType.Float, 0, double.NaN, "saveeditor_f_runtime"),
+            F("world", "lootRarity", SaveFieldType.Float, 0, double.NaN, "saveeditor_f_lootrarity"),
+            F("world", "trapRarity", SaveFieldType.Float, 0, double.NaN, "saveeditor_f_traprarity"),
+            F("world", "caloriesConsumed", SaveFieldType.Int, 0, double.NaN, "saveeditor_f_caloriesconsumed"),
+            F("world", "character", SaveFieldType.Int, 0, 2, "saveeditor_f_character"),
+            F("world", "cHeight", SaveFieldType.Int, double.NaN, double.NaN, "saveeditor_f_cheight"),
+            F("world", "cAge", SaveFieldType.Int, double.NaN, double.NaN, "saveeditor_f_cage"),
+            F("world", "cId", SaveFieldType.Int, double.NaN, double.NaN, "saveeditor_f_cid"),
+            F("world", "cVer", SaveFieldType.Int, double.NaN, double.NaN, "saveeditor_f_cver"),
+            F("world", "cheatedSave", SaveFieldType.Bool, double.NaN, double.NaN, "saveeditor_f_cheatedsave"),
+            F("world", "isMercRun", SaveFieldType.Bool, double.NaN, double.NaN, "saveeditor_f_ismercrunsave")
+        };
+
+        private static SaveField F(string section, string name, SaveFieldType type, double min, double max, string labelKey)
+            => new SaveField(section, -1, name, type, min, max, labelKey);
+
+        /// <summary>
+        /// 写回前的最后一道类型/范围校验：所有「存在」的字段都必须类型正确、数值有限且在范围内。
+        /// 缺失字段不报错（旧版本存档少字段是合法的，TryLoadGame 也会跳过）。
+        /// </summary>
+        internal static void Validate(SaveNode root)
+        {
+            if (root == null) throw new SaveFormatException("no root");
+
+            Check(root, Body, -1);
+            Check(root, Skills, -1);
+
+            int limbs = Length(root, "limbs");
+            for (int i = 0; i < limbs; i++) Check(root, Limb, i);
+
+            int items = Length(root, "items");
+            for (int i = 0; i < items; i++) Check(root, Item, i);
+
+            Check(root, World, -1);
+        }
+
+        private static int Length(SaveNode root, string name)
+        {
+            SaveNode node = root.Member(name);
+            return node != null && node.Kind == SaveKind.Array ? node.Items.Count : 0;
+        }
+
+        private static void Check(SaveNode root, SaveField[] fields, int index)
+        {
+            for (int i = 0; i < fields.Length; i++)
+            {
+                SaveField field = index < 0 ? fields[i] : fields[i].At(index);
+                SaveNode node = field.Resolve(root);
+                if (node == null) continue;
+
+                switch (field.Type)
+                {
+                    case SaveFieldType.Bool:
+                        if (node.Kind != SaveKind.Bool)
+                            throw new SaveFormatException("type mismatch: " + field.Section + "/" + field.Name);
+                        break;
+
+                    case SaveFieldType.Text:
+                        if (node.Kind != SaveKind.String)
+                            throw new SaveFormatException("type mismatch: " + field.Section + "/" + field.Name);
+                        break;
+
+                    default:
+                        if (node.Kind != SaveKind.Number || !node.TryGetDouble(out double value))
+                            throw new SaveFormatException("not a number: " + field.Section + "/" + field.Name);
+                        if (!field.InRange(value))
+                            throw new SaveFormatException("out of range: " + field.Section + "/" + field.Name);
+                        break;
+                }
+            }
+        }
+    }
+}

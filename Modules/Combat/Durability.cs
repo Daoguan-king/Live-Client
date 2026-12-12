@@ -15,6 +15,16 @@ namespace Live.Modules.Combat
     /// 「也保护背包内物品」控制，默认开。
     /// 明确不动：Damageable::Damage（建筑/结构物）、BatteryItem::DrainCharge 与 WaterContainerItem::UpdateCondition
     /// （后两者的 condition 语义是电量/水量，压住会破坏玩法）。
+    ///
+    /// 自恢复例外（本模块曾经锁死冰敷袋的原因）：HandleDecay 只写一次 condition，
+    /// 公式在 IL_0130-0151（condition -= Stats.rotSpeed * rate * deltaTime * 0.01，末尾 IL_0156-0162 Clamp01）。
+    /// rotSpeed 是 ItemInfo 的公开字段，负数就代表「条件随时间上涨」：冰敷袋 icepack 在
+    /// Item::SetupItems IL_2540 定义、IL_2579 写 rotSpeed = -0.9；同类还有 chestdrain IL_24e7（-0.4）、
+    /// spacedrain IL_260c（-0.52）。冰敷袋每用一次掉 0.5（Item/<>c::<SetupItems>b__43_73 IL_000f-001a），
+    /// 而它没有别的 condition 写入点、destroyAtZeroCondition = false（IL_2568-2569）——用空之后唯一的回血
+    /// 途径就是这条负 rotSpeed，被压住就永久停在 0。
+    /// 所以「保护背包」只压 rotSpeed &gt; 0 的腐坏，不压 rotSpeed &lt; 0 的自恢复——
+    /// 拦的是耐久下降，不是游戏侧的回补。
     /// </summary>
     public sealed class Durability : ModuleBase
     {
@@ -138,7 +148,9 @@ namespace Live.Modules.Combat
             if (__state.Gun == null) return;
             try
             {
-                __state.Gun.condition = __state.Condition;
+                // 只回填被扣掉的部分：万一 Fire 期间游戏侧把耐久加回去了（自恢复/修复），
+                // 无条件覆盖会把这份回补也一起抹掉。
+                if (__state.Gun.condition < __state.Condition) __state.Gun.condition = __state.Condition;
             }
             catch (Exception e)
             {
@@ -185,7 +197,12 @@ namespace Live.Modules.Combat
             try
             {
                 ItemInfo stats = __instance.Stats;
-                if (stats != null && (stats.decayInfo & 16) != 0) return true;
+                if (stats == null) return !DurabilityItems.Owns(__instance);
+                // 电量语义走 BatteryItem::DrainCharge，与耐久无关，原样放行。
+                if ((stats.decayInfo & 16) != 0) return true;
+                // 负 rotSpeed = 游戏侧自恢复（冰敷袋 -0.9 / 胸引流 -0.4 / 太空引流 -0.52），
+                // 压住它这些物品就永远回不到满耐久。
+                if (stats.rotSpeed < 0f) return true;
                 return !DurabilityItems.Owns(__instance);
             }
             catch (Exception e)

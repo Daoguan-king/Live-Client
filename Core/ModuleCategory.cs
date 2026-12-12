@@ -19,14 +19,16 @@ namespace Live.Core
 
         public static readonly ModuleCategory Combat   = new ModuleCategory("Combat",   "战斗", 0);
         public static readonly ModuleCategory Player   = new ModuleCategory("Player",   "玩家", 1);
-        public static readonly ModuleCategory Movement = new ModuleCategory("Movement", "移动", 2);
-        public static readonly ModuleCategory Render   = new ModuleCategory("Render",   "视觉", 3);
-        public static readonly ModuleCategory World    = new ModuleCategory("World",    "世界", 4);
-        public static readonly ModuleCategory Misc     = new ModuleCategory("Misc",     "杂项", 5);
+        public static readonly ModuleCategory Medical  = new ModuleCategory("Medical",  "医疗", 2);
+        public static readonly ModuleCategory Movement = new ModuleCategory("Movement", "移动", 3);
+        public static readonly ModuleCategory Render   = new ModuleCategory("Render",   "视觉", 4);
+        public static readonly ModuleCategory World    = new ModuleCategory("World",    "世界", 5);
+        public static readonly ModuleCategory Misc     = new ModuleCategory("Misc",     "杂项", 6);
+        public static readonly ModuleCategory Custom   = new ModuleCategory("Custom",   "自定义", 7);
 
         public static readonly IReadOnlyList<ModuleCategory> All = new[]
         {
-            Combat, Player, Movement, Render, World, Misc
+            Combat, Player, Medical, Movement, Render, World, Misc, Custom
         };
 
         public override string ToString() => Id;

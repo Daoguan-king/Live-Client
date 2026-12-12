@@ -1,180 +1,525 @@
 using System;
-using System.Collections.Generic;
-using System.Reflection;
 using Live.Core;
+using Live.GUI;
+using Live.Modules.Misc.Music;
+using Live.Utils;
 using UnityEngine;
 
 namespace Live.Modules.Misc
 {
     /// <summary>
-    /// 音响：播放任意游戏音效（下拉选音效名 + 按钮）。
+    /// 音响：本地音乐播放器 + 歌词。
     ///
-    /// 枚举与播放姿势（MISC.md §4 已复核）：
-    ///   · 静态清单在程序集里不存在（只有 20 条硬编码 "Sounds/..." 字面量），只能运行时
-    ///     Resources.LoadAll("Sounds") —— 游戏自己的 MP3Menu::UpdateList 就是这么枚举音频的。
-    ///   · 播放走 Sound::Play 的 AudioClip 重载（public static，自己 new GameObject + AudioSource，
-    ///     不依赖任何实例）；绝不能用 String 重载 + clip.name —— name 会丢掉子目录前缀。
-    ///   · 枚举结果一次性缓存，只在首次启用时 LoadAll，绝不每帧 / 每次点击重载。
+    /// 结构（需求指定的拆分）：
+    ///   · MusicLibrary —— 扫描 %USERPROFILE%\Music\LiveMusic（设置里可改），只收 .wav/.ogg/.mp3；
+    ///   · Lyrics       —— 解析同名 .lrc / .zh.lrc / .en.lrc / .json 双字段，按 L.Language 选；
+    ///   · MusicWindow  —— HUD 播放器窗口（拖拽 + 位置记忆 + HudLayer.WantsInput 输入闩）；
+    ///   · SpeechChannel—— 把当前歌词逐句送进游戏自己的说话/字幕通道（Body.talker.Talk）。
     ///
-    /// 为什么用反射：AudioClip / AudioSource 在 UnityEngine.AudioModule 里，而 Live.csproj 没有引用该
-    /// 程序集（已用同引用集的探针工程复现 CS1069/CS0012：「类型已转发到程序集 UnityEngine.AudioModule」）。
-    /// csproj 不在本模块边界内，因此这里从 typeof(Sound) 的方法签名取 AudioClip 类型，用
-    /// Resources.LoadAll(path, Type) 拿资源，再用 MethodInfo 调 AudioClip 重载 —— 编译期完全不出现
-    /// 这两个类型。
+    /// 播放：自建常驻 GameObject + AudioSource；文件解码走游戏同款
+    /// UnityWebRequestMultimedia.GetAudioClip("file://...", AudioType.UNKNOWN)（反射，见 AudioLoader.cs）。
+    /// 歌词：每句只在「当前行号变化」时送一次，暂停/停止时调 Talker.Skip() 收声；
+    /// 说话通道不可用（无角色/昏迷/脑损伤）时由本类 OnGui 画 HUD 字幕条兜底，窗口里明确标注原因。
     /// </summary>
     public sealed class SoundPlayer : ModuleBase
     {
-        /// <summary>MISC.md §4 里证实的子目录；"Sounds" 若已递归则靠引用去重，不重复播放列表。</summary>
-        private static readonly string[] Folders = { "Sounds", "Sounds/music" };
+        /// <summary>音频解码失败时最多提示几次，避免「自动下一首」把日志/Toast 刷爆。</summary>
+        private const int MaxLoadFailureToasts = 3;
 
-        internal static bool Active;
+        private readonly TextSetting _folder;
+        private readonly SliderSetting _volume;
+        private readonly BoolSetting _loop;
 
-        private readonly EnumSetting _clip;
-        private readonly ActionSetting _play;
-        private readonly List<UnityEngine.Object> _clips = new List<UnityEngine.Object>();
+        private readonly MusicLibrary _library = new MusicLibrary();
+        private readonly SpeechChannel _speech = new SpeechChannel();
 
-        private MethodInfo _playMethod;
-        private bool _loaded;
+        private MusicWindow _window;
+        private GameObject _host;
+        private AudioSource _source;
+        private AudioClip _clip;
+        private AudioLoadRequest _request;
+
+        private int _index = -1;
+        private string _currentPath;
+        private bool _started;
+        private bool _paused;
+        private int _playFrame = -1;
+        private float _duration;
+
+        private LyricSheet _sheet = new LyricSheet();
+        private int _lineIndex = -1;
+
+        private string _error;
+        private int _loadFailureToasts;
 
         public SoundPlayer()
         {
-            _clip = Add(new EnumSetting("clip", L.K("soundplayer_sound"), new[] { L.K("soundplayer_loads_on_enable") }));
-            _play = Add(new ActionSetting("play", PlayText, PlaySelected));
+            _folder = Add(new TextSetting("folder", L.K("music_folder"), MusicLibrary.DefaultFolder));
+            _volume = Add(new SliderSetting("volume", L.K("music_volume"), 0.8, 0, 1, 2));
+            _loop = Add(new BoolSetting("loop", L.K("music_loop"), false));
+            Add(new ActionSetting("open", OpenWindowText, ToggleWindow));
+
+            _folder.Changed += OnFolderChanged;
+            _volume.Changed += OnVolumeChanged;
+            _loop.Changed += OnLoopChanged;
         }
 
-        public override string Name => "SoundPlayer";
+        public override string Name
+        {
+            get { return "SoundPlayer"; }
+        }
 
-        public override string DisplayName => L.K("soundplayer");
+        public override string DisplayName
+        {
+            get { return L.K("soundplayer"); }
+        }
 
-        public override string Description => L.K("tooltip_soundplayer");
+        public override string Description
+        {
+            get { return L.K("tooltip_soundplayer"); }
+        }
 
-        public override ModuleCategory Category => ModuleCategory.Misc;
+        public override ModuleCategory Category
+        {
+            get { return ModuleCategory.Misc; }
+        }
+
+        // ───────────────────────────── 生命周期 ─────────────────────────────
 
         public override void OnEnable()
         {
-            Active = true;
-            EnsureLoaded();
+            EnsureHost();
+            Rescan();
         }
 
-        public override void OnDisable() => Active = false;
-
-        private string PlayText()
+        public override void OnDisable()
         {
-            if (!_loaded) return L.K("soundplayer_play");
-            return _clips.Count == 0 ? L.K("soundplayer_no_sounds_see_log") : L.K("soundplayer_play");
+            CloseWindow();
+            StopPlayback();
+            DestroyHost();
         }
 
-        private void EnsureLoaded()
+        public override void OnUpdate()
         {
-            if (_loaded) return;
-            _loaded = true;
+            TickLoad();
+            if (_request != null) return;
+            if (!_started || _paused) return;
+            if (_source == null || _source.clip == null) return;
 
-            try
+            // Play() 之后的两帧内 isPlaying 可能还是 false，别把刚起的歌当成播完。
+            if (!_source.isPlaying && Time.frameCount > _playFrame + 1)
             {
-                _playMethod = FindClipPlay();
-                if (_playMethod == null)
-                {
-                    MiscLog.Info("SoundPlayer: 找不到 Sound.Play(AudioClip, ...) 重载，模块不可用。");
-                    return;
-                }
-
-                Type clipType = _playMethod.GetParameters()[0].ParameterType;
-                List<UnityEngine.Object> found = new List<UnityEngine.Object>();
-                HashSet<int> seen = new HashSet<int>();
-                for (int i = 0; i < Folders.Length; i++) AddClips(found, seen, clipType, Folders[i]);
-
-                found.Sort((a, b) => string.Compare(a == null ? "" : a.name, b == null ? "" : b.name,
-                    StringComparison.OrdinalIgnoreCase));
-
-                List<string> names = new List<string>(found.Count);
-                HashSet<string> usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                for (int i = 0; i < found.Count; i++)
-                {
-                    UnityEngine.Object clip = found[i];
-                    if (clip == null) continue;
-                    string name = clip.name;
-                    if (string.IsNullOrEmpty(name) || !usedNames.Add(name)) continue;
-                    names.Add(name);
-                    _clips.Add(clip);
-                }
-
-                _clip.SetOptions(names.Count == 0
-                    ? new[] { L.K("soundplayer_none") }
-                    : names.ToArray());
-
-                if (names.Count == 0) MiscLog.Info("SoundPlayer: Resources.LoadAll 未返回任何 AudioClip（音效可能不在 Resources 里）。");
-                else MiscLog.Info("SoundPlayer: 已加载 " + names.Count + " 个音效。");
-            }
-            catch (Exception e)
-            {
-                MiscLog.Once("SoundPlayer.EnsureLoaded", e);
-            }
-        }
-
-        private static void AddClips(List<UnityEngine.Object> into, HashSet<int> seen, Type clipType, string path)
-        {
-            UnityEngine.Object[] loaded = Resources.LoadAll(path, clipType);
-            if (loaded == null) return;
-            for (int i = 0; i < loaded.Length; i++)
-            {
-                UnityEngine.Object clip = loaded[i];
-                if (clip == null) continue;
-                if (seen.Add(clip.GetInstanceID())) into.Add(clip);
-            }
-        }
-
-        private static MethodInfo FindClipPlay()
-        {
-            MethodInfo[] methods = typeof(Sound).GetMethods(BindingFlags.Public | BindingFlags.Static);
-            for (int i = 0; i < methods.Length; i++)
-            {
-                MethodInfo m = methods[i];
-                if (m.Name != "Play") continue;
-                ParameterInfo[] ps = m.GetParameters();
-                if (ps.Length != 9) continue;
-                if (ps[0].ParameterType.Name != "AudioClip") continue;
-                return m;
-            }
-            return null;
-        }
-
-        private void PlaySelected()
-        {
-            if (!Active) return;
-            if (_playMethod == null || _clips.Count == 0)
-            {
-                MiscLog.Info("SoundPlayer: 没有可播放的音效。");
+                PlayNextAuto();
                 return;
             }
 
-            int index = _clip.Index;
-            if (index < 0 || index >= _clips.Count) return;
+            UpdateLyrics();
+        }
 
-            try
-            {
-                PlayerCamera cam = PlayerCamera.main;
-                Body body = cam == null ? null : cam.body;
-                Vector2 pos = body == null ? Vector2.zero : (Vector2)body.transform.position;
+        /// <summary>说话通道不可用时的自绘 HUD 字幕条。只在真的降级时画，且窗口里同步标注原因。</summary>
+        public override void OnGui()
+        {
+            if (!_started || _paused || !_speech.UsingFallback) return;
 
-                // twoDimensional=true（无距离衰减）、pitchShift=false（音高不变）、follow=null（MISC.md §4：传已销毁对象会抛异常）。
-                Invoke(_clips[index], pos);
-            }
-            catch (Exception e)
+            string text = _sheet.TextAt(_lineIndex);
+            if (string.IsNullOrEmpty(text)) return;
+
+            float scale = Mathf.Max(0.5f, Theme.Scale);
+            float width = Mathf.Min(Screen.width - 40f * scale, 760f * scale);
+            float height = Mathf.Max(Theme.RowHeight * 1.5f, Theme.LineHeight + Theme.Padding * 6f);
+            float x = (Screen.width - width) * 0.5f;
+            float y = Mathf.Max(0f, Screen.height - Theme.FooterReserve - height - 10f * scale);
+            Rect bar = new Rect(x, y, width, height);
+
+            Draw.Fill(bar, Theme.WithAlpha(Color.black, 0.58f));
+            Draw.Border(bar, Theme.WithAlpha(Theme.Accent, 0.6f), Theme.OutlineWidth);
+            Draw.Text(new Rect(bar.x + Theme.Padding * 2f, bar.y,
+                    Mathf.Max(0f, bar.width - Theme.Padding * 4f), bar.height),
+                text, GuiStyles.Center, Theme.Text);
+        }
+
+        // ───────────────────────────── 窗口给的状态 ─────────────────────────────
+
+        internal MusicLibrary Library
+        {
+            get { return _library; }
+        }
+
+        internal int CurrentIndex
+        {
+            get { return _index; }
+        }
+
+        internal bool IsStarted
+        {
+            get { return _started; }
+        }
+
+        internal bool IsPaused
+        {
+            get { return _paused; }
+        }
+
+        internal bool IsLoading
+        {
+            get { return _request != null; }
+        }
+
+        internal float Duration
+        {
+            get { return _duration; }
+        }
+
+        internal float Position
+        {
+            get { return _started && _source != null && _source.clip != null ? _source.time : 0f; }
+        }
+
+        internal bool LoopEnabled
+        {
+            get { return _loop.Value; }
+        }
+
+        internal float VolumeValue
+        {
+            get { return _volume.ValueF; }
+        }
+
+        internal LyricSheet Sheet
+        {
+            get { return _sheet; }
+        }
+
+        internal int LineIndex
+        {
+            get { return _lineIndex; }
+        }
+
+        internal SpeechChannel Speech
+        {
+            get { return _speech; }
+        }
+
+        internal string ErrorText
+        {
+            get { return _error; }
+        }
+
+        internal string FolderPath
+        {
+            get { return string.IsNullOrEmpty(_library.Folder) ? MusicLibrary.NormalizeFolder(_folder.Value) : _library.Folder; }
+        }
+
+        internal bool FolderExists
+        {
+            get { return _library.FolderExists; }
+        }
+
+        internal string ScanError
+        {
+            get { return _library.ScanError; }
+        }
+
+        internal string TrackTitle
+        {
+            get
             {
-                MiscLog.Once("SoundPlayer.Play", e);
+                if (_index < 0 || _index >= _library.Tracks.Count) return null;
+                return _library.Tracks[_index].Title;
             }
         }
 
-        private void Invoke(UnityEngine.Object clip, Vector2 pos)
+        // ───────────────────────────── 窗口调用 ─────────────────────────────
+
+        internal void PlayTrack(int index)
         {
+            PlayIndex(index);
+        }
+
+        internal void TogglePlayPause()
+        {
+            if (_request != null) return;   // 正在解码：按了也不排队，避免连点起多个请求
+
+            if (!_started)
+            {
+                if (_library.Tracks.Count == 0) Rescan();
+                if (_library.Tracks.Count == 0) return;
+                int index = _index >= 0 && _index < _library.Tracks.Count ? _index : 0;
+                PlayIndex(index);
+                return;
+            }
+
+            if (_source == null) return;
+
+            if (_paused)
+            {
+                _source.UnPause();
+                _paused = false;
+                _lineIndex = -1;      // 恢复播放时把当前这句重新送一次
+                UpdateLyrics();
+            }
+            else
+            {
+                _source.Pause();
+                _paused = true;
+                _speech.Silence();
+            }
+        }
+
+        internal void PlayNext()
+        {
+            if (_library.Tracks.Count == 0) return;
+            int next = _index + 1;
+            if (next < 0 || next >= _library.Tracks.Count) next = 0;
+            PlayIndex(next);
+        }
+
+        internal void PlayPrevious()
+        {
+            if (_library.Tracks.Count == 0) return;
+            int previous = _index - 1;
+            if (previous < 0) previous = _library.Tracks.Count - 1;
+            PlayIndex(previous);
+        }
+
+        internal void SetVolume(float value)
+        {
+            _volume.Value = Mathf.Clamp01(value);
+        }
+
+        internal void ToggleLoop()
+        {
+            _loop.Value = !_loop.Value;
+        }
+
+        internal void Rescan()
+        {
+            string playing = _currentPath;
+            _library.Scan(_folder.Value);
+
+            if (_started || _request != null)
+            {
+                int again = _library.IndexOf(playing);
+                if (again < 0)
+                {
+                    StopPlayback();
+                    _currentPath = null;
+                    _index = -1;
+                }
+                else
+                {
+                    _index = again;
+                }
+            }
+            else if (_index >= _library.Tracks.Count)
+            {
+                _index = -1;
+            }
+        }
+
+        internal void CloseWindow()
+        {
+            if (_window != null) _window.Close();
+        }
+
+        // ───────────────────────────── 设置项回调 ─────────────────────────────
+
+        private string OpenWindowText()
+        {
+            return _window != null && _window.IsOpen ? L.K("music_close_window") : L.K("music_open_window");
+        }
+
+        private void ToggleWindow()
+        {
+            if (!Enabled)
+            {
+                Notifications.Show(L.K("music_enable_first"), false);
+                return;
+            }
+
+            if (_window == null) _window = new MusicWindow(this);
+            if (_window.IsOpen) _window.Close();
+            else _window.Open();
+        }
+
+        private void OnFolderChanged()
+        {
+            if (!Enabled) return;
+            StopPlayback();
+            _currentPath = null;
+            _index = -1;
+            Rescan();
+        }
+
+        private void OnVolumeChanged()
+        {
+            if (_source != null) _source.volume = _volume.ValueF;
+        }
+
+        private void OnLoopChanged()
+        {
+            if (_source != null) _source.loop = _loop.Value;
+        }
+
+        // ───────────────────────────── 播放 ─────────────────────────────
+
+        private void EnsureHost()
+        {
+            if (_host != null) return;
+
             try
             {
-                _playMethod.Invoke(null, new object[] { clip, pos, true, false, null, 1f, 1f, false, false });
+                _host = new GameObject("LiveMusicPlayer");
+                _host.hideFlags = HideFlags.HideAndDontSave;
+                UnityEngine.Object.DontDestroyOnLoad(_host);
+
+                _source = _host.AddComponent<AudioSource>();
+                _source.playOnAwake = false;
+                _source.spatialBlend = 0f;   // 2D：不随距离衰减
+                _source.ignoreListenerPause = true;   // 暂停菜单 AudioListener.pause 不该切掉音乐
+                _source.volume = _volume.ValueF;
+                _source.loop = _loop.Value;
             }
-            catch (TargetInvocationException e)
+            catch (Exception exception)
             {
-                MiscLog.Once("SoundPlayer.Invoke", e.InnerException ?? e);
+                // OnEnable 由 ModuleBase.SetEnabled 直接调用（没有 try）：这里绝不能把异常抛出去。
+                MiscLog.Once("SoundPlayer.EnsureHost", exception);
+                if (_host != null)
+                {
+                    UnityEngine.Object.Destroy(_host);
+                    _host = null;
+                }
+                _source = null;
             }
+        }
+
+        private void DestroyHost()
+        {
+            if (_host != null)
+            {
+                UnityEngine.Object.Destroy(_host);
+                _host = null;
+            }
+            _source = null;
+        }
+
+        private void PlayIndex(int index)
+        {
+            if (index < 0 || index >= _library.Tracks.Count) return;
+
+            StopPlayback();
+
+            MusicTrack track = _library.Tracks[index];
+            _index = index;
+            _currentPath = track.Path;
+            _error = null;
+            _sheet = Lyrics.Load(track.Path, L.Language == L.Lang.Chinese);
+            _request = AudioLoadRequest.Begin(track.Path);
+        }
+
+        private void TickLoad()
+        {
+            if (_request == null) return;
+
+            _request.Poll();
+            if (!_request.Done) return;
+
+            AudioLoadRequest done = _request;
+            _request = null;
+
+            if (done.Clip == null)
+            {
+                _error = L.K("music_load_failed");
+                MiscLog.Info("SoundPlayer: 解码失败 " + (done.Error ?? "?") +
+                             (_currentPath == null ? "" : " · " + _currentPath));
+
+                if (_loadFailureToasts < MaxLoadFailureToasts)
+                {
+                    _loadFailureToasts++;
+                    Notifications.Show(L.K("music_load_failed"), false);
+                }
+                _started = false;
+                _paused = false;
+                _lineIndex = -1;
+                return;
+            }
+
+            _clip = done.Clip;
+            if (_source == null)
+            {
+                ReleaseClip();
+                return;
+            }
+
+            _source.clip = _clip;
+            _source.loop = _loop.Value;
+            _source.volume = _volume.ValueF;
+            _source.time = 0f;
+            _source.Play();
+
+            _started = true;
+            _paused = false;
+            _playFrame = Time.frameCount;
+            _duration = _clip.length;
+            _lineIndex = -1;
+            UpdateLyrics();
+        }
+
+        private void PlayNextAuto()
+        {
+            _started = false;
+            _lineIndex = -1;
+            _speech.Silence();
+
+            if (_library.Tracks.Count == 0) return;
+            int next = _index + 1;
+            if (next < 0 || next >= _library.Tracks.Count) next = 0;   // 播完一轮回到第一首；单曲循环由 AudioSource.loop 负责
+            PlayIndex(next);
+        }
+
+        private void StopPlayback()
+        {
+            _speech.Silence();
+
+            if (_request != null)
+            {
+                _request.Cancel();
+                _request = null;
+            }
+
+            if (_source != null)
+            {
+                _source.Stop();
+                _source.clip = null;
+            }
+
+            ReleaseClip();
+
+            _started = false;
+            _paused = false;
+            _lineIndex = -1;
+            _duration = 0f;
+        }
+
+        private void ReleaseClip()
+        {
+            if (_clip == null) return;
+            UnityEngine.Object.Destroy(_clip);
+            _clip = null;
+        }
+
+        private void UpdateLyrics()
+        {
+            if (!_sheet.HasText || _source == null || _source.clip == null) return;
+
+            int line = _sheet.IndexAt(_source.time);
+            if (line == _lineIndex) return;
+
+            _lineIndex = line;
+            string text = _sheet.TextAt(line);
+            if (string.IsNullOrEmpty(text)) return;
+
+            _speech.Speak(text);
         }
     }
 }

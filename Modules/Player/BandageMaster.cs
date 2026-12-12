@@ -54,7 +54,7 @@ namespace Live.Modules.Player
 
         public override string Description => Live.Core.L.K("tooltip_bandagemaster");
 
-        public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Player;
+        public override Live.Core.ModuleCategory Category => Live.Core.ModuleCategory.Medical;
 
         public override void OnEnable()
         {
