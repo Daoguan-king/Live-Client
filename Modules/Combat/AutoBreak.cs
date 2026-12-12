@@ -232,6 +232,10 @@ namespace Live.Modules.Combat
                 {
                     BuildingEntity bld = _extra[i];
 
+                    // 1s 一次重建，这期间物体可能已被打掉/被世界清理：Unity 的伪 null 只在比较时成立，
+                    // 直接 GetComponent 会抛 NullReferenceException（实测日志 [Combat] AutoBreak.OnUpdate）。
+                    if (bld == null) continue;
+
                     // 只用自己的碰撞体：RefreshExtra 已按这条收人，这里再挡一次 —— 父物体借子物体的碰撞体瞄点，
                     // 打中的就是子物体（维生舱 BACKGROUND → lifepodheater 那条，见 AimHost）。
                     Collider2D col = bld.GetComponent<Collider2D>();

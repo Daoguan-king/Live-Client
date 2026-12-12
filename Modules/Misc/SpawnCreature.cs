@@ -232,7 +232,7 @@ namespace Live.Modules.Misc
                             Vector2 pos = basePoint + Spread(dir, slot, total);
                             slot++;
 
-                            GameObject spawnedObject = GameUtils.Create(pick.Id, pos, 0f);
+                            GameObject spawnedObject = Create(pick.Id, pos);
                             if (spawnedObject == null)
                             {
                                 MiscLog.Once("SpawnCreature.CreateNull:" + pick.Id, new InvalidOperationException(
@@ -252,6 +252,18 @@ namespace Live.Modules.Misc
                     MiscLog.Once("SpawnCreature.Confirm", e);
                     return L.K("spawnitem_spawn_failed_see_log");
                 }
+            }
+
+            /// <summary>
+            /// 生成一个：优先用名单里已经分类过的那份预制体本体（Resources.LoadAll 期间拿到的引用），
+            /// 而不是再把名字丢给 Utils.Create 让它 Resources.Load(name) 重新解析 —— 后者对嵌套路径/同名变体
+            /// 会拿到 null，实测日志里的「The Object you want to instantiate is null」就是这条。
+            /// </summary>
+            private static GameObject Create(string id, Vector2 pos)
+            {
+                GameObject prefab = SpawnCatalog.Prefab(id);
+                if (prefab != null) return UnityEngine.Object.Instantiate(prefab, pos, Quaternion.identity);
+                return GameUtils.Create(id, pos, 0f);
             }
 
             /// <summary>spawn 命令的两条补正：没写 id 的补上（名字由 BuildingEntity::Start 按 id 取），再标所在格。</summary>

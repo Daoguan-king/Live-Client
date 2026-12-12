@@ -376,6 +376,15 @@ namespace Live.Modules.Misc
                         int amount = Mathf.Clamp(pick.Count, 1, 10);
                         float condition = Mathf.Clamp01(pick.Durability / 100f);
 
+                        if (!Resolvable(pick.Id))
+                        {
+                            // 解析不到的 id 直接跳过，而不是让 Utils.Create 在 Instantiate 里抛
+                            // ArgumentException（那样整批都失败，日志只有一条 "The Object ... is null"）。
+                            MiscLog.Once("SpawnItem.Unresolvable:" + pick.Id, new InvalidOperationException(
+                                "Resources.Load returned null for id \"" + pick.Id + "\"，已跳过该条目"));
+                            continue;
+                        }
+
                         for (int n = 0; n < amount; n++)
                         {
                             Vector2 pos = basePoint + Spread(dir, slot, total);
@@ -400,6 +409,20 @@ namespace Live.Modules.Misc
                 {
                     MiscLog.Once("SpawnItem.Confirm", e);
                     return L.K("spawnitem_spawn_failed_see_log");
+                }
+            }
+
+            /// <summary>Utils.Create 走 Resources.Load(id) + Instantiate；id 解析不到时会在 Instantiate 抛异常。</summary>
+            private static bool Resolvable(string id)
+            {
+                try
+                {
+                    return Resources.Load<GameObject>(id) != null;
+                }
+                catch (Exception e)
+                {
+                    MiscLog.Once("SpawnItem.Resolvable:" + id, e);
+                    return false;
                 }
             }
 
