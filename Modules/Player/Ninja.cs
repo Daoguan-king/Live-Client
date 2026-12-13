@@ -59,6 +59,11 @@ namespace Live.Modules.Player
     /// 顶置炮塔每帧把 timeSawMovement 归零，本帧最多只能长到 dt，永远到不了 0.7 —— 不开火也不播枪声，
     /// 瞄准、警示灯、嗡鸣照旧。全部判定只对 PlayerCamera.main.body 生效，其它生物照旧 ——
     /// 同一帧里如果第一个被看到的是生物，Turret 照常开火、钟乳石照常砸生物、无人机照常打生物。
+    /// 两个排查用开关：`diag`（默认关）在玩家 temperature/consciousness/肢体 skin/muscle/pain 变化时打一行上下文；
+    /// `safe`（默认关）在无人机这一路放弃逐条复刻，改为「64 单位内且朝向玩家（Dot ≥ 0.2）就整段跳过」。
+    /// `follow`（默认开）跳过 LaserDroneScript::FixedUpdate 的追随推力并清零速度 —— 它不再贴上来顶人；
+    /// 伪装/闭合态本来就不飞行（FixedUpdate 整体在 if (open) 内），这一路对 !open 放行、行为不变。
+    /// OnEnable 会打一条 `Ninja 生效：turrets=… diag=… safe=…` 自检日志，确认配置是否真的读进来了。
     /// 纯物理接触/触发，不做：DamagingCrate（落石/箱子砸中，OnCollisionEnter2D IL_0000-0010 先看 prevFrameSpeed
     /// 的模 &gt; 6 再按 type 分支扣血）、StalactiteDropper::OnCollisionEnter2D 的「物品高速砸中 → 50% 掉落」
     /// （IL_0061-00d7，那是物理触发不是检测玩家）、Sawblade/SpikeStabber/FanTrap 的接触伤害、
@@ -74,6 +79,8 @@ namespace Live.Modules.Player
         internal static bool Drones = true;
         internal static bool Ceilings = true;
         internal static bool Diagnostic;
+        internal static bool Safe;
+        internal static bool Follow = true;
 
         private readonly BoolSetting _turrets = new BoolSetting("turrets", L.K("ninja_turrets"), true);
         private readonly BoolSetting _contact = new BoolSetting("contact", L.K("ninja_contact"), true);
@@ -82,6 +89,8 @@ namespace Live.Modules.Player
         private readonly BoolSetting _drone = new BoolSetting("drone", L.K("ninja_drone"), true);
         private readonly BoolSetting _ceiling = new BoolSetting("ceiling", L.K("ninja_ceiling"), true);
         private readonly BoolSetting _diag = new BoolSetting("diag", L.K("ninja_diag"), false);
+        private readonly BoolSetting _safe = new BoolSetting("safe", L.K("ninja_safe"), false);
+        private readonly BoolSetting _follow = new BoolSetting("follow", L.K("ninja_follow"), true);
 
         public Ninja()
         {
@@ -92,6 +101,8 @@ namespace Live.Modules.Player
             Add(_drone);
             Add(_ceiling);
             Add(_diag);
+            Add(_safe);
+            Add(_follow);
         }
 
         public override string Name => "Ninja";
@@ -111,7 +122,13 @@ namespace Live.Modules.Player
             Drones = _drone.Value;
             Ceilings = _ceiling.Value;
             Diagnostic = _diag.Value;
+            Safe = _safe.Value;
+            Follow = _follow.Value;
             Active = true;
+            // 启动自检：开关到底读成什么，一条日志看清（排查「配置写了却没生效」的第一步）。
+            PlayerLog.Info("Ninja 生效：turrets=" + B(Turrets) + " contact=" + B(Contact) + " droppers=" + B(Droppers)
+                + " soundcannon=" + B(SoundCannons) + " drone=" + B(Drones) + " ceiling=" + B(Ceilings)
+                + " diag=" + B(Diagnostic) + " safe=" + B(Safe) + " follow=" + B(Follow));
         }
 
         public override void OnUpdate()
@@ -123,6 +140,8 @@ namespace Live.Modules.Player
             Drones = _drone.Value;
             Ceilings = _ceiling.Value;
             Diagnostic = _diag.Value;
+            Safe = _safe.Value;
+            Follow = _follow.Value;
             if (Diagnostic) NinjaDiagnostics.Sample();
             else NinjaDiagnostics.Reset();
         }
@@ -131,6 +150,8 @@ namespace Live.Modules.Player
         {
             Active = false;
         }
+
+        private static string B(bool v) => v ? "1" : "0";
     }
 
     /// <summary>
@@ -416,6 +437,20 @@ namespace Live.Modules.Player
             {
                 Body player = NinjaTargets.PlayerBody;
                 if (player == null) return true;
+                if (Ninja.Safe)
+                {
+                    // 保守模式：不做逐条复刻，只要玩家在 64 单位内、且大致在射向一侧（Dot ≥ 0.2）就整段跳过。
+                    // 代价是「生物挡在前面」时也一并跳过；换来的是无论射线判据怎么漂, 玩家都不会挨这一发。
+                    Vector2 originSafe = __instance.barrel.position;
+                    Vector2 toPlayer = (Vector2)player.transform.position - originSafe;
+                    float distSafe = toPlayer.magnitude;
+                    if (distSafe > 0.01f && distSafe < 64f
+                        && Vector2.Dot(toPlayer / distSafe, (Vector2)__instance.barrel.up) >= 0.2f)
+                    {
+                        LogSkip(__instance, "safe 模式：64 单位内朝向玩家 d=" + distSafe.ToString("F1", CultureInfo.InvariantCulture));
+                        return false;
+                    }
+                }
                 if (_beamMask == 0) _beamMask = LayerMask.GetMask("Ground", "Body", "Limb");
                 if (_beamMask == 0) return true;
                 Transform tr = __instance.transform;
@@ -503,6 +538,41 @@ namespace Live.Modules.Player
         }
     }
 
+
+    /// <summary>
+    /// 冷冻无人机·追随：FixedUpdate 整个方法体都包在 `if (open)` 里（IL_0000-0006 `brfalse IL_014e`），
+    /// 伪装/闭合态本来就不飞行 —— 所以这里对 !open 直接放行，行为与游戏完全一致。
+    /// open 时它的推力是 IL_00c7-0149：`rb.velocity += dir*75*fixedDeltaTime`、末尾 `velocity *= 0.98`；
+    /// 跳过整段后它不再朝玩家加速，同时把速度清零让它真的「悬停在原地」（否则没有阻尼会带着旧速度继续飘/落）。
+    /// 只动 FixedUpdate 的位移，不碰 Update 的开壳/瞄准/开火（开火另有 NinjaDronePatch 拦截）。
+    /// </summary>
+    [HarmonyPatch(typeof(LaserDroneScript), "FixedUpdate")]
+    internal static class NinjaDroneFollowPatch
+    {
+        [HarmonyPrefix]
+        private static bool Prefix(LaserDroneScript __instance)
+        {
+            if (!Ninja.Active) return true;
+            if (!Ninja.Follow || __instance == null) return true;
+            try
+            {
+                if (!__instance.open) return true;
+                Rigidbody2D rb = __instance.GetComponent<Rigidbody2D>();
+                if (rb != null)
+                {
+                    rb.velocity = Vector2.zero;
+                    rb.angularVelocity = 0f;
+                }
+                return false;
+            }
+            catch (Exception e)
+            {
+                PlayerLog.Once("Ninja.Follow", e);
+                return true;
+            }
+        }
+    }
+
     /// <summary>
     /// 顶置炮塔：每帧把 timeSawMovement 归零。开火判据是「timeSawMovement &gt; 0.7」（IL_035b-0366），
     /// 归零后本帧最多只能长到 dt，永远进不了开火段 —— 连 "rifleshot" 都不会播；
@@ -551,6 +621,7 @@ namespace Live.Modules.Player
         private static float[] _muscle;
         private static float[] _pain;
         private static double _nextLog;
+        private static bool _announced;
 
         internal static void Reset()
         {
@@ -562,6 +633,11 @@ namespace Live.Modules.Player
 
         internal static void Sample()
         {
+            if (!_announced)
+            {
+                _announced = true;
+                PlayerLog.Info("Ninja 诊断已开启：每帧采样 temperature/consciousness/每肢体 skinHealth/muscleHealth/pain，有变化才打行");
+            }
             Body body = NinjaTargets.PlayerBody;
             if (body == null)
             {

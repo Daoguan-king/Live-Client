@@ -746,6 +746,8 @@
   "ninja_drone": "Cryo drone never hurts me (incl. crate disguise)",
   "ninja_ceiling": "Ceiling turret does not fire",
   "ninja_diag": "Ninja diagnostics: log damage sources (troubleshooting)",
+  "ninja_safe": "Safe mode: skip any shot aimed my way within 64 units (safer, but fewer hits on others)",
+  "ninja_follow": "Cryo drone does not chase me",
   "conjure": "Conjure",
   "killsense": "KillSense",
   "killsense_color": "Kill zone color",
