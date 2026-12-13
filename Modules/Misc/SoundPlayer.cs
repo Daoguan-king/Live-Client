@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using Live.Core;
 using Live.GUI;
@@ -34,6 +35,9 @@ namespace Live.Modules.Misc
         private readonly BoolSetting _loop;
         private readonly BoolSetting _speak;
         private readonly BoolSetting _debug;
+        private readonly BoolSetting _flacGate;
+        private readonly SliderSetting _flacMemory;
+        private readonly HashSet<string> _flacSkipNotified = new HashSet<string>();
 
         private readonly MusicLibrary _library = new MusicLibrary();
         private readonly SpeechChannel _speech = new SpeechChannel();
@@ -42,9 +46,13 @@ namespace Live.Modules.Misc
         private GameObject _host;
         private AudioSource _source;
         private AudioClip _clip;
+        private AudioLoadRequest _clipOwner;
         private MusicClipRequest _request;
         private MusicClipRequest _preload;
         private AudioClip _preloadClip;
+        private AudioLoadRequest _preloadOwner;
+        private long _preloadPcmEstimate;
+        private long _currentPcmEstimate;
         private int _preloadIndex = -1;
         private string _preloadAttemptedPath;
         private Stopwatch _switchTimer;
@@ -71,6 +79,10 @@ namespace Live.Modules.Misc
             _loop = Add(new BoolSetting("loop", L.K("music_loop"), false));
             _speak = Add(new BoolSetting("speak", L.K("music_speak"), true));
             _debug = Add(new BoolSetting("debug_timing", L.K("music_debug_timing"), false));
+            _flacGate = Add(new BoolSetting("flac_memory_gate", L.K("music_flac_gate"), true));
+            _flacMemory = Add(new SliderSetting("flac_memory_mb", L.K("music_flac_memory"),
+                300, 100, 1000, 0, " MB"));
+            _flacMemory.DependsOn(_flacGate);
             Add(new ActionSetting("open", OpenWindowText, ToggleWindow));
 
             _folder.Changed += OnFolderChanged;
@@ -277,6 +289,14 @@ namespace Live.Modules.Misc
             get { return _library.ScanError; }
         }
 
+        private long MemoryLimitBytes
+        {
+            get
+            {
+                return _flacGate.Value ? (long)(_flacMemory.Value * 1024.0 * 1024.0) : 0L;
+            }
+        }
+
         internal string TrackTitle
         {
             get
@@ -352,6 +372,7 @@ namespace Live.Modules.Misc
         internal void Rescan()
         {
             CancelPreload();
+            _flacSkipNotified.Clear();
             string playing = _currentPath;
             _library.Scan(_folder.Value);
 
@@ -479,13 +500,19 @@ namespace Live.Modules.Misc
             // 预载的下一首正好是它：clip 直接接管；还在上传/下载就把请求转成当前请求，
             // 不取消、不重新下载，切歌只花一次 clip 赋值。
             AudioClip carriedClip = null;
+            AudioLoadRequest carriedOwner = null;
+            long carriedEstimate = 0;
             MusicClipRequest carriedRequest = null;
             if (_preloadIndex == index)
             {
                 if (_preloadClip != null)
                 {
                     carriedClip = _preloadClip;
+                    carriedOwner = _preloadOwner;
+                    carriedEstimate = _preloadPcmEstimate;
                     _preloadClip = null;
+                    _preloadOwner = null;
+                    _preloadPcmEstimate = 0;
                 }
                 else if (_preload != null)
                 {
@@ -505,17 +532,22 @@ namespace Live.Modules.Misc
 
             if (carriedClip != null)
             {
-                StartClip(carriedClip);
+                StartClip(carriedClip, carriedOwner, carriedEstimate);
                 LogSwitch("preload", null);
                 StartPreloadNext();
             }
             else if (carriedRequest != null)
             {
                 _request = carriedRequest;
+                _currentPcmEstimate = carriedRequest.EstimatedPcmBytes;
+                StartPreloadNext();   // 当前还在解码/上传时就开始预载下一首，别等它开播
             }
             else
             {
-                _request = MusicClipRequest.Begin(track.Path, _debug.Value);
+                _request = MusicClipRequest.Begin(track.Path, _debug.Value,
+                    MemoryLimitBytes, 0);
+                _currentPcmEstimate = _request.EstimatedPcmBytes;
+                StartPreloadNext();
             }
         }
 
@@ -531,12 +563,16 @@ namespace Live.Modules.Misc
 
                     if (done.Clip == null)
                     {
-                        FailLoad(done.Error);
+                        if (done.MemoryLimited) SkipFlac(done);
+                        else FailLoad(done.Error);
                         CancelPreload();
                     }
                     else
                     {
-                        StartClip(done.Clip);
+                        AudioLoadRequest owner = done.NativeOwner;
+                        done.NativeOwner = null;
+                        StartClip(done.Clip, owner, done.EstimatedPcmBytes);
+                        done.Clip = null;
                         LogSwitch(done.Source, done);
                         StartPreloadNext();
                     }
@@ -544,6 +580,26 @@ namespace Live.Modules.Misc
             }
 
             TickPreload();
+        }
+
+        private void SkipFlac(MusicClipRequest done)
+        {
+            long mb = done.EstimatedPcmBytes / (1024L * 1024L);
+            long limitMb = MemoryLimitBytes / (1024L * 1024L);
+            _error = L.K("music_flac_too_large") + " · " + mb + " / " + limitMb + " MB";
+
+            if (_flacSkipNotified.Add(done.Path))
+            {
+                Notifications.Show(_error, false);
+                MiscLog.Info("SoundPlayer FLAC skipped: " + done.Error + " · " + done.Path);
+            }
+
+            _started = false;
+            _paused = false;
+            _lineIndex = -1;
+            _lastPosition = 0f;
+            _duration = 0f;
+            _currentPcmEstimate = 0;
         }
 
         private void FailLoad(string reason)
@@ -563,9 +619,11 @@ namespace Live.Modules.Misc
             _lastPosition = 0f;
         }
 
-        private void StartClip(AudioClip clip)
+        private void StartClip(AudioClip clip, AudioLoadRequest owner, long pcmEstimate)
         {
             _clip = clip;
+            _clipOwner = owner;
+            _currentPcmEstimate = pcmEstimate;
             if (_source == null)
             {
                 ReleaseClip();
@@ -599,6 +657,13 @@ namespace Live.Modules.Misc
             if (done.Clip != null)
             {
                 _preloadClip = done.Clip;
+                _preloadOwner = done.NativeOwner;
+                _preloadPcmEstimate = done.EstimatedPcmBytes;
+                done.NativeOwner = null;
+                done.Clip = null;
+                if (_debug.Value)
+                    MiscLog.Info("SoundPlayer preload ready: index=" + _preloadIndex
+                                 + " pollFrame=" + done.PollFrameMs + "ms");
             }
             else
             {
@@ -610,7 +675,10 @@ namespace Live.Modules.Misc
 
         private void StartPreloadNext()
         {
-            if (!_started || _library.Tracks.Count < 2 || _index < 0) return;
+            bool active = _started || _request != null;
+            if (!active || _library.Tracks.Count < 2 || _index < 0) return;
+            if (_request != null && _request.MemoryLimited) return;
+
             int next = _index + 1;
             if (next >= _library.Tracks.Count) next = 0;
             if (next == _index) return;
@@ -622,7 +690,9 @@ namespace Live.Modules.Misc
             CancelPreload();
             _preloadIndex = next;
             _preloadAttemptedPath = path;
-            _preload = MusicClipRequest.Begin(path, _debug.Value);
+            _preload = MusicClipRequest.Begin(path, _debug.Value, MemoryLimitBytes, _currentPcmEstimate);
+            if (_debug.Value)
+                MiscLog.Info("SoundPlayer preload start: index=" + next + " · " + path);
         }
 
         private void CancelPreload()
@@ -637,6 +707,12 @@ namespace Live.Modules.Misc
                 UnityEngine.Object.Destroy(_preloadClip);
                 _preloadClip = null;
             }
+            if (_preloadOwner != null)
+            {
+                _preloadOwner.DisposeNow();
+                _preloadOwner = null;
+            }
+            _preloadPcmEstimate = 0;
             _preloadIndex = -1;
             _preloadAttemptedPath = null;
         }
@@ -680,6 +756,7 @@ namespace Live.Modules.Misc
             _lineIndex = -1;
             _lastPosition = 0f;
             _duration = 0f;
+            _currentPcmEstimate = 0;
         }
 
         private void StopPlayback()
@@ -690,9 +767,16 @@ namespace Live.Modules.Misc
 
         private void ReleaseClip()
         {
-            if (_clip == null) return;
-            UnityEngine.Object.Destroy(_clip);
-            _clip = null;
+            if (_clip != null)
+            {
+                UnityEngine.Object.Destroy(_clip);
+                _clip = null;
+            }
+            if (_clipOwner != null)
+            {
+                _clipOwner.DisposeNow();
+                _clipOwner = null;
+            }
         }
 
         private void UpdateLyrics()

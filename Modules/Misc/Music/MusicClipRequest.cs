@@ -31,7 +31,13 @@ namespace Live.Modules.Misc.Music
         internal long CreateMs;
         internal long UploadMs;
         internal long TotalMs;
+        internal long PollFrameMs;
         internal long FileBytes;
+        internal string StreamInfo;
+        internal AudioLoadRequest NativeOwner;
+        internal long EstimatedPcmBytes;
+        internal long MemoryLimitBytes;
+        internal bool MemoryLimited;
 
         private readonly Stopwatch _wall = Stopwatch.StartNew();
         private readonly bool _debug;
@@ -55,12 +61,36 @@ namespace Live.Modules.Misc.Music
             _debug = debug;
         }
 
-        internal static MusicClipRequest Begin(string filePath, bool debug)
+        internal static MusicClipRequest Begin(string filePath, bool debug,
+            long memoryLimitBytes, long residentPcmBytes)
         {
             MusicClipRequest request = new MusicClipRequest(filePath, debug);
             if (IsFlac(filePath))
             {
                 request.Source = "flac";
+                request.MemoryLimitBytes = memoryLimitBytes;
+
+                FlacInfo info;
+                string probeError;
+                if (FlacDecoder.TryProbeFile(filePath, out info, out probeError))
+                {
+                    request.EstimatedPcmBytes = info.EstimatedPcmBytes;
+                    if (memoryLimitBytes > 0 && info.EstimatedPcmBytes > 0
+                        && info.EstimatedPcmBytes + residentPcmBytes > memoryLimitBytes)
+                    {
+                        request.Done = true;
+                        request.MemoryLimited = true;
+                        request.Error = "FLAC PCM estimate " + ToMb(info.EstimatedPcmBytes)
+                                         + " MB + resident " + ToMb(residentPcmBytes)
+                                         + " MB > limit " + ToMb(memoryLimitBytes) + " MB";
+                        return request;
+                    }
+                }
+                else if (debug)
+                {
+                    MiscLog.Info("SoundPlayer FLAC probe failed: " + (probeError ?? "?") + " · " + filePath);
+                }
+
                 request.BeginFlac();
             }
             else
@@ -69,6 +99,11 @@ namespace Live.Modules.Misc.Music
                 request._native = AudioLoadRequest.Begin(filePath);
             }
             return request;
+        }
+
+        private static long ToMb(long bytes)
+        {
+            return bytes <= 0 ? 0 : bytes / (1024L * 1024L);
         }
 
         internal static bool IsFlac(string path)
@@ -81,8 +116,10 @@ namespace Live.Modules.Misc.Music
         {
             if (Done || _cancel) return;
 
+            Stopwatch frame = Stopwatch.StartNew();
             if (_native != null) PollNative();
             else PollFlac();
+            PollFrameMs = frame.ElapsedMilliseconds;
 
             if (Done)
             {
@@ -96,18 +133,28 @@ namespace Live.Modules.Misc.Music
 
         private void PollNative()
         {
-            Stopwatch poll = Stopwatch.StartNew();
-            _native.Poll();
-            long pollMs = poll.ElapsedMilliseconds;
+            AudioLoadRequest native = _native;
+            native.Poll();
 
-            if (!_native.Done) return;
+            if (!native.Done) return;
 
             Done = true;
-            DecodeMs = pollMs;
-            DownloadMs = Math.Max(0, _wall.ElapsedMilliseconds - pollMs);
-            Clip = _native.Clip;
-            Error = _native.Error;
+            DecodeMs = native.ContentMs;
+            DownloadMs = Math.Max(0, _wall.ElapsedMilliseconds - DecodeMs);
+            Clip = native.Clip;
+            Error = native.Error;
+            StreamInfo = native.StreamStatus;
             if (Clip == null && string.IsNullOrEmpty(Error)) Error = "GetContent returned null";
+
+            _native = null;
+            if (native.Streaming && Clip != null)
+            {
+                NativeOwner = native;
+            }
+            else
+            {
+                native.DisposeNow();
+            }
         }
 
         private void PollFlac()
@@ -245,7 +292,7 @@ namespace Live.Modules.Misc.Music
 
         internal void Cancel()
         {
-            if (Done && Clip == null) return;
+            if (Done && Clip == null && NativeOwner == null) return;
 
             _cancel = true;
             if (_native != null) _native.Cancel();
@@ -260,6 +307,12 @@ namespace Live.Modules.Misc.Music
             {
                 Destroy(Clip);
                 Clip = null;
+            }
+
+            if (NativeOwner != null)
+            {
+                NativeOwner.DisposeNow();
+                NativeOwner = null;
             }
 
             _uploadSamples = null;
@@ -283,7 +336,9 @@ namespace Live.Modules.Misc.Music
         {
             return "source=" + Source + " wall=" + TotalMs + "ms download=" + DownloadMs
                 + "ms decode=" + DecodeMs + "ms create=" + CreateMs + "ms upload=" + UploadMs
-                + "ms bytes=" + FileBytes + " path=" + Path;
+                + "ms bytes=" + FileBytes + " stream=" + (StreamInfo ?? "n/a")
+                + " pollFrame=" + PollFrameMs + "ms pcmEst=" + ToMb(EstimatedPcmBytes)
+                + "MB path=" + Path;
         }
     }
 }

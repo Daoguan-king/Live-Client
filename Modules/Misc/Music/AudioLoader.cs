@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using UnityEngine;
@@ -19,7 +20,10 @@ namespace Live.Modules.Misc.Music
     ///
     /// 取证依据（游戏自己的本地音乐菜单）：MP3Menu/&lt;LoadAllMusic&gt;d__5::MoveNext 用
     /// "file://" + file、AudioType.UNKNOWN、SendWebRequest、DownloadHandlerAudioClip.GetContent
-    /// 读取 .mp3/.wav/.ogg。我们走同一条路径，因此格式支持与游戏本体一致。
+    /// 读取 .mp3/.wav/.ogg。我们走同一条路径，因此这三种格式的支持与游戏本体一致；
+    /// .flac 不由本类处理（Unity AudioType 没有 FLAC），见 MusicClipRequest + FlacDecoder。
+    /// streamAudio 属性存在时会在 SendWebRequest 前设为 true，让 Unity 边下边解，
+    /// 避免 GetContent 在一次主线程调用里解码整首；请求会随 streaming AudioClip 一起保留到释放。
     /// </summary>
     internal sealed class AudioLoadRequest
     {
@@ -35,12 +39,18 @@ namespace Live.Modules.Misc.Music
         private static PropertyInfo _isDone;
         private static PropertyInfo _result;
         private static PropertyInfo _error;
+        private static PropertyInfo _downloadHandler;
+        private static PropertyInfo _streamAudio;
+        private static string _streamInitError;
 
         private object _request;
 
         internal AudioClip Clip;
         internal string Error;
         internal bool Done;
+        internal bool Streaming;
+        internal string StreamStatus;
+        internal long ContentMs;
 
         internal static bool Available
         {
@@ -57,6 +67,24 @@ namespace Live.Modules.Misc.Music
             {
                 EnsureInit();
                 return _initError;
+            }
+        }
+
+        internal static bool StreamAudioAvailable
+        {
+            get
+            {
+                EnsureInit();
+                return _streamAudio != null && _streamAudio.CanWrite;
+            }
+        }
+
+        internal static string StreamInitError
+        {
+            get
+            {
+                EnsureInit();
+                return _streamInitError;
             }
         }
 
@@ -84,6 +112,7 @@ namespace Live.Modules.Misc.Music
                 }
 
                 load._request = request;
+                load.TryEnableStreaming(request);
                 _send.Invoke(request, null);
             }
             catch (Exception exception)
@@ -114,7 +143,9 @@ namespace Live.Modules.Misc.Music
                     return;
                 }
 
+                Stopwatch content = Stopwatch.StartNew();
                 Clip = _getContent.Invoke(null, new object[] { _request }) as AudioClip;
+                ContentMs = content.ElapsedMilliseconds;
                 if (Clip == null) Error = "GetContent returned null";
             }
             catch (Exception exception)
@@ -124,7 +155,9 @@ namespace Live.Modules.Misc.Music
             }
             finally
             {
-                if (Done) Dispose();
+                // streamAudio=true 的 AudioClip 需要 handler/request 继续存活；
+                // 由 MusicClipRequest.NativeOwner 接管，在 clip 释放时再 Dispose。
+                if (Done && !Streaming) Dispose();
             }
         }
 
@@ -132,6 +165,39 @@ namespace Live.Modules.Misc.Music
         {
             Done = true;
             Dispose();
+        }
+
+        internal void DisposeNow()
+        {
+            Dispose();
+        }
+
+        private void TryEnableStreaming(object request)
+        {
+            StreamStatus = "streamAudio=unavailable";
+            if (_downloadHandler == null || _streamAudio == null || !_streamAudio.CanWrite)
+            {
+                if (!string.IsNullOrEmpty(_streamInitError)) StreamStatus = _streamInitError;
+                return;
+            }
+
+            try
+            {
+                object handler = _downloadHandler.GetValue(request, null);
+                if (handler == null)
+                {
+                    StreamStatus = "streamAudio=no downloadHandler";
+                    return;
+                }
+
+                _streamAudio.SetValue(handler, true, null);
+                Streaming = true;
+                StreamStatus = "streamAudio=true";
+            }
+            catch (Exception exception)
+            {
+                StreamStatus = "streamAudio failed: " + Unwrap(exception).Message;
+            }
         }
 
         private void Dispose()
@@ -193,6 +259,10 @@ namespace Live.Modules.Misc.Music
                 _isDone = _webRequestType.GetProperty("isDone");
                 _result = _webRequestType.GetProperty("result");
                 _error = _webRequestType.GetProperty("error");
+                _downloadHandler = _webRequestType.GetProperty("downloadHandler");
+                _streamAudio = audioHandler.GetProperty("streamAudio");
+                if (_streamAudio == null)
+                    _streamInitError = "streamAudio=property not found on DownloadHandlerAudioClip";
 
                 _getContent = audioHandler.GetMethod("GetContent", BindingFlags.Public | BindingFlags.Static,
                     null, new[] { _webRequestType }, null);

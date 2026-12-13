@@ -19,7 +19,7 @@ namespace Live.Modules.Misc.Music
     /// 取证依据：游戏自己的 MP3Menu::&lt;LoadAllMusic&gt;d__5::MoveNext 只放行
     /// ".mp3" / ".wav" / ".ogg"，并且逐个用 UnityWebRequestMultimedia.GetAudioClip("file://"+file,
     /// AudioType.UNKNOWN) + DownloadHandlerAudioClip.GetContent 读取（见报告）。
-    /// 因此这里与游戏保持同一份扩展名清单；扩展名之外的文件不列出、不尝试解码。
+    /// 因此 wav/ogg/mp3 与游戏保持同一份清单；FLAC 额外由本模块自解码，游戏原生不支持。
     ///
     /// 递归扫描：真实曲库会按专辑/歌手建子目录（实测 MusicFree 48 个顶层 + 39 个嵌套，
     /// CloudMusic 642 个顶层 + 120 个嵌套；只扫一层会丢掉 159 首歌）。

@@ -7,6 +7,16 @@ using System.Security.Cryptography;
 namespace Live.Modules.Misc.Music
 {
     /// <summary>FLAC 解码结果。Samples 为交错 float（-1..1）；校验工具可以只要 MD5 不要 Samples。</summary>
+    internal sealed class FlacInfo
+    {
+        internal int SampleRate;
+        internal int Channels;
+        internal int BitsPerSample;
+        internal long TotalSamples;
+        internal long EstimatedPcmBytes;
+        internal bool Md5Present;
+    }
+
     internal sealed class FlacAudio
     {
         internal float[] Samples;
@@ -36,6 +46,99 @@ namespace Live.Modules.Misc.Music
     internal static class FlacDecoder
     {
         private const int MaxLpcOrder = 32;
+
+        /// <summary>只读 STREAMINFO，估算 PCM float[] 峰值（totalSamples * channels * 4），不读音频帧。</summary>
+        internal static bool TryProbeFile(string path, out FlacInfo info, out string error)
+        {
+            info = null;
+            error = null;
+            try
+            {
+                using (FileStream stream = File.OpenRead(path))
+                {
+                    byte[] head = new byte[10];
+                    if (ReadFully(stream, head, 10) != 10) { error = "file too small"; return false; }
+
+                    if (head[0] == 'I' && head[1] == 'D' && head[2] == '3')
+                    {
+                        int tagSize = ((head[6] & 0x7F) << 21) | ((head[7] & 0x7F) << 14)
+                                      | ((head[8] & 0x7F) << 7) | (head[9] & 0x7F);
+                        stream.Seek(10 + tagSize, SeekOrigin.Begin);
+                        if (ReadFully(stream, head, 4) != 4) { error = "missing fLaC marker"; return false; }
+                    }
+                    else
+                    {
+                        stream.Seek(0, SeekOrigin.Begin);
+                        if (ReadFully(stream, head, 4) != 4) { error = "file too small"; return false; }
+                    }
+
+                    if (head[0] != 'f' || head[1] != 'L' || head[2] != 'a' || head[3] != 'C')
+                    {
+                        error = "missing fLaC marker";
+                        return false;
+                    }
+
+                    while (true)
+                    {
+                        byte[] blockHeader = new byte[4];
+                        if (ReadFully(stream, blockHeader, 4) != 4) { error = "metadata truncated"; return false; }
+
+                        bool last = (blockHeader[0] & 0x80) != 0;
+                        int type = blockHeader[0] & 0x7F;
+                        int length = (blockHeader[1] << 16) | (blockHeader[2] << 8) | blockHeader[3];
+
+                        if (type == 0)
+                        {
+                            if (length < 34) { error = "STREAMINFO too short"; return false; }
+                            byte[] block = new byte[34];
+                            if (ReadFully(stream, block, 34) != 34) { error = "STREAMINFO truncated"; return false; }
+
+                            int sampleRate, channels, bps;
+                            long totalSamples;
+                            byte[] md5;
+                            ParseStreamInfo(block, 0, 34, out sampleRate, out channels, out bps,
+                                out totalSamples, out md5);
+
+                            info = new FlacInfo
+                            {
+                                SampleRate = sampleRate,
+                                Channels = channels,
+                                BitsPerSample = bps,
+                                TotalSamples = totalSamples,
+                                EstimatedPcmBytes = totalSamples > 0
+                                    ? totalSamples * channels * 4L : 0L,
+                                Md5Present = md5 != null && !AllZero(md5)
+                            };
+                            return sampleRate > 0 && channels > 0 && bps > 0;
+                        }
+
+                        if (stream.Position + length > stream.Length) { error = "metadata overflow"; return false; }
+                        stream.Seek(length, SeekOrigin.Current);
+                        if (last) break;
+                    }
+
+                    error = "STREAMINFO not found";
+                    return false;
+                }
+            }
+            catch (Exception exception)
+            {
+                error = exception.Message;
+                return false;
+            }
+        }
+
+        private static int ReadFully(Stream stream, byte[] buffer, int count)
+        {
+            int total = 0;
+            while (total < count)
+            {
+                int read = stream.Read(buffer, total, count - total);
+                if (read <= 0) break;
+                total += read;
+            }
+            return total;
+        }
 
         internal static FlacAudio DecodeFile(string path, bool wantSamples, bool verifyMd5)
         {
