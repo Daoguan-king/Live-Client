@@ -52,7 +52,7 @@ EntityCache 是门面（约 85 行，只转发）。每层一个扫描器，各�
 - WorldProject：世界→屏幕投影的唯一实现（TryProject/TryProjectPair/IsOnScreen/EdgePoint/ClampToScreen/ArrowAngle 类工具/ScreenAngle/HalfCellPixels）。不要再新写 WorldToScreenPoint。
 - Theme：缩放/不透明度/强调色等外观；模块只读，不允许反向改全局外观。
 - HUD 元素统一实现 `IHudElement`（Visible/Draw），由 `HudLayer.Register` 登记、`HudLayer.Render` 每帧调度：选择器 `PickerWindow`、人生修改器 `LifeEditorWindow`、规则编辑器 `CustomRulesWindow`、伴奏 `MusicWindow`、存档修改器 `SaveEditorPanel`（`Modules/World/SaveEditor.cs` 内），加上先前的 `DebugPanel` 与快速导航 `PathNav`。开窗/关窗必须成对调用 `HudLayer.RequestInput(this)` / `ReleaseInput(this)`，见第 8 节的引用计数说明。
-- 选择器统一：`PickerWindow` + `IPickerSource`。列表型数据源（查找 FollowSource / 矿透 BlockSource / 脆皮生物 TargetSource / 自动吃喝 ListSource）统一继承 `PickerListSource`，窗口只负责显示与按序号删除，已添加项与数量/耐久由数据源持有；滚动条可拖、点轨道空白翻页，「数量」行固定在耐久上方。大扫除这类「只给名单、没有生成动作」的来源直接实现 `IPickerSource`。
+- 选择器统一：`PickerWindow` + `IPickerSource`。列表型数据源（查找 FollowSource / 矿透 BlockSource / 脆皮生物 TargetSource / 自动吃喝 ListSource）统一继承 `PickerListSource`，窗口只负责显示与按序号删除，已添加项与数量/耐久由数据源持有；滚动条可拖、点轨道空白翻页，「数量」行固定在耐久上方。大扫除这类「只给名单、没有生成动作」的来源直接实现 `IPickerSource`。旧 `IdPicker`（加入/移出/清空 + 只读回显）与 `ReadOnlySetting` 已随五处迁移一并删除，旧配置键仍在读、只是不再有对应控件。
 
 ## 5. 补丁（Patches/ 与各模块内嵌）
 

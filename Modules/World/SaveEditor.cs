@@ -70,7 +70,8 @@ namespace Live.Modules.World
     }
 
     /// <summary>
-    /// 条目编辑面板。四页：身体 / 肢体 / 物品 / 世界。
+    /// 条目编辑面板。六页签：身体 / 肢体 / 物品 / 世界 / 运行设置 / 配方
+    /// （runSettings 51 项与局级标量在「运行设置」，savedRecipeData.saved 在「配方」）。
     /// 交互与 PathNav 完全同构：左列选对象、右列选字段，点行选中、布尔行点击即切换、Esc 取消聚焦或关闭。
     /// 写回与恢复备份都是两步确认；写回前自动备份 save.sv.bak，写完回读比对，不一致自动回滚。
     /// </summary>

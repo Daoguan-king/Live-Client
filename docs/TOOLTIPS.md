@@ -1,6 +1,6 @@
 # Live 模块悬停气泡文案
 
-共 **76** 条 `tooltip_*` 键（`Live/Lang/zh-CN.json` 与 `Live/Lang/en.json` 各 76 条），覆盖 **78** 个模块中的 **75** 个；`Conjure` / `Ninja` / `LifeEditor` 三个模块查不到「按名生成」的键，悬停时回退模块自己的 `Description`，见文末「待补（3）」。
+共 **79** 条 `tooltip_*` 键（`Live/Lang/zh-CN.json` 与 `Live/Lang/en.json` 各 79 条），覆盖 **78** 个模块中的 **78** 个（`tooltip_` + 模块 `Name` 小写，一一对应，没有缺键）；多出的 1 条是 `tooltip_life_editor`——`LifeEditor` 自动查表用的是 `tooltip_lifeeditor`，而它的 `Description` 读的是带下划线的 `tooltip_life_editor`，两条都在语言表里，见文末「键名特例」。
 键 = `"tooltip_"` + 模块内部 `Name` 的小写（**不是**显示名：`Immortal` 显示为「万灵药」，键仍是 `tooltip_immortal`）。
 运行时代码：`Live/GUI/ModuleTooltipText.cs`（`KeyPrefix + module.Name.ToLowerInvariant()` 查 `L.K`；缺键或两种语言都缺时回退 `Description`）；气泡绘制：`Live/GUI/ModuleTooltips.cs`。文案本体住在语言表里、随 `EmbeddedResource` 编进 DLL；**本文件只是它的可读副本**，改文案要改语言表并重新构建，或在 `BepInEx/config/Live/lang/*.json` 写同名键覆盖。玩家原文所在的 `功能详细信息.md` 在仓库里不存在（0 命中），其梗已逐条并入本表。中文保留梗并补一句功能说明；英文按 Mod Menu / Trainer 圈子口吻重写，不作直译。
 长度预算：中文 ≤ 40 字、英文 ≤ 110 字符——气泡约两行，再长会被断行或截断。
@@ -39,12 +39,12 @@
 | --- | --- | --- | --- |
 | `AutoClean` | 我有洁癖 | 我有洁癖——污垢恒 0，血迹脏污不显示也不掉心情 | Neat freak. Dirt stays at zero — no blood, no grime, no trader side-eye. |
 | `AutoEat` | 自动吃喝 | 你已经成熟了，该学会自己吃饭了——饿了渴了自动吃喝 | Auto-eat. Hunger and thirst below your thresholds get fed from the backpack. |
-| `Conjure` † | 无中生有 | — | — |
+| `Conjure` | 无中生有 | 合成不检查材料——缺什么免什么，身上已有的材料照常扣除；不会多出材料，也不会扣成负数。 | Crafting skips the ingredient check. Missing parts are free; whatever you already carry is still consumed. Nothing is duplicated and no stack goes negative. |
 | `FragileCreatures` | 脆皮生物 | 堪比大学生——选中生物血量钳到 1，摸一下就死 | Glass enemies. Chosen creatures get 1 HP — one tap kills anything alive. |
-| `LifeEditor` † | 人生修改器 | — | — |
+| `LifeEditor` | 人生修改器 | 把全身可调数值与器官做成一个可编辑窗口：躯干 21 项、每个肢体、负面状态、技能与经验（只在游戏中生效） | Every tunable body value and organ in one editable window: 21 torso fields, each limb, debuffs, skills and XP (in-game only) |
 | `MerchantFavor` | 刷好感 | 親密度↑——所有商人好感度拉到滑条值 | Affinity up — every trader's favor set to the slider value |
 | `Mood` | 保持心情 | 心情很重要——心情钉在设定值，界面读数也跟着一致 | Mood lock. Happiness pinned to the chosen value, and the UI finally agrees. |
-| `Ninja` † | 忍者 | — | — |
+| `Ninja` | 忍者 | 陷阱看不见你——地面炮塔的视线、枪雷的射线、钟乳石/冰锥/碎颅者/落盖菇的向下侦测、地雷/电圈/捕兽夹的碰撞都不再算到你头上；音波炮、冷冻无人机、顶置炮塔也不再对你出手（音波炮与顶置炮塔本来只打玩家，等于整台停摆）。同一批陷阱对其它生物照常生效；纯物理接触仍会伤到你（落石与箱子砸中、电锯、尖刺、风扇、辐射区）。 | Traps cannot see you. Ground-turret sight lines, gun-mine rays, the downward scan of stalactites / ice spikes / skullcrushers / falling mushroom caps and mine / coil / bear-trap contacts ignore you, and sound cannons, cryo drones and ceiling turrets no longer attack you (sound cannons and ceiling turrets only ever targeted you, so they go fully idle). The same traps still work on other creatures. Pure physical contact still hurts you (falling rocks and crates, sawblades, spikes, fans, radiation). |
 | `NoBlackout` | 无昏迷 | 同学，这里不让睡觉——意识恒 100，疼痛休克都打不昏 | No blackout. Consciousness locked at 100 — shock and pain can't put you under. |
 | `NoRagdoll` | 不倒地 | 同学，这里不让睡觉——陷阱与爆炸冲击都不再让你倒地 | No ragdoll. Traps and blasts never flop you — death still drops you as usual. |
 | `NoTinnitus` | 永不耳鸣 | 耳朵借我——听力损伤归零，炸完不再耳鸣也不再闷响 | No tinnitus. Explosions leave your ears pristine — no ringing, no 30s mute. |
@@ -134,15 +134,13 @@
 | --- | --- | --- | --- |
 | `CustomRules` | 宏 | 不写代码的宏规则：触发条件 + 动作 + 参数。规则保存在 BepInEx/config/Live/custom.json，改动即时生效。 | No-code macros: trigger + action + parameters. Macros live in BepInEx/config/Live/custom.json and apply immediately. |
 
-## 待补（3）
+## 键名特例（1 条）
 
-| 模块 | 分类 | 自动查表用的键 | 现状 / 回退文案 |
+| 模块 | 分类 | 自动查表用的键 | 现状 |
 | --- | --- | --- | --- |
-| `Conjure` | 玩家 | `tooltip_conjure` | 语言表无此键，气泡回退 `conjure_des`：「合成不检查材料——缺什么免什么，身上已有的材料照常扣除；不会多出材料，也不会扣成负数。」 |
-| `Ninja` | 玩家 | `tooltip_ninja` | 语言表无此键，气泡回退 `ninja_des`：「陷阱看不见你——地面炮塔的视线、枪雷的射线、地雷/电圈/捕兽夹的碰撞都不再算到你头上；同一批陷阱对其它生物照常生效。天花板炮塔、激光无人机与辐射区仍然会伤到你。」 |
-| `LifeEditor` | 玩家 | `tooltip_lifeeditor` | 键名对不上：语言表里是 `tooltip_life_editor`（`Live/Modules/Player/LifeEditor.cs:28` 的 `Description` 读的就是它），自动查表拼不出带下划线的键，于是回退 `Description`——气泡仍有文案，但这条键在「按名一一对应」口径下是孤儿键。 |
+| `LifeEditor` | 玩家 | `tooltip_lifeeditor` | 与 `tooltip_life_editor` 同时存在：自动查表命中的是前者，模块 `Description`（`Live/Modules/Player/LifeEditor.cs:28`）读的是后者，两条文案一致。这是全表唯一的「一对二」特例，其余 77 个模块都是严格一对一。 |
 
-补法（只动语言表，不动代码）：给 `Live/Lang/zh-CN.json` 与 `en.json` 各加 `tooltip_conjure` / `tooltip_ninja` 两条，并把 `tooltip_life_editor` 的文案复制一份成 `tooltip_lifeeditor`（或直接改名）；三条补齐后本表应为 78 条键、无缺无多。
+`Conjure` / `Ninja` 曾经缺键、气泡回退到模块自己的 `Description`，现在两条键都已补进语言表（`tooltip_conjure` / `tooltip_ninja`），模块 `Description` 也改指它们；语言表里已经没有任何「Name + des」形式的旧回退键。
 
 ## 自检（缺 / 多集合比对）
 
@@ -155,4 +153,4 @@ $keys  = (Get-Content Lang\zh-CN.json -Raw | ConvertFrom-Json).PSObject.Properti
 Compare-Object $names $keys   # <= 只在模块里（缺键），=> 只在表里（多余键）
 ```
 
-当前结果：78 个模块名 vs 76 条键——缺 3（`conjure` / `lifeeditor` / `ninja`，即上面「待补」三条），多 1（`life_editor`，`LifeEditor` 那条键名对不上）。除这 4 行外无缺无多。
+当前结果：78 个模块名 vs 79 条键——**无缺**，多 1（`life_editor`，`LifeEditor` 的 `Description` 用带下划线的键；自动查表用的 `tooltip_lifeeditor` 同样存在）。
