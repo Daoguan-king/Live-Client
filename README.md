@@ -87,9 +87,9 @@ Everything is a live toggle: no restart, no save file to edit. Module names belo
 - **Search** — highlight anything by name in Chinese *or* English, with a watch list and off-screen arrows.
 - **Xray**, **Ignore intelligence**, **Music player** (local wav/ogg/mp3 with lyrics), **Language switch** (switches the *game* language, reloads the scene).
 
-### Custom (1)
+### Macro (1)
 
-- **Custom rules** — build your own rules from a trigger and an action (15 triggers, 10 actions, plus cooldown, dose and body part), saved to `custom.json` and applied immediately, with a "test now" button.
+- **Macros** — build your own rules from a trigger and an action (15 triggers, 10 actions, plus cooldown, dose and body part), saved to `custom.json` and applied immediately, with a "test now" button.
 
 ## Install
 

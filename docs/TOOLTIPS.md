@@ -128,11 +128,11 @@
 | `SpawnItem` | 刷物品 | 财来——按分类刷出任意物品，耐久与弹药照补 | Item spawner. Pick category, item, amount — money printer goes brrr. |
 | `Xray` | 矿透 | X-ray——选中的方块描边标名，隔着墙也看得见 | X-ray. Outlined block names through solid rock — map the whole cave. |
 
-### 自定义 / Custom（1 个模块）
+### 宏 / Macro（1 个模块）
 
 | Name | 显示名 | 中文 | English |
 | --- | --- | --- | --- |
-| `CustomRules` | 自定义 | 不写代码的自定义规则：触发条件 + 动作 + 参数。规则保存在 BepInEx/config/Live/custom.json，改动即时生效。 | No-code custom rules: trigger + action + parameters. Rules live in BepInEx/config/Live/custom.json and apply immediately. |
+| `CustomRules` | 宏 | 不写代码的宏规则：触发条件 + 动作 + 参数。规则保存在 BepInEx/config/Live/custom.json，改动即时生效。 | No-code macros: trigger + action + parameters. Macros live in BepInEx/config/Live/custom.json and apply immediately. |
 
 ## 待补（3）
 

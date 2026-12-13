@@ -605,6 +605,7 @@ Item/<>c::<SetupItems>b__43_53（某物品 lambda），**没有任何代码给�
 
   即 **id 6 是唯一"不湿"的液体**（无名字，【待运行期验证】是否为岩浆/虚空占位：
   打印 FluidManager.main.LiquidName(pos) 看它有没有名字）。
+  > 后续已证（2025-12）：id 6 = **magma（岩浆）**，`FluidManager::LiquidName` IL_00da-00f3 把 6→"magma"、7→"redsludge"；`LiquidAffect::FixedUpdate` IL_0214-021b 对 id 6 直接按 damage 结算（skin 33.3/s、muscle 8/s）。所以寻路里岩浆是**硬闸门**（默认禁行，开关放行并按倍率折算），不是「水里的行走代价」。
 * **没有密度/浮力 API【已证】**：AsmScan find "buoyancy|swim|density|floatForce" → TOTAL=0；
   浮力/游泳效果由组件 LiquidAffect 施加（LiquidAffect::wasWater、FluidManager::DrinkLiquid）。
   ⇒ 移植时**不能算"水里的行走代价"，只能实测**，或用 HasWetLiquid 给一个惩罚系数。
