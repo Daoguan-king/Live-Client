@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 using System.Text;
 using HarmonyLib;
 using Live.Core;
+using Live.Modules.Render;
 using UnityEngine;
 
 namespace Live.Modules.Player
@@ -61,6 +63,8 @@ namespace Live.Modules.Player
     /// 同一帧里如果第一个被看到的是生物，Turret 照常开火、钟乳石照常砸生物、无人机照常打生物。
     /// 两个排查用开关：`diag`（默认关）在玩家 temperature/consciousness/肢体 skin/muscle/pain 变化时打一行上下文；
     /// `safe`（默认关）在无人机这一路放弃逐条复刻，改为「64 单位内且朝向玩家（Dot ≥ 0.2）就整段跳过」。
+    /// `raycast`（默认开）拦「射线结算型」陷阱：SpikeStabberScript::CheckStab（向上 6 单位 RaycastAll → 直接写 Limb 血量）
+    /// 与 FanTrap::OnWillRenderObject（两片扇叶 6.5 单位 RaycastAll → 写血量/断肢）；判据都是「射线里第一个 Limb 命中是玩家」。
     /// `follow`（默认开）跳过 LaserDroneScript::FixedUpdate 的追随推力并清零速度 —— 它不再贴上来顶人；
     /// 伪装/闭合态本来就不飞行（FixedUpdate 整体在 if (open) 内），这一路对 !open 放行、行为不变。
     /// OnEnable 会打一条 `Ninja 生效：turrets=… diag=… safe=…` 自检日志，确认配置是否真的读进来了。
@@ -81,6 +85,7 @@ namespace Live.Modules.Player
         internal static bool Diagnostic;
         internal static bool Safe;
         internal static bool Follow = true;
+        internal static bool RaycastDamage = true;
 
         private readonly BoolSetting _turrets = new BoolSetting("turrets", L.K("ninja_turrets"), true);
         private readonly BoolSetting _contact = new BoolSetting("contact", L.K("ninja_contact"), true);
@@ -91,6 +96,7 @@ namespace Live.Modules.Player
         private readonly BoolSetting _diag = new BoolSetting("diag", L.K("ninja_diag"), false);
         private readonly BoolSetting _safe = new BoolSetting("safe", L.K("ninja_safe"), false);
         private readonly BoolSetting _follow = new BoolSetting("follow", L.K("ninja_follow"), true);
+        private readonly BoolSetting _raycast = new BoolSetting("raycast", L.K("ninja_raycast"), true);
 
         public Ninja()
         {
@@ -103,6 +109,7 @@ namespace Live.Modules.Player
             Add(_diag);
             Add(_safe);
             Add(_follow);
+            Add(_raycast);
         }
 
         public override string Name => "Ninja";
@@ -124,11 +131,13 @@ namespace Live.Modules.Player
             Diagnostic = _diag.Value;
             Safe = _safe.Value;
             Follow = _follow.Value;
+            RaycastDamage = _raycast.Value;
             Active = true;
             // 启动自检：开关到底读成什么，一条日志看清（排查「配置写了却没生效」的第一步）。
             PlayerLog.Info("Ninja 生效：turrets=" + B(Turrets) + " contact=" + B(Contact) + " droppers=" + B(Droppers)
                 + " soundcannon=" + B(SoundCannons) + " drone=" + B(Drones) + " ceiling=" + B(Ceilings)
-                + " diag=" + B(Diagnostic) + " safe=" + B(Safe) + " follow=" + B(Follow));
+                + " diag=" + B(Diagnostic) + " safe=" + B(Safe) + " follow=" + B(Follow)
+                + " raycast=" + B(RaycastDamage));
         }
 
         public override void OnUpdate()
@@ -142,6 +151,7 @@ namespace Live.Modules.Player
             Diagnostic = _diag.Value;
             Safe = _safe.Value;
             Follow = _follow.Value;
+            RaycastDamage = _raycast.Value;
             if (Diagnostic) NinjaDiagnostics.Sample();
             else NinjaDiagnostics.Reset();
         }
@@ -600,6 +610,141 @@ namespace Live.Modules.Player
         }
     }
 
+
+    /// <summary>
+    /// 尖刺（射线结算）：SpikeStabberScript::CheckStab 从自身向上 RaycastAll 6 单位（无 mask，IL_0000-0025），
+    /// 遍历全部命中：跳过自己、只认带 Limb 的命中（IL_003c-0061），每一项 50% 概率（IL_0066-007a）后结算 ——
+    /// skinHealth -= Random(50,80)/armor*damageMult（IL_00b1-00d8，实机那两行 -14.4 就是它）、muscleHealth、
+    /// bleed、pain、shock=70*dmg、adrenaline=100、DamageWearables、BreakBone、爆头则 consciousness=0（IL_01e2-01ee）、
+    /// 致命肢体则 internalBleeding（IL_026d-0299）、Scream + Shaker.Shake(50)（IL_02ac-02bb）。
+    /// 循环里没有 break，所以一次会打多条肢体 —— 判据按「第一个肢体命中是不是玩家」：是就整段跳过。
+    /// </summary>
+    [HarmonyPatch(typeof(SpikeStabberScript), "CheckStab")]
+    internal static class NinjaSpikeStabPatch
+    {
+        private static bool _logged;
+
+        [HarmonyPrefix]
+        private static bool Prefix(SpikeStabberScript __instance)
+        {
+            if (!Ninja.Active) return true;
+            if (!Ninja.RaycastDamage || __instance == null) return true;
+            try
+            {
+                Body player = NinjaTargets.PlayerBody;
+                if (player == null) return true;
+                Transform tr = __instance.transform;
+                RaycastHit2D[] hits = Physics2D.RaycastAll(tr.position, tr.up, 6f);
+                for (int i = 0; i < hits.Length; i++)
+                {
+                    RaycastHit2D hit = hits[i];
+                    if (hit.transform == tr) continue;
+                    if (hit.transform == null) continue;
+                    Limb limb;
+                    if (!hit.transform.gameObject.TryGetComponent(out limb) || limb == null) continue;
+                    if (limb.body != player) return true;
+                    if (!_logged)
+                    {
+                        _logged = true;
+                        PlayerLog.Info("Ninja raycast：跳过（reason=尖刺 CheckStab 第一个命中肢体是玩家，limb=" + limb.fullName + "）");
+                    }
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception e)
+            {
+                PlayerLog.Once("Ninja.SpikeStab", e);
+                return true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 风扇（射线结算）：FanTrap::OnWillRenderObject 每片扇叶从风扇中心沿「扇叶 right * localScale.x」
+    /// 做 6.5 单位 RaycastAll（Ground|Item|Body|Limb，IL_0194-021f），逐条命中里先打建筑、再打 Limb：
+    /// skinHealth -= 9*spinSpeed、muscle -= 7.5*spinSpeed、bleed += 4*spinSpeed、pain += 7*spinSpeed（IL_05ea-064d），
+    /// spinSpeed &gt; 4.15 还会 Dismember/BreakBone（IL_0678-0699）。判据同尖刺：某片扇叶射线的第一个 Limb 命中是玩家就整段跳过。
+    /// </summary>
+    [HarmonyPatch(typeof(FanTrap), "OnWillRenderObject")]
+    internal static class NinjaFanPatch
+    {
+        private static int _fanMask;
+        private static bool _logged;
+
+        [HarmonyPrefix]
+        private static bool Prefix(FanTrap __instance)
+        {
+            if (!Ninja.Active) return true;
+            if (!Ninja.RaycastDamage || __instance == null) return true;
+            try
+            {
+                Body player = NinjaTargets.PlayerBody;
+                if (player == null) return true;
+                if (_fanMask == 0) _fanMask = LayerMask.GetMask("Ground", "Item", "Body", "Limb");
+                if (_fanMask == 0) return true;
+                Vector2 origin = __instance.transform.position;
+                if (!BladeHitsPlayer(__instance.fan1, origin, player) && !BladeHitsPlayer(__instance.fan2, origin, player))
+                    return true;
+                if (!_logged)
+                {
+                    _logged = true;
+                    PlayerLog.Info("Ninja raycast：跳过（reason=风扇扇叶第一个命中肢体是玩家）");
+                }
+                return false;
+            }
+            catch (Exception e)
+            {
+                PlayerLog.Once("Ninja.Fan", e);
+                return true;
+            }
+        }
+
+        private static bool BladeHitsPlayer(SpriteRenderer blade, Vector2 origin, Body player)
+        {
+            if (blade == null) return false;
+            Transform bt = blade.transform;
+            Vector2 dir = bt.right * bt.localScale.x;
+            if (dir == Vector2.zero) dir = Vector2.right;
+            RaycastHit2D[] hits = Physics2D.RaycastAll(origin, dir, 6.5f, _fanMask);
+            for (int i = 0; i < hits.Length; i++)
+            {
+                RaycastHit2D hit = hits[i];
+                if (hit.collider == null) continue;
+                BuildingEntity build;
+                if (hit.collider.TryGetComponent(out build) && build != null) continue;
+                Limb limb;
+                if (!hit.transform.gameObject.TryGetComponent(out limb) || limb == null) continue;
+                return limb.body == player;
+            }
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 尖刺·接触：OnTriggerEnter2D 在碰到非运动学刚体且未激活时调 Stab()（动画+音效+改描述），
+    /// 随后若带 Body 就 Body.Ragdoll()、带 Item 就 SetCondition(0)（IL_0000-004d）。按「接触式陷阱」开关拦玩家。
+    /// </summary>
+    [HarmonyPatch(typeof(SpikeStabberScript), "OnTriggerEnter2D")]
+    internal static class NinjaSpikeContactPatch
+    {
+        [HarmonyPrefix]
+        private static bool Prefix(Collider2D collision)
+        {
+            if (!Ninja.Active) return true;
+            if (!Ninja.Contact) return true;
+            try
+            {
+                return !NinjaTargets.IsPlayer(NinjaTargets.BodyOf(collision));
+            }
+            catch (Exception e)
+            {
+                PlayerLog.Once("Ninja.SpikeContact", e);
+                return true;
+            }
+        }
+    }
+
     /// <summary>
     /// 忍者诊断（设置里叫「忍者诊断」，默认关）：玩家 Limb/Body 的关键字段一有变化就打一行上下文，
     /// 用来回答「到底是谁扣的、扣了什么」。采样点在 Ninja.OnUpdate（模块启用时每帧），不额外挂 Harmony。
@@ -621,6 +766,7 @@ namespace Live.Modules.Player
         private static float[] _muscle;
         private static float[] _pain;
         private static double _nextLog;
+        private static double _nextTrapRefresh;
         private static bool _announced;
 
         internal static void Reset()
@@ -730,6 +876,41 @@ namespace Live.Modules.Player
                 if (Vector2.Distance(pos, c.transform.position) <= NearbyRange) puffs++;
             }
             if (puffs > 0) sb.Append("；冷雾 ").Append(puffs).Append(" 个");
+            try
+            {
+                if (now >= _nextTrapRefresh)
+                {
+                    _nextTrapRefresh = now + 0.5;
+                    EntityCache.RefreshTraps();
+                }
+                List<Entity> traps = EntityCache.Traps;
+                int trapTotal = 0;
+                int trapShown = 0;
+                StringBuilder trapText = new StringBuilder();
+                for (int i = 0; i < traps.Count; i++)
+                {
+                    Entity e = traps[i];
+                    if (e.Transform == null) continue;
+                    float dist = Vector2.Distance(pos, e.Transform.position);
+                    if (dist > NearbyRange) continue;
+                    trapTotal++;
+                    if (trapShown >= 5) continue;
+                    if (trapShown > 0) trapText.Append("；");
+                    trapText.Append(e.Label).Append("(d=").Append(F(dist)).Append(",").Append(CompNames(e.Building)).Append(")");
+                    trapShown++;
+                }
+                sb.Append("；陷阱：");
+                if (trapTotal == 0) sb.Append("无");
+                else
+                {
+                    sb.Append(trapText);
+                    if (trapTotal > trapShown) sb.Append("…共 ").Append(trapTotal).Append(" 个");
+                }
+            }
+            catch (Exception)
+            {
+                sb.Append("；陷阱：读取失败");
+            }
             sb.Append("；补丁：");
             if (!Ninja.Active || !Ninja.Drones)
             {
@@ -743,6 +924,25 @@ namespace Live.Modules.Player
                 sb.Append("，接触跳过 ").Append(Age(now, NinjaDroneContactPatch.LastSkipTime));
             }
             return sb.ToString();
+        }
+
+        private static string CompNames(BuildingEntity bld)
+        {
+            if (bld == null) return "?";
+            Component[] comps = bld.GetComponents<Component>();
+            StringBuilder sb = new StringBuilder();
+            int n = 0;
+            for (int i = 0; i < comps.Length; i++)
+            {
+                Component c = comps[i];
+                if (c == null) continue;
+                string type = c.GetType().Name;
+                if (type == "Transform" || type == "SpriteRenderer" || type == "Rigidbody2D") continue;
+                if (n > 0) sb.Append("/");
+                sb.Append(type);
+                if (++n >= 3) break;
+            }
+            return n == 0 ? "BuildingEntity" : sb.ToString();
         }
 
         private static string Age(double now, double t)
