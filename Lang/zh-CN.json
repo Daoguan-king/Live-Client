@@ -745,6 +745,7 @@
   "ninja_soundcannon": "音波炮整台停摆",
   "ninja_drone": "冷冻无人机不伤我（含伪装成物资箱砸头）",
   "ninja_ceiling": "顶置炮塔不开火",
+  "ninja_diag": "忍者诊断：记录伤害来源（排查用，默认关）",
   "conjure": "无中生有",
   "killsense": "杀意感知",
   "killsense_color": "判定范围颜色",

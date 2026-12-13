@@ -1,5 +1,7 @@
 using System;
+using System.Globalization;
 using System.Reflection;
+using System.Text;
 using HarmonyLib;
 using Live.Core;
 using UnityEngine;
@@ -71,6 +73,7 @@ namespace Live.Modules.Player
         internal static bool SoundCannons = true;
         internal static bool Drones = true;
         internal static bool Ceilings = true;
+        internal static bool Diagnostic;
 
         private readonly BoolSetting _turrets = new BoolSetting("turrets", L.K("ninja_turrets"), true);
         private readonly BoolSetting _contact = new BoolSetting("contact", L.K("ninja_contact"), true);
@@ -78,6 +81,7 @@ namespace Live.Modules.Player
         private readonly BoolSetting _soundCannon = new BoolSetting("soundcannon", L.K("ninja_soundcannon"), true);
         private readonly BoolSetting _drone = new BoolSetting("drone", L.K("ninja_drone"), true);
         private readonly BoolSetting _ceiling = new BoolSetting("ceiling", L.K("ninja_ceiling"), true);
+        private readonly BoolSetting _diag = new BoolSetting("diag", L.K("ninja_diag"), false);
 
         public Ninja()
         {
@@ -87,6 +91,7 @@ namespace Live.Modules.Player
             Add(_soundCannon);
             Add(_drone);
             Add(_ceiling);
+            Add(_diag);
         }
 
         public override string Name => "Ninja";
@@ -105,6 +110,7 @@ namespace Live.Modules.Player
             SoundCannons = _soundCannon.Value;
             Drones = _drone.Value;
             Ceilings = _ceiling.Value;
+            Diagnostic = _diag.Value;
             Active = true;
         }
 
@@ -116,6 +122,9 @@ namespace Live.Modules.Player
             SoundCannons = _soundCannon.Value;
             Drones = _drone.Value;
             Ceilings = _ceiling.Value;
+            Diagnostic = _diag.Value;
+            if (Diagnostic) NinjaDiagnostics.Sample();
+            else NinjaDiagnostics.Reset();
         }
 
         public override void OnDisable()
@@ -393,6 +402,11 @@ namespace Live.Modules.Player
         private static bool _loggedSkip;
         private static bool _loggedPass;
 
+        /// <summary>最近一次「跳过/放行」的时间与原因，给 NinjaDiagnostics 报上下文用（不是日志，每次都更新）。</summary>
+        internal static double LastSkipTime;
+        internal static double LastPassTime;
+        internal static string LastPassReason = "";
+
         [HarmonyPrefix]
         private static bool Prefix(LaserDroneScript __instance)
         {
@@ -436,6 +450,7 @@ namespace Live.Modules.Player
 
         private static void LogSkip(LaserDroneScript drone, string reason)
         {
+            LastSkipTime = Time.realtimeSinceStartup;
             if (_loggedSkip) return;
             _loggedSkip = true;
             PlayerLog.Info("Ninja drone：跳过（reason=" + reason + "，hidden=" + drone.hidden + "，open=" + drone.open + "）");
@@ -443,6 +458,8 @@ namespace Live.Modules.Player
 
         private static void LogPass(LaserDroneScript drone, string reason)
         {
+            LastPassTime = Time.realtimeSinceStartup;
+            LastPassReason = reason;
             if (_loggedPass) return;
             _loggedPass = true;
             PlayerLog.Info("Ninja drone：放行（reason=" + reason + "，hidden=" + drone.hidden + "，open=" + drone.open + "）");
@@ -459,6 +476,8 @@ namespace Live.Modules.Player
     {
         private static bool _logged;
 
+        internal static double LastSkipTime;
+
         [HarmonyPrefix]
         private static bool Prefix(LaserDroneScript __instance, Collision2D collision)
         {
@@ -468,6 +487,7 @@ namespace Live.Modules.Player
             {
                 if (collision == null) return true;
                 if (!NinjaTargets.IsPlayer(NinjaTargets.BodyOf(collision.collider))) return true;
+                LastSkipTime = Time.realtimeSinceStartup;
                 if (!_logged)
                 {
                     _logged = true;
@@ -507,6 +527,152 @@ namespace Live.Modules.Player
                 PlayerLog.Once("Ninja.Ceiling", e);
             }
             return true;
+        }
+    }
+
+    /// <summary>
+    /// 忍者诊断（设置里叫「忍者诊断」，默认关）：玩家 Limb/Body 的关键字段一有变化就打一行上下文，
+    /// 用来回答「到底是谁扣的、扣了什么」。采样点在 Ninja.OnUpdate（模块启用时每帧），不额外挂 Harmony。
+    /// 每行包含：字段名、前后值、40 单位内所有 LaserDroneScript 的 open/hidden/血量、冷雾数量，
+    /// 以及我方两条无人机补丁最近一次跳过/放行的时间与原因 —— 一眼能分清「是被拦的还是别的东西」。
+    /// </summary>
+    internal static class NinjaDiagnostics
+    {
+        private const float TempEps = 0.02f;
+        private const float ConsEps = 0.5f;
+        private const float HealthEps = 0.05f;
+        private const float PainEps = 5f;
+        private const float NearbyRange = 40f;
+
+        private static Body _body;
+        private static float _temp;
+        private static float _cons;
+        private static float[] _skin;
+        private static float[] _muscle;
+        private static float[] _pain;
+        private static double _nextLog;
+
+        internal static void Reset()
+        {
+            _body = null;
+            _skin = null;
+            _muscle = null;
+            _pain = null;
+        }
+
+        internal static void Sample()
+        {
+            Body body = NinjaTargets.PlayerBody;
+            if (body == null)
+            {
+                Reset();
+                return;
+            }
+            Limb[] limbs = body.limbs;
+            if (limbs == null || limbs.Length == 0) return;
+            if (body != _body || _skin == null || _skin.Length != limbs.Length)
+            {
+                _body = body;
+                int n = limbs.Length;
+                _skin = new float[n];
+                _muscle = new float[n];
+                _pain = new float[n];
+                for (int i = 0; i < n; i++)
+                {
+                    Limb l = limbs[i];
+                    if (l == null) continue;
+                    _skin[i] = l.skinHealth;
+                    _muscle[i] = l.muscleHealth;
+                    _pain[i] = l.pain;
+                }
+                _temp = body.temperature;
+                _cons = body.consciousness;
+                return;
+            }
+            for (int i = 0; i < limbs.Length; i++)
+            {
+                Limb l = limbs[i];
+                if (l == null) continue;
+                if (l.skinHealth < _skin[i] - HealthEps) Report("limb" + i + ".skinHealth", _skin[i], l.skinHealth, body);
+                if (l.muscleHealth < _muscle[i] - HealthEps) Report("limb" + i + ".muscleHealth", _muscle[i], l.muscleHealth, body);
+                if (l.pain > _pain[i] + PainEps) Report("limb" + i + ".pain", _pain[i], l.pain, body);
+                _skin[i] = l.skinHealth;
+                _muscle[i] = l.muscleHealth;
+                _pain[i] = l.pain;
+            }
+            if (body.temperature < _temp - TempEps) Report("temperature", _temp, body.temperature, body);
+            if (body.consciousness < _cons - ConsEps) Report("consciousness", _cons, body.consciousness, body);
+            _temp = body.temperature;
+            _cons = body.consciousness;
+        }
+
+        private static void Report(string field, float before, float after, Body body)
+        {
+            double now = Time.realtimeSinceStartup;
+            if (now < _nextLog) return;
+            _nextLog = now + 0.25;
+            try
+            {
+                PlayerLog.Info("Ninja 诊断：" + field + " " + F(before) + " → " + F(after) + "（Δ" + F(after - before) + "）；" + Context(body, now));
+            }
+            catch (Exception e)
+            {
+                PlayerLog.Once("Ninja.Diag", e);
+            }
+        }
+
+        private static string F(float v) => v.ToString("F2", CultureInfo.InvariantCulture);
+
+        private static string Context(Body body, double now)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.Append("40 单位内：");
+            Vector2 pos = body.transform.position;
+            LaserDroneScript[] drones = UnityEngine.Object.FindObjectsOfType<LaserDroneScript>();
+            int total = 0;
+            int shown = 0;
+            for (int i = 0; i < drones.Length; i++)
+            {
+                LaserDroneScript d = drones[i];
+                if (d == null) continue;
+                float dist = Vector2.Distance(pos, d.transform.position);
+                if (dist > NearbyRange) continue;
+                total++;
+                if (shown >= 3) continue;
+                if (shown > 0) sb.Append("；");
+                sb.Append("无人机 d=").Append(F(dist)).Append(" open=").Append(d.open).Append(" hidden=").Append(d.hidden);
+                shown++;
+            }
+            if (total == 0) sb.Append("没有 LaserDroneScript");
+            else if (total > shown) sb.Append("…共 ").Append(total).Append(" 台");
+            int puffs = 0;
+            ColdPuffScript[] cold = UnityEngine.Object.FindObjectsOfType<ColdPuffScript>();
+            for (int i = 0; i < cold.Length; i++)
+            {
+                ColdPuffScript c = cold[i];
+                if (c == null) continue;
+                if (Vector2.Distance(pos, c.transform.position) <= NearbyRange) puffs++;
+            }
+            if (puffs > 0) sb.Append("；冷雾 ").Append(puffs).Append(" 个");
+            sb.Append("；补丁：");
+            if (!Ninja.Active || !Ninja.Drones)
+            {
+                sb.Append("无人机开关已关");
+            }
+            else
+            {
+                sb.Append("FireShot 跳过 ").Append(Age(now, NinjaDronePatch.LastSkipTime));
+                sb.Append("，放行 ").Append(Age(now, NinjaDronePatch.LastPassTime));
+                if (!string.IsNullOrEmpty(NinjaDronePatch.LastPassReason)) sb.Append("（").Append(NinjaDronePatch.LastPassReason).Append("）");
+                sb.Append("，接触跳过 ").Append(Age(now, NinjaDroneContactPatch.LastSkipTime));
+            }
+            return sb.ToString();
+        }
+
+        private static string Age(double now, double t)
+        {
+            if (t <= 0d) return "无记录";
+            return F((float)(now - t)) + "s 前";
         }
     }
 }

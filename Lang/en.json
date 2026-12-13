@@ -745,6 +745,7 @@
   "ninja_soundcannon": "Sound cannon goes idle",
   "ninja_drone": "Cryo drone never hurts me (incl. crate disguise)",
   "ninja_ceiling": "Ceiling turret does not fire",
+  "ninja_diag": "Ninja diagnostics: log damage sources (troubleshooting)",
   "conjure": "Conjure",
   "killsense": "KillSense",
   "killsense_color": "Kill zone color",
