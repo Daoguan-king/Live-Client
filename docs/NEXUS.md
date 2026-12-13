@@ -1,0 +1,65 @@
+# Live — Casualties Unknown mod menu (v1.3.0)
+
+> A BepInEx 5 plugin for **Casualties Unknown**: 78 modules in 8 categories, a Wurst-style ClickGUI
+> (open with `R-SHIFT`), full English / 简体中文 UI, and a live status HUD.
+
+## Requirements
+
+- Casualties Unknown (Steam, 1.0+)
+- [BepInEx 5.4.x (x64)](https://github.com/BepInEx/BepInEx/releases) — unpack into the game folder once
+
+## Install
+
+1. Install BepInEx 5 into the game folder and run the game once.
+2. Drop `Live.dll` into `BepInEx/plugins/Live/`.
+3. Launch the game, press **R-SHIFT** to open the menu.
+
+Config lives in `BepInEx/config/com.live.casualties.cfg`; language tables can be overridden in
+`BepInEx/config/Live/lang/*.json`.
+
+## What's in it
+
+| Category | Count | Highlights |
+|---|---:|---|
+| Combat | 12 | Aim Assist (real muzzle, wall/limb filtering, aim offset), Auto Fire-ish helpers, No Recoil, No Jam, Infinite Ammo, Melee Range/Speed, Kill Aura, Auto Break, No Durability Loss |
+| Player | 15 | Panacea (heals 21 body fields, optional limb reattach), Bandage/Bone/Amputate/Shard Master, Keep Temperature/Mood, Auto Eat & Drink, No Ragdoll, Reach, Shake Off Water, Ninja, Conjure, Life Editor |
+| Medical | 7 | Panacea, Bandage Master, Amputate Master, Bone Master, Shard Master, Radiation Shield, Anti-Disturb |
+| Movement | 12 | Flight, No Clip, Speed, Jump Height, Air Jump, Anti Gravity, Blink, Jesus, No Fall Damage, No Slippery, Cargo Walk, Climb Speed |
+| Render | 13 | ESP (items/creatures/traps/containers/crystals + trap cooldown), Radar, Trajectories, Kill Sense (trap reach visualisation), All-Seeing Eye, Night Vision, Freecam, Status HUD (24 rows), Injection Dose HUD, Lock Highlight, Field of View, Explosive Timer, Anti Effects |
+| World | 11 | Pathfinder (Baritone-style A* with a quick-nav panel and `#` commands), Big Cleanup, Item/Creature Spawner panel, Save Editor (main menu only), Skip Layer, Force Save, One-Key Detonate, Instant Lockpick, Auto Pickup, Master Bargainer, Super Miner, Ignore Placement Range |
+| Misc | 7 | Search, X-Ray, Ignore Intelligence, Language Switch, Item Spawner, Creature Spawner, Sound Player (local music with lyrics) |
+| Macro | 1 | No-code macros: trigger + action + parameters, saved to `custom.json` |
+
+## 1.3.0 highlights
+
+- **New categories**: Medical (7 modules moved/added) and Macro.
+- **New modules**: Kill Sense, Creature Spawner, Save Editor, Life Editor, Ninja, Conjure, Anti-Disturb, Macro.
+- **Unified picker panel** for every list (search, categories, draggable scrollbar, per-entry count, click-to-place).
+- **Pathfinder** now refuses lava / hot blocks by default (toggle + cost multiplier), with `#` commands in the panel.
+- **Music player**: wav / ogg / mp3 / **FLAC** (bundled decoder, verified against STREAMINFO MD5), lyrics from sidecar `.lrc`, JSON or **embedded ID3/FLAC tags**, optional spoken lyrics through the game's own talk channel, gapless-ish track switching (preload + streaming).
+- **Save Editor**: six tabs (body / limbs / items / world / run settings / recipes), verified write-back with automatic `.bak` and rollback.
+- **Status HUD**: 24 rows — brain integrity, consciousness, pain, health, bleeding, immunity, temperature, hunger, thirst, nausea, weight, happiness, energy, breathing, radiation, heart rate, blood pressure, blood oxygen, STR/RES/INT, time left, stamina, depth.
+- Full bilingual UI (English / 简体中文) with JSON language tables.
+
+## Notes / known limits
+
+- Pathfinder **only draws** a route; it does not walk for you.
+- Save Editor only works from the **main menu** (the game deletes `save.sv` once a run starts).
+- Ninja does not hide you from **cryo drones** — they use higher tech and still see you.
+- Spikes / fans / turrets / falling traps / mines / bear traps / sound cannons / ceiling turrets can be neutralised; sawblades, barbed wire, ground glass, cacti, falling crates and radiation are pure physical contact and still hurt.
+- Single-player oriented; multiplayer is untested.
+
+## Links
+
+- Source & issues: https://github.com/Daoguan-king/Live-Client
+- Full module table: `docs/MODULES.md` in the repository
+
+---
+
+## 中文简介
+
+《Casualties Unknown》的 BepInEx 5 模组：**78 个模块 / 8 个分类**，Wurst 风格界面（`R-SHIFT` 开关），中英双语。
+
+- 安装：先装 BepInEx 5，把 `Live.dll` 放进 `BepInEx/plugins/Live/`，进游戏按 `R-SHIFT`。
+- 1.3.0 新增：医疗分类（7 个）、宏（参数化自定义规则）、杀意感知、刷生物、存档修改器、人生修改器、忍者、无中生有、抗干扰；所有列表统一成可搜索面板；寻路默认不走岩浆；音响支持 FLAC 与内嵌歌词。
+- 已知限制：寻路只画路线不代走；存档修改器只在主菜单可用；忍者挡不住冷冻无人机；电锯/铁丝网/地刺玻璃/仙人掌/落石/辐射仍会伤到你；联机未测试。
