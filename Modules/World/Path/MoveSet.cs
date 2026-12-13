@@ -26,6 +26,9 @@ namespace Live.Modules.World.Path
 
         /// <summary>自由坠落高度超过安全落高 h_safe（落地会 Ragdoll）：被物理安全闸门拦住（D6）。</summary>
         UnsafeFall = 5,
+
+        /// <summary>岩浆格：默认禁行（AllowLava=false）时的硬闸门，不是加价。见 IPathWorld.IsLava。</summary>
+        Lava = 6,
     }
 
     /// <summary>
@@ -58,7 +61,7 @@ namespace Live.Modules.World.Path
     internal sealed class BlockStats
     {
         private const int DirCount = 4;
-        private const int ReasonCount = 6;
+        private const int ReasonCount = 7;
 
         private readonly int[] _counts = new int[DirCount * ReasonCount];
 
@@ -74,7 +77,7 @@ namespace Live.Modules.World.Path
             return _counts[(int)dir * ReasonCount + (int)reason];
         }
 
-        /// <summary>四个方向 × 六条判据压成一行：日志里一屏放得下，眼睛能横着比。</summary>
+        /// <summary>四个方向 × 七条判据压成一行：日志里一屏放得下，眼睛能横着比。</summary>
         internal string Describe()
         {
             return " blocks L[" + One(ProbeDir.Left) + "] R[" + One(ProbeDir.Right)
@@ -88,7 +91,8 @@ namespace Live.Modules.World.Path
                  + " foot=" + Get(dir, BlockReason.NoFooting)
                  + " oob=" + Get(dir, BlockReason.OutOfBounds)
                  + " deep=" + Get(dir, BlockReason.TooDeep)
-                 + " unsafe=" + Get(dir, BlockReason.UnsafeFall);
+                 + " unsafe=" + Get(dir, BlockReason.UnsafeFall)
+                 + " lava=" + Get(dir, BlockReason.Lava);
         }
     }
 
@@ -227,9 +231,24 @@ namespace Live.Modules.World.Path
             return false;
         }
 
+        /// <summary>
+        /// 岩浆在当前设置下是不是墙。**默认是**，而且是硬闸门而不是加价：
+        /// 实机反馈过"寻路把岩浆当普通流体走过去/寻进岩浆"，根因是它以前只按 DangerAt 加价
+        /// （WalkCost×(4−1)×1 = 3/格），在狭窄地形里"穿 3 格岩浆"比"绕 12 步"便宜得多。
+        /// 走 / 跳 / 游 / 坠落 / 挖穿 / 落点 / 终点 都经过它（Probe / StandableAt / TryFall）；
+        /// 只有"从上方飞过"的中间格（跨隙跳、斜走的两侧格，走 TryPassRaw）故意不吃这道闸：
+        /// 跳过一格岩浆池是真实可行且该保留的动作，落点仍然受闸门约束。
+        /// </summary>
+        private bool LavaBlocked(int x, int y)
+        {
+            return !_costs.AllowLava && _world.IsLava(x, y);
+        }
+
         /// <summary>可停留：足迹格按"脚下有真实实心"算；其余照旧（液体 / 落脚面 / 攀爬物）。</summary>
         internal bool StandableAt(int x, int y)
         {
+            // 岩浆默认不算落脚点，也不当液体"可停留"：站着就灼烧。开 AllowLava 才回到液体语义。
+            if (LavaBlocked(x, y)) return false;
             if (InFoot(x, y)) return FootingAt(x, y);
             CellKind kind = _world.KindOf(x, y);
             if (kind == CellKind.Liquid) return true;
@@ -261,7 +280,8 @@ namespace Live.Modules.World.Path
             bool fits = FitsAt(x, y, out crouch);
             return "[" + KindAt(x, y) + " fit=" + (fits ? 1 : 0)
                  + (crouch ? "/c" : "") + " foot=" + (FootingAt(x, y) ? 1 : 0)
-                 + " brk=" + (IsBreakableAt(x, y) ? 1 : 0) + "]";
+                 + " brk=" + (IsBreakableAt(x, y) ? 1 : 0)
+                 + " lav=" + (_world.IsLava(x, y) ? 1 : 0) + "]";
         }
 
         /// <summary>发边统计压成一行（只列非零项）：partial/failed 摘要用。</summary>
@@ -284,6 +304,9 @@ namespace Live.Modules.World.Path
         /// <summary>危险格加价倍率（&lt;= 1 = 不规避，等价关闭；设置项在 Baritone）。</summary>
         private readonly float _dangerWeight;
 
+        /// <summary>岩浆格单价（只在 AllowLava 打开时用得上）：SwimCost × LavaCostMult（倍率下限 1）。</summary>
+        private readonly float _lavaCellCost;
+
         /// <summary>启发式缩放 = 已开启动作里'每世界单位的最小代价'，保证 h 是真实代价的下界。</summary>
         private readonly float _heuristicScale;
 
@@ -304,6 +327,7 @@ namespace Live.Modules.World.Path
             _maxY = maxY;
             _suffocateWeight = suffocateWeight > 1f ? suffocateWeight : 1f;
             _dangerWeight = costs.DangerPenalty > 1f ? costs.DangerPenalty : 1f;
+            _lavaCellCost = Mathf.Max(0f, costs.SwimCost) * Mathf.Max(1f, costs.LavaCostMult);
 
             float v = Mathf.Max(0f, world.JumpSpeed);
             float g = Mathf.Max(0.01f, world.Gravity);
@@ -369,6 +393,8 @@ namespace Live.Modules.World.Path
                 scale = Mathf.Min(scale, costs.WalkCost / Mathf.Sqrt(1f + wallLevels * wallLevels));
             }
             if (costs.AllowBreak) scale = Mathf.Min(scale, BreakUnitCost(costs));
+            // 岩浆：只有开了 AllowLava 才成边，且每格 SwimCost×倍率（≥ SwimCost，通常不进最小值）
+            if (costs.AllowLava) scale = Mathf.Min(scale, costs.SwimCost * Mathf.Max(1f, costs.LavaCostMult));
             if (scale == float.MaxValue || scale < 0f) return 0f;
             return scale;
         }
@@ -595,6 +621,7 @@ namespace Live.Modules.World.Path
             int ny = y + dy;
             if (ny < _minY || ny > _maxY) return;
             if (!FitsAt(x, ny, out bool crouch)) return;
+            if (LavaBlocked(x, ny)) return;   // 挂在岩浆里攀爬 = 边爬边烧，不给
 
             float cellCenterY = _world.CellCenter(x, ny).y;
             if (cellCenterY < bottomY - 0.5f || cellCenterY > topY + 0.5f) return;
@@ -607,6 +634,7 @@ namespace Live.Modules.World.Path
             int ny = y + dy;
             if (ny < _minY || ny > _maxY) return;
             if (!FitsAt(x, ny, out bool crouch)) return;
+            if (LavaBlocked(x, ny)) return;   // 岩浆里不上下"游"：默认连池子里挪一步都不给
             if (KindAt(x, ny) != CellKind.Liquid) return;
             Add(into, x, ny, LiquidCost(x, ny), dy > 0 ? MoveKind.SwimUp : MoveKind.Swim, crouch);
         }
@@ -649,7 +677,8 @@ namespace Live.Modules.World.Path
         private void AddFallOrSlide(int sx, int fromY, int dx, bool withWalk, List<MoveEdge> into)
         {
             ProbeDir dir = dx < 0 ? ProbeDir.Left : (dx > 0 ? ProbeDir.Right : ProbeDir.Down);
-            if (!TryFall(sx, fromY, dir, out int landingY, out int cells, out bool landingCrouch)) return;
+            if (!TryFall(sx, fromY, dir, out int landingY, out int cells, out bool landingCrouch,
+                out int lavaCells)) return;
 
             bool slide = _costs.AllowWallSlide && WallAlongFull(sx, fromY, landingY);
             if (!slide && !_costs.AllowFall) return;
@@ -664,6 +693,7 @@ namespace Live.Modules.World.Path
             }
 
             float cost = slide ? _costs.WallSlideCost * cells : _costs.FallCost * cells + unsafeExtra;
+            if (lavaCells > 0) cost += _lavaCellCost * lavaCells;   // 穿过岩浆的坠落：按格重罚（只在 AllowLava 时发生）
             if (withWalk) cost += _costs.WalkCost;
             Add(into, sx, landingY, cost, slide ? MoveKind.WallSlide : MoveKind.Fall, landingCrouch);
         }
@@ -757,6 +787,13 @@ namespace Live.Modules.World.Path
                 _blocks.Note(dir, BlockReason.OutOfBounds);
                 return false;
             }
+            // 岩浆硬闸门（见 LavaBlocked）。放在 Solid 之前：炽热方块（36/39）既是 Solid 也是岩浆，
+            // 报 lava 比报 solid 更能说明"为什么这里走不了"。
+            if (LavaBlocked(x, y))
+            {
+                _blocks.Note(dir, BlockReason.Lava);
+                return false;
+            }
             if (KindAt(x, y) == CellKind.Solid)
             {
                 _blocks.Note(dir, BlockReason.Solid);
@@ -796,7 +833,8 @@ namespace Live.Modules.World.Path
                 if (dy < 0 && ny - 1 >= _minY && KindAt(nx, ny - 1) != CellKind.Solid)
                 {
                     // 挖穿地板下面是空的：挖一格就掉进下层空洞。坠落段同样受安全落高/贴墙判据约束（D6）。
-                    if (TryFall(nx, ny, ProbeDir.Down, out int landingY, out int fallCells, out bool fallCrouch))
+                    if (TryFall(nx, ny, ProbeDir.Down, out int landingY, out int fallCells, out bool fallCrouch,
+                            out int fallLavaCells))
                     {
                         // 挖穿地板之后的坠落是挖掘的必然结果，不受 AllowFall 约束（关掉"允许下落"
                         // 不该连"钻透地板进下层洞"一起禁用）；超安全落高同样只加价不丢边。
@@ -808,7 +846,8 @@ namespace Live.Modules.World.Path
                         {
                             BreakRun run = new BreakRun { Count = k, X = x + dx, Y = y + dy, Dx = dx, Dy = dy };
                             Add(into, nx, landingY,
-                                DigSum(x, y, dx, dy, k) + _costs.BreakPenalty + _costs.FallCost * fallCells + fallExtra,
+                                DigSum(x, y, dx, dy, k) + _costs.BreakPenalty + _costs.FallCost * fallCells + fallExtra
+                                    + _lavaCellCost * fallLavaCells,
                                 MoveKind.Break, fallCrouch || landCrouch, run);
                             return;
                         }
@@ -839,6 +878,7 @@ namespace Live.Modules.World.Path
         /// <summary>
         /// 只给"从这一格飞过去"的判据用（横向跳空隙的中间格、斜走的两个正交格、跳跃弧线净空）：
         /// **不看**挖洞假设，一律按真实世界。飞越吃假设会让跳跃以廉价穿墙且不列被挖格（P0 类缺陷）。
+        /// 也**不看**岩浆闸门：飞越岩浆（连跳带过）是允许的，落点由 Probe/StandableAt 把关。
         /// </summary>
         private bool TryPassRaw(int x, int y, out bool needsCrouch)
         {
@@ -861,12 +901,17 @@ namespace Live.Modules.World.Path
             return StandableAt(x, y);
         }
 
-        /// <summary>从 (sx, sy) 这一格往下落，直到第一个能站住的格子；按格数返回路程。失败原因记进 dir 方向的计数。</summary>
-        private bool TryFall(int sx, int sy, ProbeDir dir, out int landingY, out int cells, out bool needsCrouch)
+        /// <summary>
+        /// 从 (sx, sy) 这一格往下落，直到第一个能站住的格子；按格数返回路程。失败原因记进 dir 方向的计数。
+        /// lavaCells = 途中穿过的岩浆格数（默认禁行时根本不会大于 0，见 AllowLava）。
+        /// </summary>
+        private bool TryFall(int sx, int sy, ProbeDir dir, out int landingY, out int cells, out bool needsCrouch,
+            out int lavaCells)
         {
             landingY = sy;
             cells = 0;
             needsCrouch = false;
+            lavaCells = 0;
             bool unlimited = _costs.MaxFall <= 0;
 
             while (true)
@@ -876,6 +921,16 @@ namespace Live.Modules.World.Path
                 {
                     if (cells > 0) _blocks.Note(dir, BlockReason.OutOfBounds);
                     return false;
+                }
+                // 岩浆：默认当墙——不是"沉到池底"。允许穿越时按格记进 lavaCells，由调用方加罚。
+                if (_world.IsLava(sx, ny))
+                {
+                    if (!_costs.AllowLava)
+                    {
+                        _blocks.Note(dir, BlockReason.Lava);
+                        return false;
+                    }
+                    lavaCells++;
                 }
                 if (!FitsAt(sx, ny, out bool crouch))
                 {
@@ -895,9 +950,10 @@ namespace Live.Modules.World.Path
             }
         }
 
-        /// <summary>液体计费：默认 SwimCost；不可呼吸的液体可按倍率加权。</summary>
+        /// <summary>液体计费：岩浆按 LavaCostMult 重罚（只在 AllowLava 时才会走到），其余默认 SwimCost。</summary>
         private float LiquidCost(int x, int y)
         {
+            if (_world.IsLava(x, y)) return _lavaCellCost;
             if (_suffocateWeight <= 1f) return _costs.SwimCost;
             bool breathable;
             if (!_world.TryGetLiquid(x, y, out breathable) || breathable) return _costs.SwimCost;

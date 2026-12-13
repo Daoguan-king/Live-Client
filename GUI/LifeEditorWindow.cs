@@ -22,7 +22,7 @@ namespace Live.GUI
     /// 额外加了拖拽与位置记忆（同 GuiWindow.HandleEvents 的 MouseDrag 写法）。
     ///
     /// 数据来源（不另造表）：
-    ///   · 躯干 21 项 = Live/Modules/Player/BodyFields.cs:100-123 的 Table（名字/Kind/OnlyWhenAlive/默认值都从那里读，
+    ///   · 躯干 21 项 = Live/Modules/Player/BodyFields.cs:100-123 的 Table，经该文件 :129 的 Rows 只读暴露（名字/Kind/OnlyWhenAlive/默认值都从那里读，
     ///     本文件只补「编辑器安全区间」，见 Spec() 的逐行注释）；写入方式沿用同一个 FieldInfo + 类型对账 + 单字段失败不拖垮整体。
     ///   · 器官 = Body::limbs 的每个 Limb，字段取自 Limb::skinHealth/muscleHealth/infectionAmount/pain/bleedAmount/
     ///     infected/dislocated/broken/splinted（AsmScan members ^Limb$ 复核）。
@@ -89,6 +89,17 @@ namespace Live.GUI
             internal float Live;
             internal bool LiveBool;
             internal bool Dirty;
+
+            /// <summary>写回成功后短暂高亮数值文本：用户点一下就能看到「这次点击确实落地了」。</summary>
+            internal float FlashUntil;
+
+            /// <summary>
+            /// 窗口打开期间保持「写回」过的值。生命体征每帧都被 Body::HandleBody/HandleCirculation 重算，
+            /// 一次性写入会被拉回原值；这里按帧回写（先读后写、值一致就不碰），关闭窗口即停止。
+            /// </summary>
+            internal bool Hold;
+            internal float HoldFloat;
+            internal bool HoldBool;
 
             internal float MaxValue
             {
@@ -178,6 +189,7 @@ namespace Live.GUI
         private Vector2 _mouse;
 
         private string _dragRow;
+        private int _holdFrame = -1;
 
         private Body _rowsBody;
         private int _rowsLimbCount = -1;
@@ -189,6 +201,7 @@ namespace Live.GUI
         private readonly HashSet<string> _collapsed = new HashSet<string>(StringComparer.Ordinal);
         private readonly HashSet<string> _knownSections = new HashSet<string>(StringComparer.Ordinal);
         private readonly HashSet<string> _clampLogged = new HashSet<string>(StringComparer.Ordinal);
+        private readonly HashSet<string> _probeLogged = new HashSet<string>(StringComparer.Ordinal);
         private readonly HashSet<string> _warned = new HashSet<string>(StringComparer.Ordinal);
 
         private static bool _errorLogged;
@@ -242,6 +255,7 @@ namespace Live.GUI
             _dragRow = null;
             _dragging = false;
             _closeGuiPending = false;
+            ReleaseHolds();          // 关窗即停止保持：不在玩家看不见的时候继续改身体
             HudLayer.Unregister(this);
             HudLayer.ReleaseInput(this);
         }
@@ -274,6 +288,7 @@ namespace Live.GUI
         private void DrawCore()
         {
             EnsureRows();
+            ApplyHolds();
             RefreshValues(false);
 
             float width = WidthBase * Theme.Scale;
@@ -306,7 +321,7 @@ namespace Live.GUI
             float inner = Mathf.Max(1f, panel.width - Theme.Padding * 2f);
 
             Rect toolbar = new Rect(left, panel.y + Theme.TitleBarHeight + Theme.Padding, inner, Theme.ButtonHeight);
-            DrawToolbar(toolbar, new Vector2(_mouse.x - toolbar.x, _mouse.y - toolbar.y), writable);
+            DrawToolbar(toolbar, _mouse, writable);
 
             float top = toolbar.yMax + Theme.Padding;
             Rect content = new Rect(left, top, inner, Mathf.Max(1f, panel.yMax - Theme.Padding - top));
@@ -450,8 +465,13 @@ namespace Live.GUI
             else
             {
                 DrawSlider(row, sliderRect, rh, local);
+                bool flash = row.Hold || Time.unscaledTime < row.FlashUntil;
                 GD.Text(valueRect, FormatValue(row), GuiStyles.Right,
-                    row.ReadOnly ? Theme.TextDim : (row.Dirty ? Theme.Enabled : Theme.Text));
+                    row.ReadOnly ? Theme.TextDim : (flash ? Theme.HoverOn : (row.Dirty ? Theme.Enabled : Theme.Text)));
+
+                // 保持中的行在数值列左缘画一根细绿条：不新增控件，也不用新文案。
+                if (row.Hold)
+                    GD.Fill(new Rect(valueRect.x, area.y + rh * 0.3f, Mathf.Max(1f, Theme.OutlineWidth * 2f), rh * 0.4f), Theme.HoverOn);
             }
 
             if (row.ReadOnly)
@@ -460,7 +480,9 @@ namespace Live.GUI
                 return;
             }
 
-            if (Button(buttonRect, L.K("le_write"), new Vector2(local.x - buttonRect.x, local.y - buttonRect.y)))
+            // 命中判定：buttonRect 与 local 都在「内容组」坐标系内（曾经把 local 再减一次 buttonRect 原点，
+            // 结果 area.Contains(local) 永远为假 —— 点「写回」什么都不会发生，这就是用户报的那个 bug）。
+            if (Button(buttonRect, L.K("le_write"), local))
                 WriteRowWithLog(row, category);
         }
 
@@ -479,6 +501,7 @@ namespace Live.GUI
             if (!Clicked(hit, local)) return;
             row.PendingBool = !row.PendingBool;
             row.Dirty = true;
+            row.Hold = false;
         }
 
         private void DrawSlider(Row row, Rect area, float rh, Vector2 local)
@@ -547,6 +570,7 @@ namespace Live.GUI
             value = Round(row, value);
             row.Pending = Mathf.Clamp(value, row.Min, max);
             row.Dirty = true;
+            row.Hold = false;   // 正在改这一行：先松手，点「写回」再重新保持
         }
 
         private static float Round(Row row, float value)
@@ -557,22 +581,23 @@ namespace Live.GUI
         private static string FormatValue(Row row)
         {
             if (row.IsBool) return row.PendingBool ? L.K("on") : L.K("off");
-            return row.Pending.ToString("F" + Mathf.Max(0, row.Decimals), CultureInfo.InvariantCulture) + (row.Suffix ?? string.Empty);
+            return Format(row, row.Pending);
         }
 
         // ───────────────────────────── 工具条 ─────────────────────────────
 
-        private void DrawToolbar(Rect bar, Vector2 local, bool writable)
+        /// <summary>工具条在内容组之外绘制：矩形与 mouse 都是屏幕（GUI）坐标，btn 的命中判定才成立。</summary>
+        private void DrawToolbar(Rect bar, Vector2 mouse, bool writable)
         {
             float gap = Theme.Padding;
             float width = Mathf.Max(1f, (bar.width - gap * 4f) / 5f);
 
             if (writable)
             {
-                if (Button(new Rect(bar.x, bar.y, width, bar.height), L.K("le_heal_all"), local)) HealAll();
-                if (Button(new Rect(bar.x + (width + gap), bar.y, width, bar.height), L.K("le_full_health"), local)) FullHealth();
-                if (Button(new Rect(bar.x + (width + gap) * 2f, bar.y, width, bar.height), L.K("le_clear_negative"), local)) ClearNegative();
-                if (Button(new Rect(bar.x + (width + gap) * 3f, bar.y, width, bar.height), L.K("le_reset_defaults"), local)) ResetDefaults();
+                if (Button(new Rect(bar.x, bar.y, width, bar.height), L.K("le_heal_all"), mouse)) HealAll();
+                if (Button(new Rect(bar.x + (width + gap), bar.y, width, bar.height), L.K("le_full_health"), mouse)) FullHealth();
+                if (Button(new Rect(bar.x + (width + gap) * 2f, bar.y, width, bar.height), L.K("le_clear_negative"), mouse)) ClearNegative();
+                if (Button(new Rect(bar.x + (width + gap) * 3f, bar.y, width, bar.height), L.K("le_reset_defaults"), mouse)) ResetDefaults();
             }
             else
             {
@@ -582,7 +607,7 @@ namespace Live.GUI
                 Dim(new Rect(bar.x + (width + gap) * 3f, bar.y, width, bar.height), L.K("le_reset_defaults"));
             }
 
-            if (Button(new Rect(bar.x + (width + gap) * 4f, bar.y, width, bar.height), L.K("le_close"), local))
+            if (Button(new Rect(bar.x + (width + gap) * 4f, bar.y, width, bar.height), L.K("le_close"), mouse))
                 Close();
         }
 
@@ -1011,6 +1036,60 @@ namespace Live.GUI
 
         // ───────────────────────────── 读/写 ─────────────────────────────
 
+        /// <summary>
+        /// 「写回」过的行在窗口打开期间持续保持：Body::Update 每帧都会重算生命体征
+        /// （AsmScan fld：21 个躯干字段全部被 HandleBody / HandleCirculation / HandlePeriodicChecks 写过），
+        /// 所以一次性 SetValue 会被下一次模拟拉回去。这里先读后写：游戏值已经等于保持值就什么都不做，
+        /// 既不会和模拟无谓地抢写，也能让玩家看到自己设的数值真的停在原处。关闭窗口 / 重置为默认 / 工具条动作都会解除。
+        /// </summary>
+        private void ApplyHolds()
+        {
+            if (_allRows.Count == 0) return;
+            if (_holdFrame == Time.frameCount) return;   // 一帧多趟 OnGUI 只回写一次
+            _holdFrame = Time.frameCount;
+
+            Body body = SafeBody();
+            if (body == null || !body.alive) return;
+
+            for (int i = 0; i < _allRows.Count; i++)
+            {
+                Row row = _allRows[i];
+                if (row == null || row.ReadOnly || !row.Hold) continue;
+
+                try
+                {
+                    if (row.IsBool)
+                    {
+                        if (row.ReadBool == null || row.WriteBool == null) continue;
+                        if (row.ReadBool() == row.HoldBool) continue;
+                        row.WriteBool(row.HoldBool);
+                        row.LiveBool = row.HoldBool;
+                    }
+                    else
+                    {
+                        if (row.ReadFloat == null || row.WriteFloat == null) continue;
+                        if (Math.Abs(row.ReadFloat() - row.HoldFloat) < 1e-3f) continue;
+                        row.WriteFloat(row.HoldFloat);
+                        row.Live = row.HoldFloat;
+                    }
+                }
+                catch (Exception exception)
+                {
+                    row.Hold = false;   // 字段消失/对象销毁：解除保持，别再每帧抛异常
+                    PlayerLog.Once("LifeEditor.hold." + row.Key, exception);
+                }
+            }
+        }
+
+        private void ReleaseHolds()
+        {
+            for (int i = 0; i < _allRows.Count; i++)
+            {
+                Row row = _allRows[i];
+                if (row != null) row.Hold = false;
+            }
+        }
+
         private void RefreshValues(bool force)
         {
             if (!force && !AutoRefresh) return;
@@ -1058,19 +1137,38 @@ namespace Live.GUI
             if (row == null || row.ReadOnly) return;
 
             Op op = new Op();
-            WriteRow(row, op);
+            bool ok = WriteRow(row, op);
 
             string value = row.IsBool
                 ? (row.PendingBool ? "true" : "false")
                 : row.Pending.ToString("F" + Mathf.Max(0, row.Decimals), CultureInfo.InvariantCulture);
+
+            if (ok)
+            {
+                row.Hold = true;
+                row.HoldFloat = row.Pending;
+                row.HoldBool = row.PendingBool;
+            }
+
             PlayerLog.Info("LifeEditor: [" + category + "] 写回 " + row.Key + " = " + value +
-                "（写入 " + op.Written + " 项，钳制 " + op.Clamped + " 项，跳过 " + op.Skipped + " 项）");
+                "（写入 " + op.Written + " 项，钳制 " + op.Clamped + " 项，跳过 " + op.Skipped + " 项）" +
+                (ok ? "；窗口打开期间保持该值（关闭窗口 / 重置为默认 / 工具条动作解除）" : "；写入未落地，详见上面的诊断行"));
         }
 
         /// <summary>真正落地一行；返回是否写入成功。所有失败都只记一次、从不抛给调用方。</summary>
         private bool WriteRow(Row row, Op op)
         {
-            if (row == null || row.ReadOnly)
+            if (row == null)
+            {
+                if (op != null) op.Skipped++;
+                return false;
+            }
+
+            // 一次性诊断：证明「点了写回」真的进到了这里，并留下当时的待写值/游戏读数。
+            Probe("try." + row.Key, "write " + row.Key + " 尝试：待写=" + Describe(row) +
+                "，游戏当前=" + DescribeLive(row) + (row.ReadOnly ? "（只读行，不会写）" : string.Empty));
+
+            if (row.ReadOnly)
             {
                 if (op != null) op.Skipped++;
                 return false;
@@ -1079,18 +1177,14 @@ namespace Live.GUI
             Body body = SafeBody();
             if (body == null)
             {
+                Probe("fail.nogame." + row.Key, "write " + row.Key + " 失败：未进入游戏（PlayerCamera.main/body 为空）");
                 if (op != null) op.Skipped++;
                 return false;
             }
 
             if (!body.alive)
             {
-                if (op != null) op.Skipped++;
-                return false;
-            }
-
-            if (row.OnlyWhenAlive && !body.alive)
-            {
+                Probe("fail.dead." + row.Key, "write " + row.Key + " 失败：玩家已死亡（Body::alive=false，写脑健康会把尸体翻回活着）");
                 if (op != null) op.Skipped++;
                 return false;
             }
@@ -1099,21 +1193,31 @@ namespace Live.GUI
             {
                 if (row.WriteBool == null)
                 {
+                    Probe("fail.nobinder." + row.Key,
+                        "write " + row.Key + " 失败：没有绑定的写入器（字段解析失败？见上面的「不存在/类型不符」日志）");
                     if (op != null) op.Skipped++;
                     return false;
                 }
 
                 try
                 {
-                    row.WriteBool(row.PendingBool);
-                    row.LiveBool = row.PendingBool;
+                    bool wrote = row.PendingBool;
+                    row.WriteBool(wrote);
+                    bool readback = ReadBackBool(row, wrote);
+                    row.LiveBool = readback;
+                    row.PendingBool = readback;
                     row.Dirty = false;
+                    row.FlashUntil = Time.unscaledTime + 0.8f;
                     if (op != null) op.Written++;
+                    Probe("ok." + row.Key, "write " + row.Key + " 成功：写入 " + (wrote ? "true" : "false") +
+                        "，游戏回读 " + (readback ? "true" : "false") +
+                        (readback != wrote ? "（回读不一致）" : string.Empty));
                     return true;
                 }
                 catch (Exception exception)
                 {
                     PlayerLog.Once("LifeEditor.write." + row.Key, exception);
+                    Probe("fail.ex." + row.Key, "write " + row.Key + " 失败：反射写入抛异常 " + exception.GetType().Name + "（详见日志）");
                     if (op != null) op.Skipped++;
                     return false;
                 }
@@ -1121,6 +1225,8 @@ namespace Live.GUI
 
             if (row.WriteFloat == null)
             {
+                Probe("fail.nobinder." + row.Key,
+                    "write " + row.Key + " 失败：没有绑定的写入器（字段解析失败？见上面的「不存在/类型不符」日志）");
                 if (op != null) op.Skipped++;
                 return false;
             }
@@ -1129,17 +1235,74 @@ namespace Live.GUI
             try
             {
                 row.WriteFloat(value);
-                row.Pending = value;
-                row.Live = value;
+                float readback = ReadBackFloat(row, value);
+                row.Pending = readback;
+                row.Live = readback;
                 row.Dirty = false;
+                row.FlashUntil = Time.unscaledTime + 0.8f;
                 if (op != null) op.Written++;
+                Probe("ok." + row.Key, "write " + row.Key + " 成功：写入 " + Format(row, value) +
+                    "，游戏回读 " + Format(row, readback) +
+                    (Math.Abs(readback - value) > 1e-3f ? "（回读不一致：该字段可能每帧被游戏重算）" : string.Empty));
                 return true;
             }
             catch (Exception exception)
             {
                 PlayerLog.Once("LifeEditor.write." + row.Key, exception);
+                Probe("fail.ex." + row.Key, "write " + row.Key + " 失败：反射写入抛异常 " + exception.GetType().Name + "（详见日志）");
                 if (op != null) op.Skipped++;
                 return false;
+            }
+        }
+
+        /// <summary>关键路径一次性诊断：每个 key 只写一条，既不刷屏，又能证明走到哪一步。</summary>
+        private void Probe(string key, string message)
+        {
+            if (!_probeLogged.Add(key)) return;
+            PlayerLog.Info("LifeEditor: " + message);
+        }
+
+        private static string Describe(Row row)
+        {
+            return row.IsBool ? (row.PendingBool ? "true" : "false") : Format(row, row.Pending);
+        }
+
+        private static string DescribeLive(Row row)
+        {
+            try
+            {
+                if (row.IsBool) return row.ReadBool == null ? "?" : (row.ReadBool() ? "true" : "false");
+                return row.ReadFloat == null ? "?" : Format(row, row.ReadFloat());
+            }
+            catch (Exception exception)
+            {
+                PlayerLog.Once("LifeEditor.read." + row.Key, exception);
+                return "读取失败";
+            }
+        }
+
+        private static string Format(Row row, float value)
+        {
+            return value.ToString("F" + Mathf.Max(0, row.Decimals), CultureInfo.InvariantCulture) + (row.Suffix ?? string.Empty);
+        }
+
+        private static float ReadBackFloat(Row row, float fallback)
+        {
+            try { return row.ReadFloat == null ? fallback : row.ReadFloat(); }
+            catch (Exception exception)
+            {
+                PlayerLog.Once("LifeEditor.read." + row.Key, exception);
+                return fallback;
+            }
+        }
+
+        private static bool ReadBackBool(Row row, bool fallback)
+        {
+            try { return row.ReadBool == null ? fallback : row.ReadBool(); }
+            catch (Exception exception)
+            {
+                PlayerLog.Once("LifeEditor.read." + row.Key, exception);
+                return fallback;
             }
         }
 
@@ -1190,6 +1353,7 @@ namespace Live.GUI
         /// <summary>全部治疗：四肢走游戏自己的 Limb::Heal（+ Immortal 补的 bandageSlowAmount），躯干走 BodyFields.Apply。</summary>
         private void HealAll()
         {
+            Probe("action.heal_all", "工具条「全部治疗」已触发");
             if (!EnsureWritable("全部治疗")) return;
 
             Body body = SafeBody();
@@ -1230,6 +1394,7 @@ namespace Live.GUI
         /// <summary>满血：只补生命池（四肢肌肉/皮肤、脑、血容量、血氧、爪），不碰感染/出血/辐射。</summary>
         private void FullHealth()
         {
+            Probe("action.full_health", "工具条「满血」已触发");
             if (!EnsureWritable("满血")) return;
 
             Op op = new Op();
@@ -1247,6 +1412,7 @@ namespace Live.GUI
         /// <summary>清空负面：出血/血气胸/疾病/辐射病归零，四肢感染与出血与疼痛归零、infected=false，体温回 37。</summary>
         private void ClearNegative()
         {
+            Probe("action.clear_negative", "工具条「清空负面」已触发");
             if (!EnsureWritable("清空负面")) return;
 
             Op op = new Op();
@@ -1268,6 +1434,8 @@ namespace Live.GUI
         /// <summary>重置为默认：只把待写值恢复成默认值（躯干 = BodyFields 表值、肢体 = 100/0、技能 = BaseSkills），不写回。</summary>
         private void ResetDefaults()
         {
+            Probe("action.reset_defaults", "工具条「重置为默认」已触发（只改待写值，不写回）");
+            ReleaseHolds();
             int count = 0;
             string previous = _dragRow;
             _dragRow = null;
@@ -1328,6 +1496,7 @@ namespace Live.GUI
         /// <summary>工具条动作改了身体：立刻重读一遍并把未写回的行也刷新掉（动作本身就是全局覆盖）。</summary>
         private void AfterBulkWrite()
         {
+            ReleaseHolds();          // 工具条是全局覆盖：旧的单行保持值一并作废
             for (int i = 0; i < _allRows.Count; i++)
             {
                 Row row = _allRows[i];
@@ -1348,25 +1517,30 @@ namespace Live.GUI
             return gui != null && gui.Visible;
         }
 
-        private bool Clicked(Rect area, Vector2 local)
+        /// <summary>
+        /// 命中判定：area 与 point 必须来自<b>同一个坐标系</b>（内容组内就都用组内坐标，内容组外就都用屏幕坐标）。
+        /// 上一版在行内按钮上把 point 又减了一次按钮原点，Contains 永远为假 —— 整个「写回」按钮点不动。
+        /// </summary>
+        private bool Clicked(Rect area, Vector2 point)
         {
             if (GuiVisible()) return false;
             Event e = Event.current;
             if (e == null || e.type != EventType.MouseDown || e.button != 0) return false;
-            if (!area.Contains(local)) return false;
+            if (!area.Contains(point)) return false;
             if (_clickFrame == Time.frameCount) return false;
             _clickFrame = Time.frameCount;
             e.Use();
             return true;
         }
 
-        private bool Button(Rect area, string label, Vector2 local)
+        /// <summary>整块按钮：area 与 point 必须同一坐标系（见 Clicked 的说明）。</summary>
+        private bool Button(Rect area, string label, Vector2 point)
         {
-            bool hot = area.Contains(local);
+            bool hot = area.Contains(point);
             GD.Fill(area, Theme.WithAlpha(hot ? Theme.Accent : Color.black, hot ? 0.55f : 0.45f));
             GD.Border(area, hot ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f), Theme.OutlineWidth);
             GD.Text(area, label, GuiStyles.Center, Theme.Text);
-            return Clicked(area, local);
+            return Clicked(area, point);
         }
 
         private static void Dim(Rect area, string label)

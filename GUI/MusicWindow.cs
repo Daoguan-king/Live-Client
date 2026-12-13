@@ -458,28 +458,43 @@ namespace Live.GUI
         private string CurrentLyricText()
         {
             LyricSheet sheet = _module.Sheet;
-            if (sheet == null || !sheet.HasText)
-                return L.K("music_no_lyrics");
+            if (sheet == null) return L.K("music_no_lyrics");
 
-            string text = sheet.TextAt(_module.LineIndex);
-            if (string.IsNullOrEmpty(text)) text = sheet.TextAt(0);
-            return text ?? L.K("music_no_lyrics");
+            if (sheet.HasText)
+            {
+                string text = sheet.TextAt(_module.LineIndex);
+                if (string.IsNullOrEmpty(text)) text = sheet.TextAt(0);
+                return text ?? L.K("music_no_lyrics");
+            }
+
+            if (sheet.HasPlainText)
+            {
+                string[] lines = sheet.PlainText.Split('\n');
+                for (int i = 0; i < lines.Length; i++)
+                    if (!string.IsNullOrWhiteSpace(lines[i])) return lines[i].Trim();
+            }
+
+            return L.K("music_no_lyrics");
         }
 
         private string LyricInfoText()
         {
             LyricSheet sheet = _module.Sheet;
-            if (sheet == null || !sheet.HasText) return L.K("music_no_lyrics");
+            if (sheet == null || (!sheet.HasText && !sheet.HasPlainText))
+                return L.K("music_no_lyrics");
 
             string language;
-            if (sheet.UsedLanguage == Lyrics.Chinese) language = "中文";
+            if (sheet.FromEmbedded) language = L.K("music_lyrics_embedded");
+            else if (sheet.UsedLanguage == Lyrics.Chinese) language = "中文";
             else if (sheet.UsedLanguage == Lyrics.English) language = "English";
             else language = L.K("music_lyrics_generic");
 
             if (sheet.UsedFallback) language += " · " + L.K("music_lyrics_fallback");
 
             string text = L.K("music_lyrics") + "  " + language;
-            if (_module.LineIndex >= 0)
+            if (!sheet.HasText && sheet.HasPlainText)
+                text += "  ·  " + L.K("music_lyrics_no_timeline");
+            else if (_module.LineIndex >= 0)
                 text += "  ·  " + L.K("music_channel_label") + L.K(_module.Speech.StatusKey());
             return text;
         }

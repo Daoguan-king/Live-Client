@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Live.Modules.Misc.Music
 {
@@ -16,15 +17,21 @@ namespace Live.Modules.Misc.Music
     /// <summary>
     /// 一首歌的歌词表。SourcePath 只用于 UI 回显；UsedFallback 表示「当前语言没有歌词，
     /// 用了另一份」，窗口必须把这件事标出来，绝不能悄悄换语言。
+    /// PlainText 只在「找到了歌词文本但一行时间轴都没有」时非空（纯文本歌词/只有制作名单），
+    /// 窗口据此显示「无时间轴，无法逐句」，而不是谎报「无歌词」。
     /// </summary>
     internal sealed class LyricSheet
     {
         internal readonly List<LyricLine> Lines = new List<LyricLine>();
         internal string SourcePath;
-        internal string UsedLanguage;   // "zh" / "en" / ""（通用 .lrc）
+        internal string UsedLanguage;   // "zh" / "en" / ""（通用 .lrc / 内嵌）
         internal bool UsedFallback;
+        internal bool FromEmbedded;
+        internal string PlainText;
 
         internal bool HasText { get { return Lines.Count > 0; } }
+
+        internal bool HasPlainText { get { return !string.IsNullOrEmpty(PlainText); } }
 
         /// <summary>最后一个 Time &lt;= seconds 的行号；都还没到时返回 -1。二分，逐帧调用。</summary>
         internal int IndexAt(float seconds)
@@ -56,22 +63,26 @@ namespace Live.Modules.Misc.Music
     }
 
     /// <summary>
-    /// LRC / 双字段 JSON 歌词解析。纯 C#（不引用 UnityEngine），因此可以脱离游戏编译测试。
+    /// LRC / 内嵌歌词 / 双字段 JSON 歌词解析。纯 C#（不引用 UnityEngine），可脱离游戏编译测试。
     ///
     /// 支持的时间标签：
-    ///   [mm:ss]、[mm:ss.f]、[mm:ss.ff]、[mm:ss.fff]
+    ///   [mm:ss]、[mm:ss.f]、[mm:ss.ff]、[mm:ss.fff]、[mm:ss:xx]、[mm:ss.xx-1]（NetEase 的负偏移后缀）
     ///   一行多个时间标签（[00:12.00][00:15.30]同一句）——每个标签生成一条 LyricLine。
-    /// 支持的元数据标签：ti / ar / al / by / offset / length / re / ve / encoding / tool，
-    ///   其中 [offset:±毫秒] 在全部行解析完后统一叠加到时间轴上（正值=歌词整体后移）。
+    /// 支持的元数据标签：ti / ar / al / by / offset / length / re / ve / encoding / tool（另有 language 等忽略）。
     /// 增强型 LRC 的逐字标签 &lt;mm:ss.xx&gt; 会被剥掉，只保留整行文本。
+    ///
+    /// 真实曲库里的三种「不是标准 LRC」格式（都在 C:\Users\Administrator\Music 命中）：
+    ///   · NetEase JSON 行：{"t":630,"c":[{"tx":"作曲: "},{"tx":"..."}]}
+    ///   · QRC/karaoke 行：[16770,2700](16770,330,0)Take (17100,330,0)me ...
+    ///   · QQ 音乐 QRC XML：&lt;Lyric_1 LyricContent="[ti:...]\n[0,4110]Just(0,260)..." /&gt;
     ///
     /// 双语文件约定（与音频同目录、去掉音频扩展名后的 stem）：
     ///   stem.zh.lrc / stem.en.lrc            —— 各自一份
     ///   stem.lrc                             —— 通用（语言未知，不回退标记）
     ///   stem.json                            —— {"zh": "[00:12.00]...", "en": [...]}
     ///                                           值可以是 LRC 整串，也可以是「每行一个字符串」的数组。
-    /// 选择顺序：当前语言专用 → JSON 当前语言 → 通用 .lrc → 另一语言专用 → JSON 另一语言。
-    /// 只有「另一语言」这一档会置 UsedFallback，窗口据此标注。
+    /// 选择顺序：当前语言专用 → JSON 当前语言 → 通用 .lrc → 音频内嵌标签 → 另一语言专用 → JSON 另一语言。
+    /// 只有「另一语言」这一档会置 UsedFallback；内嵌歌词按脚本在同时刻双语行里挑当前语言（见 ChooseTexts）。
     /// </summary>
     internal static class Lyrics
     {
@@ -80,6 +91,20 @@ namespace Live.Modules.Misc.Music
 
         private static readonly char[] LineBreaks = { '\r', '\n' };
 
+        private static readonly Regex CreditRegex = new Regex(
+            @"^\s*(作词|作曲|编曲|制作人|监制|出品|混音|母带|录音|和声|吉他|贝斯|鼓|弦乐|人声|翻译|校对|上传|贡献|词|曲|OP|SP|LRC|Lyrics?|Composed|Arranged|Produced|Producer|Written|Music|Mixed|Mastered|Recorded|Vocals?|Guitar|Bass|Drums|Strings)(?:\s+by)?\s*[:：]",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static readonly Regex KaraokeRegex = new Regex(
+            @"^\s*\[(\d{1,9})\s*,\s*(\d{1,9})\]\s*(.*)$",
+            RegexOptions.Compiled);
+
+        private static readonly Regex KaraokeWordRegex = new Regex(
+            @"\(\s*\d+\s*,\s*\d+\s*(?:,\s*-?\d+\s*)?\)",
+            RegexOptions.Compiled);
+
+        private static readonly Regex XmlLineBreakRegex = new Regex(@"&#(?:10|13);", RegexOptions.Compiled);
+
         internal static string LanguageCode(bool chinese)
         {
             return chinese ? Chinese : English;
@@ -87,8 +112,8 @@ namespace Live.Modules.Misc.Music
 
         internal static LyricSheet Load(string audioPath, bool preferChinese)
         {
-            LyricSheet sheet = new LyricSheet();
-            if (string.IsNullOrEmpty(audioPath)) return sheet;
+            LyricSheet empty = new LyricSheet();
+            if (string.IsNullOrEmpty(audioPath)) return empty;
 
             string target = LanguageCode(preferChinese);
             string other = preferChinese ? English : Chinese;
@@ -101,83 +126,120 @@ namespace Live.Modules.Misc.Music
             }
             catch (Exception)
             {
-                return sheet;
+                return empty;
             }
 
-            // 1) 当前语言专用 .lrc
-            if (TryFile(stem + "." + target + ".lrc", target, false, sheet)) return sheet;
+            LyricSheet plain = null;
+            LyricSheet sheet;
+
+            // 1) 当前语言专用 sidecar
+            sheet = TrySidecar(stem + "." + target + ".lrc", target, false, preferChinese);
+            if (Use(sheet, ref plain)) return sheet;
 
             // 2) JSON 的当前语言字段
-            if (TryJson(stem + ".json", target, false, sheet)) return sheet;
+            sheet = TryJson(stem + ".json", target, false, preferChinese);
+            if (Use(sheet, ref plain)) return sheet;
 
-            // 3) 通用 .lrc（语言未知：不回退标记）
-            if (TryFile(stem + ".lrc", string.Empty, false, sheet)) return sheet;
+            // 3) 通用 sidecar（语言未知，不回退标记）
+            sheet = TrySidecar(stem + ".lrc", string.Empty, false, preferChinese);
+            if (Use(sheet, ref plain)) return sheet;
 
-            // 4) 另一语言专用 .lrc（回退，必须标注）
-            if (TryFile(stem + "." + other + ".lrc", other, true, sheet)) return sheet;
+            // 4) 音频内嵌标签（真实曲库的主力；同时刻双语行按脚本挑当前语言）
+            sheet = TryEmbedded(audioPath, preferChinese);
+            if (Use(sheet, ref plain)) return sheet;
 
-            // 5) JSON 的另一语言字段（回退）
-            if (TryJson(stem + ".json", other, true, sheet)) return sheet;
+            // 5) 另一语言 sidecar（回退，必须标注）
+            sheet = TrySidecar(stem + "." + other + ".lrc", other, true, preferChinese);
+            if (Use(sheet, ref plain)) return sheet;
 
-            return sheet;
+            // 6) JSON 的另一语言字段（回退）
+            sheet = TryJson(stem + ".json", other, true, preferChinese);
+            if (Use(sheet, ref plain)) return sheet;
+
+            // 7) 只有纯文本（无时间轴）：返回它，让 UI 说清楚「无法逐句」
+            return plain ?? empty;
         }
 
-        private static bool TryFile(string path, string language, bool fallback, LyricSheet into)
+        private static bool Use(LyricSheet candidate, ref LyricSheet plain)
+        {
+            if (candidate == null) return false;
+            if (candidate.HasText) return true;
+            if (plain == null && candidate.HasPlainText) plain = candidate;
+            return false;
+        }
+
+        private static LyricSheet TrySidecar(string path, string language, bool fallback, bool preferChinese)
         {
             try
             {
-                if (!File.Exists(path)) return false;
-                string text = ReadText(path);
-                LyricSheet parsed = Parse(text);
-                if (!parsed.HasText) return false;
+                if (!File.Exists(path)) return null;
+                LyricSheet parsed = Parse(ReadText(path), preferChinese);
                 parsed.SourcePath = path;
                 parsed.UsedLanguage = language;
                 parsed.UsedFallback = fallback;
-                Copy(parsed, into);
-                return true;
+                return parsed.HasText || parsed.HasPlainText ? parsed : null;
             }
             catch (Exception)
             {
-                return false;
+                return null;
             }
         }
 
-        private static bool TryJson(string path, string language, bool fallback, LyricSheet into)
+        private static LyricSheet TryJson(string path, string language, bool fallback, bool preferChinese)
         {
             try
             {
-                if (!File.Exists(path)) return false;
+                if (!File.Exists(path)) return null;
                 string json = ReadText(path);
                 string value;
-                if (!TryReadJsonField(json, language, out value) || string.IsNullOrEmpty(value)) return false;
+                if (!TryReadJsonField(json, language, out value) || string.IsNullOrEmpty(value)) return null;
 
-                LyricSheet parsed = Parse(value);
-                if (!parsed.HasText) return false;
+                LyricSheet parsed = Parse(value, preferChinese);
                 parsed.SourcePath = path;
                 parsed.UsedLanguage = language;
                 parsed.UsedFallback = fallback;
-                Copy(parsed, into);
-                return true;
+                return parsed.HasText || parsed.HasPlainText ? parsed : null;
             }
             catch (Exception)
             {
-                return false;
+                return null;
             }
         }
 
-        private static void Copy(LyricSheet from, LyricSheet to)
+        private static LyricSheet TryEmbedded(string audioPath, bool preferChinese)
         {
-            to.Lines.Clear();
-            to.Lines.AddRange(from.Lines);
-            to.SourcePath = from.SourcePath;
-            to.UsedLanguage = from.UsedLanguage;
-            to.UsedFallback = from.UsedFallback;
+            string text;
+            if (!EmbeddedLyrics.TryRead(audioPath, out text)) return null;
+
+            LyricSheet parsed = Parse(text, preferChinese);
+            parsed.SourcePath = audioPath;
+            parsed.FromEmbedded = true;
+            parsed.UsedLanguage = string.Empty;
+
+            // 内嵌歌词没有文件名语言标记；如果整份歌词的脚本与界面语言相反，标回退，
+            // 免得英文界面显示一整份中文歌词却什么都不说。
+            if (parsed.HasText)
+            {
+                bool hasCjk = false;
+                bool hasLatin = false;
+                for (int i = 0; i < parsed.Lines.Count; i++)
+                {
+                    string line = parsed.Lines[i].Text;
+                    if (HasCjk(line)) hasCjk = true;
+                    if (HasLatin(line)) hasLatin = true;
+                }
+                if (preferChinese && hasLatin && !hasCjk) parsed.UsedFallback = true;
+                else if (!preferChinese && hasCjk && !hasLatin) parsed.UsedFallback = true;
+            }
+
+            return parsed.HasText || parsed.HasPlainText ? parsed : null;
         }
+
+        // ───────────────────────────── 编码 ─────────────────────────────
 
         /// <summary>
         /// 歌词文件编码：BOM 优先（UTF-8/UTF-16），其次严格 UTF-8（坏字节会抛），
         /// 再退 GBK(936) —— 中文 .lrc 常见 GBK；最后退系统默认编码。
-        /// 严格 UTF-8 是关键：宽松解码会把 GBK 的每个坏字节换成 U+FFFD，字符串看起来「有内容」却全是乱码。
         /// </summary>
         private static string ReadText(string path)
         {
@@ -212,12 +274,19 @@ namespace Live.Modules.Misc.Music
 
         internal static LyricSheet Parse(string text)
         {
+            return Parse(text, null);
+        }
+
+        internal static LyricSheet Parse(string text, bool? preferChinese)
+        {
             LyricSheet sheet = new LyricSheet();
             if (string.IsNullOrEmpty(text)) return sheet;
 
             if (text.Length > 0 && text[0] == '\uFEFF') text = text.Substring(1);
+            text = ExtractQrcContent(text);
 
             List<LyricLine> raw = new List<LyricLine>();
+            List<string> plain = new List<string>();
             float offsetMilliseconds = 0f;
 
             string[] lines = text.Split(LineBreaks, StringSplitOptions.RemoveEmptyEntries);
@@ -225,6 +294,32 @@ namespace Live.Modules.Misc.Music
             {
                 string line = lines[i].Trim();
                 if (line.Length == 0) continue;
+
+                // NetEase JSON 行：{"t":630,"c":[{"tx":"..."}]}
+                if (line[0] == '{')
+                {
+                    float jsonTime;
+                    string jsonText;
+                    bool jsonHasTime;
+                    if (TryParseJsonLine(line, out jsonTime, out jsonText, out jsonHasTime))
+                    {
+                        if (jsonHasTime && !string.IsNullOrEmpty(jsonText) && !IsCreditOrNotice(jsonText)
+                            && !LooksLikeTitle(jsonText, jsonTime))
+                            raw.Add(new LyricLine { Time = jsonTime, Text = jsonText });
+                        continue;
+                    }
+                }
+
+                // QRC / karaoke 行：[16770,2700](16770,330,0)Take ...
+                float karaokeTime;
+                string karaokeText;
+                if (TryParseKaraokeLine(line, out karaokeTime, out karaokeText))
+                {
+                    if (!string.IsNullOrEmpty(karaokeText) && !IsCreditOrNotice(karaokeText)
+                        && !LooksLikeTitle(karaokeText, karaokeTime))
+                        raw.Add(new LyricLine { Time = karaokeTime, Text = karaokeText });
+                    continue;
+                }
 
                 List<float> times = null;
                 int pos = 0;
@@ -264,11 +359,17 @@ namespace Live.Modules.Misc.Music
                     break;   // 未知标签：不再当作时间/元数据处理
                 }
 
-                if (times == null) continue;
-                if (metadataOnly) continue;
-
                 string content = StripWordTags(line.Substring(pos)).Trim();
-                if (content.Length == 0) continue;
+
+                if (times == null)
+                {
+                    if (metadataOnly) continue;
+                    if (content.Length > 0 && !IsCreditOrNotice(content)) plain.Add(content);
+                    continue;
+                }
+
+                if (content.Length == 0 || IsCreditOrNotice(content)) continue;
+                if (times.Count > 0 && LooksLikeTitle(content, times[0])) continue;
 
                 for (int t = 0; t < times.Count; t++)
                     raw.Add(new LyricLine { Time = times[t], Text = content });
@@ -281,34 +382,263 @@ namespace Live.Modules.Misc.Music
             }
 
             raw.Sort((a, b) => a.Time.CompareTo(b.Time));
+            MergeLines(raw, preferChinese, sheet);
 
-            // 同一时间戳的多行（常见于「原文 + 译文」写在同一份 LRC 里）合并成一句，避免互相抢字幕。
-            for (int i = 0; i < raw.Count; i++)
-            {
-                LyricLine line = raw[i];
-                if (line.Time < 0f) line.Time = 0f;
-
-                if (sheet.Lines.Count > 0)
-                {
-                    LyricLine last = sheet.Lines[sheet.Lines.Count - 1];
-                    if (Math.Abs(last.Time - line.Time) <= 0.02f)
-                    {
-                        if (!string.Equals(last.Text, line.Text, StringComparison.Ordinal))
-                            last.Text = last.Text + " / " + line.Text;
-                        continue;
-                    }
-                }
-                sheet.Lines.Add(line);
-            }
+            if (sheet.Lines.Count == 0 && plain.Count > 0)
+                sheet.PlainText = JoinLimited(plain, 4000);
 
             return sheet;
         }
 
-        /// <summary>解析 [mm:ss]、[mm:ss.f]、[mm:ss.ff]、[mm:ss.fff]；不是时间标签返回 false。</summary>
+        /// <summary>
+        /// 同时间戳合并。真实曲库里 447 个文件是「原文 + 译文」同时间戳：
+        /// 当前语言是中文且同一时刻既有 CJK 又有 Latin 时只取 CJK；英文反之。
+        /// 两边脚本相同（中文+日文、英文+西语）则保留两行，用 " / " 连接，避免误删。
+        /// </summary>
+        private static void MergeLines(List<LyricLine> raw, bool? preferChinese, LyricSheet sheet)
+        {
+            int i = 0;
+            while (i < raw.Count)
+            {
+                float time = raw[i].Time;
+                List<string> texts = new List<string>(4);
+                int j = i;
+                while (j < raw.Count && Math.Abs(raw[j].Time - time) <= 0.02f)
+                {
+                    string text = raw[j].Text;
+                    if (!string.IsNullOrEmpty(text) && !texts.Contains(text)) texts.Add(text);
+                    j++;
+                }
+
+                List<string> chosen = ChooseTexts(texts, preferChinese);
+                if (chosen.Count > 0)
+                {
+                    if (time < 0f) time = 0f;
+                    sheet.Lines.Add(new LyricLine
+                    {
+                        Time = time,
+                        Text = string.Join(" / ", chosen.ToArray())
+                    });
+                }
+                i = j;
+            }
+        }
+
+        private static List<string> ChooseTexts(List<string> texts, bool? preferChinese)
+        {
+            if (preferChinese == null || texts.Count < 2) return texts;
+
+            List<string> cjk = new List<string>();
+            List<string> latin = new List<string>();
+            List<string> other = new List<string>();
+            for (int i = 0; i < texts.Count; i++)
+            {
+                string text = texts[i];
+                if (HasCjk(text)) cjk.Add(text);
+                else if (HasLatin(text)) latin.Add(text);
+                else other.Add(text);
+            }
+
+            List<string> chosen;
+            if (preferChinese.Value && cjk.Count > 0 && latin.Count > 0) chosen = cjk;
+            else if (!preferChinese.Value && latin.Count > 0 && cjk.Count > 0) chosen = latin;
+            else return texts;
+
+            chosen.AddRange(other);
+            return chosen;
+        }
+
+        private static bool HasCjk(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if ((c >= '\u3040' && c <= '\u30FF')       // 日文假名
+                    || (c >= '\u3400' && c <= '\u4DBF')    // CJK 扩展 A
+                    || (c >= '\u4E00' && c <= '\u9FFF')    // 汉字
+                    || (c >= '\uAC00' && c <= '\uD7AF')    // 韩文
+                    || (c >= '\uF900' && c <= '\uFAFF'))   // CJK 兼容
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool HasLatin(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return true;
+                if (c >= '\u00C0' && c <= '\u024F') return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 制作名单/纯音乐提示不是歌词。真实曲库 1201 行 [00:xx]作词/作曲/编曲...，
+        /// 不滤掉的话每个文件的第一句字幕都是「作词 : ...」。
+        /// </summary>
+        private static bool IsCreditOrNotice(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return true;
+            if (CreditRegex.IsMatch(text)) return true;
+
+            if (text.Length <= 120)
+            {
+                if (text.IndexOf("纯音乐", StringComparison.Ordinal) >= 0) return true;
+                if (text.IndexOf("没有填词", StringComparison.Ordinal) >= 0) return true;
+                if (text.IndexOf("instrumental", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            }
+            return false;
+        }
+
+        /// <summary>QRC 会在 0s 处放「歌名 - 歌手」标题行，不是歌词；只对开头 1 秒内、含 " - " 的长行生效。</summary>
+        private static bool LooksLikeTitle(string text, float time)
+        {
+            return time <= 1.0f && text.Length > 20
+                && text.IndexOf(" - ", StringComparison.Ordinal) > 0;
+        }
+
+        private static string JoinLimited(List<string> lines, int limit)
+        {
+            StringBuilder builder = new StringBuilder();
+            for (int i = 0; i < lines.Count; i++)
+            {
+                string line = lines[i];
+                if (string.IsNullOrEmpty(line)) continue;
+                if (builder.Length + line.Length + 1 > limit) break;
+                builder.AppendLine(line);
+            }
+            return builder.ToString().Trim();
+        }
+
+        // ───────────────────────────── QRC / JSON / karaoke ─────────────────────────────
+
+        /// <summary>QQ 音乐 QRC XML：取出 LyricContent="..."（属性里允许真实换行），做 XML 反转义。</summary>
+        private static string ExtractQrcContent(string text)
+        {
+            const string marker = "LyricContent=\"";
+            int at = text.IndexOf(marker, StringComparison.Ordinal);
+            if (at < 0) return text;
+
+            int start = at + marker.Length;
+            int end = text.IndexOf('"', start);
+            if (end < 0) return text;
+
+            string content = text.Substring(start, end - start);
+            content = XmlUnescape(content);
+            if (content.IndexOf('\n') < 0 && content.IndexOf("\\n", StringComparison.Ordinal) >= 0)
+                content = content.Replace("\\n", "\n");
+            return content;
+        }
+
+        private static string XmlUnescape(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text;
+            string value = text;
+            value = XmlLineBreakRegex.Replace(value, "\n");
+            value = value.Replace("&quot;", "\"");
+            value = value.Replace("&apos;", "'");
+            value = value.Replace("&lt;", "<");
+            value = value.Replace("&gt;", ">");
+            value = value.Replace("&amp;", "&");
+            return value;
+        }
+
+        /// <summary>NetEase JSON 行。没有 "t" 的 JSON 行也消费掉（否则会被当成纯文本歌词）。</summary>
+        private static bool TryParseJsonLine(string line, out float seconds, out string text, out bool hasTime)
+        {
+            seconds = 0f;
+            text = null;
+            hasTime = false;
+            if (string.IsNullOrEmpty(line) || line[0] != '{') return false;
+            if (line.IndexOf("\"c\"", StringComparison.Ordinal) < 0
+                && line.IndexOf("\"t\"", StringComparison.Ordinal) < 0) return false;
+
+            int timeAt = line.IndexOf("\"t\"", StringComparison.Ordinal);
+            int timeValue;
+            if (timeAt >= 0)
+            {
+                int colon = line.IndexOf(':', timeAt + 3);
+                if (colon > 0)
+                {
+                    int valueStart = SkipWhitespace(line, colon + 1);
+                    int valueEnd = valueStart;
+                    if (valueEnd < line.Length && (line[valueEnd] == '-' || line[valueEnd] == '+')) valueEnd++;
+                    while (valueEnd < line.Length && char.IsDigit(line[valueEnd])) valueEnd++;
+
+                    if (valueEnd > valueStart
+                        && int.TryParse(line.Substring(valueStart, valueEnd - valueStart),
+                            NumberStyles.Integer, CultureInfo.InvariantCulture, out timeValue))
+                    {
+                        hasTime = true;
+                        seconds = timeValue / 1000f;
+                    }
+                }
+            }
+
+            StringBuilder builder = new StringBuilder();
+            int from = 0;
+            while (true)
+            {
+                int tx = line.IndexOf("\"tx\"", from, StringComparison.Ordinal);
+                if (tx < 0) break;
+                from = tx + 4;
+
+                int colon = line.IndexOf(':', from);
+                if (colon < 0) break;
+                int quote = SkipWhitespace(line, colon + 1);
+                if (quote >= line.Length || line[quote] != '"') break;
+
+                int end;
+                string part = ReadJsonString(line, quote, out end);
+                if (part == null) break;
+                builder.Append(part);
+                from = end;
+            }
+
+            text = builder.Length == 0 ? null : builder.ToString().Trim();
+            return true;
+        }
+
+        private static bool TryParseKaraokeLine(string line, out float seconds, out string text)
+        {
+            seconds = 0f;
+            text = null;
+
+            Match match = KaraokeRegex.Match(line);
+            if (!match.Success) return false;
+
+            int start;
+            if (!int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture,
+                    out start))
+                return false;
+
+            seconds = start / 1000f;
+            string body = KaraokeWordRegex.Replace(match.Groups[3].Value, string.Empty).Trim();
+            text = body.Length == 0 ? null : body;
+            return true;
+        }
+
+        // ───────────────────────────── 标签 ─────────────────────────────
+
+        /// <summary>解析 [mm:ss]、[mm:ss.f]、[mm:ss.ff]、[mm:ss.fff]、[mm:ss:xx]、[mm:ss.xx-1]。</summary>
         internal static bool TryParseTimeTag(string tag, out float seconds)
         {
             seconds = 0f;
             if (string.IsNullOrEmpty(tag)) return false;
+
+            // NetEase 的 [00:00.00-1]：末尾 -N 是内部偏移标记，不是时间的一部分。
+            int dash = tag.LastIndexOf('-');
+            if (dash > 0 && dash < tag.Length - 1)
+            {
+                bool digits = true;
+                for (int i = dash + 1; i < tag.Length; i++)
+                    if (tag[i] < '0' || tag[i] > '9') { digits = false; break; }
+                if (digits) tag = tag.Substring(0, dash);
+            }
 
             int colon = tag.IndexOf(':');
             if (colon <= 0 || colon >= tag.Length - 1) return false;
@@ -373,6 +703,7 @@ namespace Live.Modules.Misc.Music
                 case "ve":
                 case "encoding":
                 case "tool":
+                case "language":
                     return true;
                 default:
                     return false;

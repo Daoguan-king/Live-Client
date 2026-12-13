@@ -11,7 +11,7 @@ using GD = Live.GUI.Draw;
 namespace Live.GUI
 {
     /// <summary>
-    /// 自定义规则编辑器（HUD 元素，骨架照 Live/GUI/DebugPanel.cs）：
+    /// 宏规则编辑器（HUD 元素，骨架照 Live/GUI/DebugPanel.cs）：
     ///   · 打开/关闭 = HudLayer.Register/Unregister + HudLayer.WantsInput（Plugin.SyncInputLock 随即阻断游戏输入）；
     ///   · 视觉只用 Theme 尺寸 + Draw 原语 + GuiStyles，没有第二套控件库；
     ///   · 拖动标题栏移动，位置记忆写在 custom.json 的 ui 节点（模块设置区按需求只留一个入口按钮，不能放坐标项）；

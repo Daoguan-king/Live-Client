@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using Live.Core;
 using Live.GUI;
 using Live.GUI.Hud;
@@ -72,7 +73,11 @@ namespace Live.Modules.Render
     ///       R = sqrt(max(1, radAtZero / 0.1)) / 0.3（radAtZero = 零距离剂量率，public 字段）。
     ///     水晶的剂量率是 CrystalIrradiated::Start IL_000b-0021：AddComponent&lt;RadioactiveObject&gt;()
     ///       后 radAtZero = 4 * crystalSize。⇒ 同一公式，不需要给水晶单独开参数。
-    ///     绘制：虚线圆环（虚线表示「没有硬边界」）。
+    ///     发现路径有三条（按 RadioactiveObject 实例 id 去重）：陷阱层（GetComponentInChildren）/ 水晶层（同上）/
+    ///       场景补扫 FindObjectsOfType&lt;RadioactiveObject&gt;（0.5s 一次）。第三条是必须的：陷阱层还受
+    ///       TrapRules.IsTrap 的 health / indestructible / Body / 交互物 前置门槛约束，被挡掉的桶与燃料用前两条永远发现不了。
+    ///     绘制：虚线圆环（虚线表示「没有硬边界」）+ 圆心十字（半径 20+ m 时整圈常在视野外，十字保证源头可见）。
+    ///     诊断：世界就绪后写一次性日志（来源计数 / radAtZero 区间 / 半径区间 / 跳过数），见 LogRadiationOnce。
     ///
     ///  没有可画参数的陷阱（降级 = 不画，报告里列出）：捕兽夹 BearTrap / 风扇 FanTrap / 锯片 SawbladeScript /
     ///  激光无人机 LaserDroneScript / 线圈 CoilScript / 活塞 / 弹跳板 / 铁丝网 / 玻璃碎片 / 落盖菇的菌盖
@@ -82,7 +87,7 @@ namespace Live.Modules.Render
     /// 每帧开销上界：
     ///   · 形状条数 ≤ MaxHazards(128) + 单个装置最多 3 条余量；
     ///   · 直线类每条 ≤ 1 次 Physics2D.RaycastNonAlloc，全帧预算 64 条；用完的帧直线画满射程，不再打射线；
-    ///   · 圆环类按屏幕半径 12..72 段绘制，整圈在屏幕外时直接跳过；
+    ///   · 圆环类按屏幕半径 12..72 段绘制，整圈在屏幕外时跳过圆环（圆心十字照画）；
     ///   · 射线命中缓冲与形状表复用，只有 0.5s 一次的重建往 List 里写 struct，稳态零每帧 GC。
     /// </summary>
     public sealed class KillSense : ModuleBase, IHudElement
@@ -129,9 +134,27 @@ namespace Live.Modules.Render
         private readonly List<Hazard> _hazards = new List<Hazard>();
         private readonly HashSet<int> _boundScripts = new HashSet<int>();     // 嵌套陷阱时同一脚本只绑一次
         private readonly HashSet<int> _boundRadiation = new HashSet<int>();
+
+        // 一次性诊断（每条来源各一个计数）：回答「辐射圈为什么没有」时不必再猜。
+        private bool _radiationLogged;
+        private int _radTraps;
+        private int _radCrystals;
+        private int _radScene;
+        private int _radSkipped;
+        private float _radDoseMin = float.MaxValue;
+        private float _radDoseMax;
+        private float _radRadiusMin = float.MaxValue;
+        private float _radRadiusMax;
         private float _nextScan = float.NegativeInfinity;
         private int _raysLeft = RayBudgetPerFrame;
         private int _groundMask;
+
+        // 圆环读数（「21.7m」）：半径 20+ m 的辐射圈在 10 m 高的视野里根本进不来，数字是唯一恒可见的尺度。
+        private const int LabelFontBase = 10;
+        private const float LabelWidthBase = 60f;
+        private GUIStyle _labelStyle;
+        private float _labelWidth;
+        private float _labelHeight;
 
         public KillSense()
         {
@@ -151,6 +174,7 @@ namespace Live.Modules.Render
         public override void OnEnable()
         {
             _nextScan = float.NegativeInfinity;
+            _radiationLogged = false;      // 每次启用后重新写一条诊断（排查「看不见」时第一手数据）
             EntityCache.Acquire();
             HudLayer.Register(this);
         }
@@ -187,6 +211,14 @@ namespace Live.Modules.Render
             _hazards.Clear();
             _boundScripts.Clear();
             _boundRadiation.Clear();
+            _radTraps = 0;
+            _radCrystals = 0;
+            _radScene = 0;
+            _radSkipped = 0;
+            _radDoseMin = float.MaxValue;
+            _radDoseMax = 0f;
+            _radRadiusMin = float.MaxValue;
+            _radRadiusMax = 0f;
 
             // ① 陷阱层（EntityCache.Traps 已经是「按行为判定的陷阱」，本模块只读它的 Transform）。
             List<Entity> traps = EntityCache.Traps;
@@ -198,7 +230,6 @@ namespace Live.Modules.Render
             }
 
             // ② 水晶层里带辐射效果的那些（CrystalIrradiated::Start 在运行时给水晶 AddComponent<RadioactiveObject>）。
-            //    不额外扫场景：两条快照都是 0.5s 同一节拍，桶/燃料在 Traps、辐射水晶在 Crystals。
             List<Entity> crystals = EntityCache.Crystals;
             for (int i = 0; i < crystals.Count && _hazards.Count < MaxHazards; i++)
             {
@@ -206,8 +237,23 @@ namespace Live.Modules.Render
                 if (t == null) continue;
 
                 RadioactiveObject rad = t.GetComponentInChildren<RadioactiveObject>(true);
-                if (rad != null) AddRadiation(rad);
+                if (rad != null) AddRadiation(rad, RadiationSource.Crystal);
             }
+
+            // ③ 场景补扫（0.5s 一次，只在本模块内）：辐射源不能只靠陷阱层发现 ——
+            //    TrapRules.IsTrap 还有 health / indestructible / Body / 交互物 等前置门槛，被挡掉的桶与燃料就永远画不出来
+            //    （UnityPy 组件表：radbarrel = BuildingEntity + DamagingCrate + RadioactiveObject，radAtZero 预制体值 4.25；
+            //      spentfuel = BuildingEntity + RadioactiveObject，6.0）。直接按组件类型扫，与容器/交互判定无关；
+            //    陷阱与水晶两条路径保留：它们能覆盖挂在「未激活子物体」上的组件（FindObjectsOfType 只返回激活对象）。
+            RadioactiveObject[] found = UnityEngine.Object.FindObjectsOfType<RadioactiveObject>();
+            for (int i = 0; i < found.Length; i++)
+            {
+                RadioactiveObject rad = found[i];
+                if (rad == null) continue;
+                AddRadiation(rad, RadiationSource.Scene);
+            }
+
+            LogRadiationOnce();
         }
 
         /// <summary>按「脚本 → 形状」绑定一个陷阱；同一装置可有多条（例如枪雷 + 地雷脚本）。</summary>
@@ -254,18 +300,53 @@ namespace Live.Modules.Render
             }
 
             RadioactiveObject rad = root.GetComponentInChildren<RadioactiveObject>(true);
-            if (rad != null) AddRadiation(rad);
+            if (rad != null) AddRadiation(rad, RadiationSource.Trap);
         }
 
+        /// <summary>辐射源的发现路径：只用于诊断日志，不影响几何。</summary>
+        private enum RadiationSource { Trap = 0, Crystal = 1, Scene = 2 }
+
         /// <summary>辐射等剂量线：R = sqrt(max(1, radAtZero / 0.1)) / 0.3（推导见类注释 ⑧）。</summary>
-        private void AddRadiation(RadioactiveObject rad)
+        private void AddRadiation(RadioactiveObject rad, RadiationSource source)
         {
             if (rad == null) return;
-            if (!_boundRadiation.Add(rad.GetInstanceID())) return;   // 同一实例只画一次
+            if (!_boundRadiation.Add(rad.GetInstanceID())) return;   // 同一实例只画一次（陷阱/水晶/场景三条路径会重叠）
 
-            float radius = RadiationRadius(rad.radAtZero);
-            if (radius <= 0.05f || _hazards.Count >= MaxHazards) return;
+            float dose = rad.radAtZero;
+            if (dose < _radDoseMin) _radDoseMin = dose;
+            if (dose > _radDoseMax) _radDoseMax = dose;
+
+            if (source == RadiationSource.Trap) _radTraps++;
+            else if (source == RadiationSource.Crystal) _radCrystals++;
+            else _radScene++;
+
+            float radius = RadiationRadius(dose);
+            if (radius <= 0.05f || _hazards.Count >= MaxHazards) { _radSkipped++; return; }
+            if (radius < _radRadiusMin) _radRadiusMin = radius;
+            if (radius > _radRadiusMax) _radRadiusMax = radius;
+
             _hazards.Add(Circle(Kind.Radiation, rad.transform, radius));
+        }
+
+        /// <summary>
+        /// 一次性诊断：世界就绪且本模块至少收到过一条形状后写一行日志，回答「辐射圈为什么没有/有多远」——
+        /// 三个来源各多少、被跳过的（radAtZero ≤ 0.1，游戏本身不结算）、radAtZero 与半径的区间。
+        /// 同一会话只写一次（OnEnable 复位）；世界还没加载完（一条形状都没有）时留到下一拍。
+        /// </summary>
+        private void LogRadiationOnce()
+        {
+            if (_radiationLogged) return;
+            int total = _radTraps + _radCrystals + _radScene;
+            if (total == 0 && _hazards.Count == 0) return;
+            _radiationLogged = true;
+
+            string dose = total == 0 ? "-" : _radDoseMin.ToString("0.###") + ".." + _radDoseMax.ToString("0.###");
+            string radius = _radRadiusMax <= 0f
+                ? "-"
+                : _radRadiusMin.ToString("0.0") + ".." + _radRadiusMax.ToString("0.0");
+            RenderLog.Info("KillSense 辐射源 " + total + "（陷阱层 " + _radTraps + " / 水晶层 " + _radCrystals +
+                           " / 场景补扫 " + _radScene + "，跳过 " + _radSkipped + "）；radAtZero " + dose +
+                           "；等剂量线半径 " + radius + " m；形状合计 " + _hazards.Count);
         }
 
         private static float RadiationRadius(float radAtZero)
@@ -321,6 +402,11 @@ namespace Live.Modules.Render
             float width = Mathf.Max(1f, _width.ValueF * Theme.Scale);
             Color color = _color.Value;
             Matrix4x4 saved = UGUI.matrix;
+
+            int font = Mathf.Max(6, Mathf.RoundToInt(LabelFontBase * Theme.Scale));
+            _labelStyle = GuiStyles.Get(TextAnchor.MiddleCenter, font);
+            _labelWidth = LabelWidthBase * Theme.Scale;
+            _labelHeight = GuiStyles.LineHeightFor(font);
 
             try
             {
@@ -473,15 +559,40 @@ namespace Live.Modules.Render
         /// 游戏是 2D 正交视角，这也是 Trajectories.DrawRing / WorldProject.HalfCellPixels 的同一做法）。
         /// 段数随屏幕半径走（12..72），屏幕外整圈跳过；虚线用于没有硬边界的辐射等剂量线。
         /// </summary>
-        private static void DrawRing(Vector2 center, float radius, bool dashed,
-                                     Color color, float width, Camera cam, Matrix4x4 saved)
+        private void DrawRing(Vector2 center, float radius, bool dashed,
+                              Color color, float width, Camera cam, Matrix4x4 saved)
         {
             if (radius <= 0.05f) return;
             if (!WorldProject.TryProject(cam, center, out Vector2 c)) return;
+
+            // 主相机是正交 size 5（画面高 10 m），而辐射等剂量线半径 21.7 m / 25.8 m —— 站在桶边上时整圈落在视野外，
+            // 以前就表现为「什么都没画」。所以圆心标记与读数画在整圈裁剪之前：源头永远可见，尺度写成数字。
+            float cross = Mathf.Max(3f, 4f * Theme.Scale);
+            DrawScreenSegment(new Vector2(c.x - cross, c.y), new Vector2(c.x + cross, c.y), width, color, saved);
+            DrawScreenSegment(new Vector2(c.x, c.y - cross), new Vector2(c.x, c.y + cross), width, color, saved);
+
+            if (_labelStyle != null)
+            {
+                string text = radius.ToString("0.#", CultureInfo.InvariantCulture) + "m";
+                GD.Text(new Rect(c.x - _labelWidth * 0.5f, c.y + cross + 1f, _labelWidth, _labelHeight),
+                        text, _labelStyle, color);
+            }
+
             if (!WorldProject.TryProject(cam, center + new Vector2(radius, 0f), out Vector2 edge)) return;
 
             float r = Vector2.Distance(c, edge);
             if (r < 2f) return;
+
+            // 斜向短线（≤3 m）：圈在视野外时也能看出「这里在往外辐射」，而不是只有一个孤立的十字。
+            float ppm = r / radius;
+            float tick = Mathf.Min(radius, 3f) * ppm;
+            for (int k = 0; k < 4; k++)
+            {
+                float a = (45f + 90f * k) * Mathf.Deg2Rad;
+                Vector2 dir = new Vector2(Mathf.Cos(a), Mathf.Sin(a));
+                DrawScreenSegment(c + dir * (cross + 1f), c + dir * (cross + 1f + tick), width, color, saved);
+            }
+
             if (c.x + r < 0f || c.x - r > Screen.width || c.y + r < 0f || c.y - r > Screen.height) return;
 
             int segments = Mathf.Clamp(Mathf.RoundToInt(r * 6.2831853f / 12f), 12, 72);

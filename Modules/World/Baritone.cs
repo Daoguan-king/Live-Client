@@ -44,6 +44,13 @@ namespace Live.Modules.World.Path
         private readonly BoolSetting _allowFall;
         private readonly BoolSetting _allowClimb;
         private readonly BoolSetting _allowWater;
+
+        /// <summary>允许把岩浆/炽热方块（36 heatedrock / 39 mantle）当通路：默认关（那是持续灼烧，不是水）。</summary>
+        private readonly BoolSetting _allowLava;
+
+        /// <summary>岩浆格代价倍率（只在 <see cref="_allowLava"/> 打开时生效）：1 = 与普通游泳同价。</summary>
+        private readonly SliderSetting _costLava;
+
         private readonly BoolSetting _allowDiagonal;
         /// <summary>允许「挖开一格」作为通路（只算路与标记，绝不替你挖）。</summary>
         private readonly BoolSetting _allowBreak;
@@ -307,6 +314,8 @@ namespace Live.Modules.World.Path
             _allowFall = Add(new BoolSetting("allowFall", L.K("baritone_allow_fall"), true));
             _allowClimb = Add(new BoolSetting("allowClimb", L.K("baritone_allow_climb"), true));
             _allowWater = Add(new BoolSetting("allowWater", L.K("baritone_allow_water"), true));
+            _allowLava = Add(new BoolSetting("allowLava", L.K("baritone_allow_lava"), false));
+            _costLava = Add(new SliderSetting("costLava", L.K("baritone_cost_lava"), 20f, 1f, 100f, 1));
             _allowDiagonal = Add(new BoolSetting("allowDiagonal", L.K("baritone_allow_diagonal"), false));
             // 默认关闭 = 等价 Baritone 关闭 mining；开了也只是「路径上标出要挖的格」，不会真的挖。
             _allowBreak = Add(new BoolSetting("allowBreak", L.K("baritone_allow_breaking"), false));
@@ -540,6 +549,10 @@ namespace Live.Modules.World.Path
             costs.AllowFall = _allowFall.Value;
             costs.AllowClimb = _allowClimb.Value;
             costs.AllowSwim = _allowWater.Value;      // 契约里叫 AllowSwim；设置项按用户语言叫「涉水」
+            // 岩浆是硬闸门（GamePathWorld.IsLava：液体 id 6 或本格/脚底是 hot 方块），不是水；
+            // 打开时按倍率加价，仍能绕开水/血/redsludge 的原行为。
+            costs.AllowLava = _allowLava.Value;
+            costs.LavaCostMult = Mathf.Max(1f, _costLava.ValueF);
             costs.AllowDiagonal = _allowDiagonal.Value;
             costs.AllowBreak = _allowBreak.Value;
             costs.MaxFall = (int)_maxFall.Value;

@@ -220,6 +220,15 @@ namespace Live.Modules.Misc
 
             public bool SupportsDurability => true;
 
+            /// <summary>数量行：默认值就是模块设置里的 count（玩家在窗口里还能改 1-10）。</summary>
+            public bool SupportsCount => true;
+
+            public int DefaultCount => Mathf.Clamp(Mathf.RoundToInt(_owner._count.ValueF), 1, 10);
+
+            public bool SupportsPlacement => true;
+
+            public string ConfirmText => L.K("confirm");
+
             /// <summary>窗口分类行 = wiki 的 10 个分类；顺序与 CategoryPicker 的两级下拉完全一致。</summary>
             public IReadOnlyList<PickerCategory> Categories
             {
@@ -315,8 +324,8 @@ namespace Live.Modules.Misc
 
             public IReadOnlyList<PickerPick> Picks => _owner._picks;
 
-            /// <summary>添加一行：数量取模块当前的 count（沿用旧设置，玩家不必在面板里再填一遍）。</summary>
-            public string Add(string id, int durability)
+            /// <summary>添加一行：数量取窗口里的数量行（打开时默认 = 模块设置里的 count）。</summary>
+            public string Add(string id, int durability, int count)
             {
                 if (!_owner.Enabled) return L.K("spawnitem_disabled");
                 if (string.IsNullOrEmpty(id)) return L.K("picker_no_selection");
@@ -329,7 +338,7 @@ namespace Live.Modules.Misc
                     Id = entry.Id,
                     Display = entry.Display,
                     Durability = Mathf.Clamp(durability, 0, 100),
-                    Count = Mathf.Clamp(Mathf.RoundToInt(_owner._count.ValueF), 1, 10)
+                    Count = Mathf.Clamp(count, 1, 10)
                 });
                 return string.Empty;
             }

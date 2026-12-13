@@ -50,7 +50,21 @@ namespace Live.GUI
     {
         string Title { get; }
         int Revision { get; }
+
+        /// <summary>耐久滑条（0-100）是否出现：只有物品有耐久。</summary>
         bool SupportsDurability { get; }
+
+        /// <summary>数量行（1-10）是否出现：生成型数据源要，名单型数据源（大扫除）不要。</summary>
+        bool SupportsCount { get; }
+
+        /// <summary>数量行的默认值（来自模块设置项；窗口打开时取一次，玩家在窗口里可改）。</summary>
+        int DefaultCount { get; }
+
+        /// <summary>「到指针 / 放置模式」是否出现：只有能就地生成的数据源需要。</summary>
+        bool SupportsPlacement { get; }
+
+        /// <summary>「确认」按钮的文字（生成型 = 确认，名单型 = 完成）。</summary>
+        string ConfirmText { get; }
 
         /// <summary>
         /// 分类筛选的选项（null 或空 = 数据源没有分类，窗口不画分类行）。
@@ -62,7 +76,8 @@ namespace Live.GUI
         void Search(string query, string category, List<PickerEntry> results);
         string[] Details(string id);
         IReadOnlyList<PickerPick> Picks { get; }
-        string Add(string id, int durability);
+        /// <summary>加一行：count 是窗口里的数量（1-10），durability 是窗口里的耐久百分比。</summary>
+        string Add(string id, int durability, int count);
         void Remove(int index);
         string Confirm(Vector2? target);
     }
@@ -94,6 +109,9 @@ namespace Live.GUI
 
         /// <summary>条目上限：搜索再宽也不许画出 400 行以上，否则滚轮/命中判定都会卡。</summary>
         private const int MaxEntries = 400;
+
+        /// <summary>数量行的取值范围（与模块设置项的 1-10 一致）。</summary>
+        private const int MaxCount = 10;
 
         /// <summary>明细折行后的最大行数（防一条超长描述把缓存撑爆）。</summary>
         private const int MaxDetailLines = 96;
@@ -152,6 +170,15 @@ namespace Live.GUI
         private string _durabilityText = "100";
         private bool _durabilityFocus;
 
+        /// <summary>数量（1..MaxCount）：窗口自己的值，打开时取数据源的 DefaultCount，确认/放置按它生成。</summary>
+        private int _count = 1;
+        private bool _dragCount;
+
+        // ── 滚动条拖拽（三个列表各一条：0 = 条目，1 = 明细，2 = 已添加）──
+        private const int ScrollNone = -1;
+        private int _dragScroll = ScrollNone;
+        private float _dragScrollGrab;
+
         /// <summary>
         /// 放置模式：点「到指针」进入 —— 窗口整体半透明，下一次落在窗口外的左键点击就地在鼠标世界坐标生成，
         /// 不必再按「确认」。右键 / Esc 退出；已添加列表为空时自动退出（见 Place）。
@@ -181,6 +208,9 @@ namespace Live.GUI
             internal Rect List;
             internal Rect Hint;
             internal Rect Details;
+            internal Rect CountLabel;
+            internal Rect CountTrack;
+            internal Rect CountValue;
             internal Rect DurabilityLabel;
             internal Rect DurabilityTrack;
             internal Rect DurabilityField;
@@ -191,6 +221,8 @@ namespace Live.GUI
             internal Rect ToCursor;
             internal Rect Confirm;
             internal bool HasDurability;
+            internal bool HasCount;
+            internal bool HasPlacement;
         }
 
         internal PickerWindow(string id, IPickerSource source)
@@ -237,6 +269,9 @@ namespace Live.GUI
                 _addedScroll = 0;
                 _pickIndex = -1;
                 _placing = false;
+                _dragScroll = ScrollNone;
+                _dragCount = false;
+                _count = DefaultCount();
                 _dragging = false;
                 _resizing = false;
                 _dragDurability = false;
@@ -267,6 +302,8 @@ namespace Live.GUI
             _dragging = false;
             _resizing = false;
             _dragDurability = false;
+            _dragCount = false;
+            _dragScroll = ScrollNone;
             _placing = false;
             _searchFocus = false;
             _durabilityFocus = false;
@@ -394,14 +431,27 @@ namespace Live.GUI
             float addWidth = Mathf.Max(80f * Theme.Scale, rightWidth * 0.42f);
             float fieldWidth = Mathf.Min(rightWidth - addWidth - pad, 84f * Theme.Scale);
 
+            r.HasCount = _source.SupportsCount;
             r.HasDurability = _source.SupportsDurability;
+            r.HasPlacement = _source.SupportsPlacement;
+
+            float valueWidth = 46f * Theme.Scale;
+            float trackHeight = Mathf.Max(2f, Theme.ScrollTrackWidth * 1.5f);
+
+            // 数量行在耐久上面一行（玩家要求的位置）；两者都是「标签 + 滑条 + 读数」同一种行。
+            if (r.HasCount)
+            {
+                float countLabelWidth = SliderLabelWidth(L.K("picker_count"), rightWidth, pad);
+                r.CountLabel = new Rect(rightX, y, Mathf.Max(1f, countLabelWidth), row);
+                r.CountTrack = new Rect(rightX + countLabelWidth, y + (row - trackHeight) * 0.5f,
+                    Mathf.Max(1f, rightWidth - countLabelWidth - valueWidth - pad * 2f), trackHeight);
+                r.CountValue = new Rect(r.CountTrack.xMax + pad, y, Mathf.Max(1f, valueWidth), row);
+                y += row + pad * 0.5f;
+            }
+
             if (r.HasDurability)
             {
-                // 第一行：标签 + 滑条 + 百分比读数；第二行：数值输入框 + 添加。
-                float labelWidth = Mathf.Min(rightWidth * 0.45f,
-                    GD.Measure(L.K("picker_durability"), GuiStyles.Left).x + pad * 2f);
-                float valueWidth = 46f * Theme.Scale;
-                float trackHeight = Mathf.Max(2f, Theme.ScrollTrackWidth * 1.5f);
+                float labelWidth = SliderLabelWidth(L.K("picker_durability"), rightWidth, pad);
 
                 r.DurabilityLabel = new Rect(rightX, y, Mathf.Max(1f, labelWidth), row);
                 r.DurabilityTrack = new Rect(rightX + labelWidth, y + (row - trackHeight) * 0.5f,
@@ -424,9 +474,18 @@ namespace Live.GUI
             r.Added = new Rect(rightX, addedTop, rightWidth, Mathf.Max(row, r.Delete.y - pad - addedTop));
 
             float bottomY = _y + height - pad - button;
-            float half = Mathf.Max(1f, (innerWidth - pad) * 0.5f);
-            r.ToCursor = new Rect(left, bottomY, half, button);
-            r.Confirm = new Rect(left + half + pad, bottomY, Mathf.Max(1f, innerWidth - half - pad), button);
+            if (r.HasPlacement)
+            {
+                float half = Mathf.Max(1f, (innerWidth - pad) * 0.5f);
+                r.ToCursor = new Rect(left, bottomY, half, button);
+                r.Confirm = new Rect(left + half + pad, bottomY, Mathf.Max(1f, innerWidth - half - pad), button);
+            }
+            else
+            {
+                // 名单型数据源没有「就地生成」：不画「到指针」，「确认」占满整行（文字由数据源给，通常是「完成」）。
+                r.ToCursor = new Rect(0f, 0f, 0f, 0f);
+                r.Confirm = new Rect(left, bottomY, innerWidth, button);
+            }
 
             if (_placing) r.Hint = new Rect(left, bottomY - pad - row, innerWidth, row);
 
@@ -481,6 +540,10 @@ namespace Live.GUI
 
             return rows * height + (rows - 1) * gap + pad;
         }
+
+        /// <summary>滑条行的标签宽：文字宽 + 两侧留白，最多占右栏 45%（与旧耐久行同一比例）。</summary>
+        private static float SliderLabelWidth(string text, float rightWidth, float pad)
+            => Mathf.Min(rightWidth * 0.45f, GD.Measure(text, GuiStyles.Left).x + pad * 2f);
 
         private IReadOnlyList<PickerCategory> Categories()
         {
@@ -549,7 +612,9 @@ namespace Live.GUI
             PaintList(r);
             PaintDetails(r);
 
-            // 耐久滑条只在数据源声明了耐久时出现；「添加」按钮永远在（刷生物没有耐久，但必须有添加）。
+            // 数量行在耐久上面一行；耐久滑条只在数据源声明了耐久时出现；
+            // 「添加」按钮永远在（刷生物没有耐久，但必须有添加）。
+            if (r.HasCount) PaintCount(r);
             if (r.HasDurability) PaintDurability(r);
             if (Button(r.Add, L.K("picker_add"))) AddCurrent();
 
@@ -557,13 +622,42 @@ namespace Live.GUI
 
             if (Button(r.Delete, L.K("picker_delete"))) RemovePick(_pickIndex);
 
-            if (Button(r.ToCursor, L.K("picker_to_cursor"), _placing)) TogglePlacement();
+            if (r.HasPlacement && Button(r.ToCursor, L.K("picker_to_cursor"), _placing)) TogglePlacement();
 
-            if (Button(r.Confirm, L.K("confirm"))) Confirm();
+            if (Button(r.Confirm, ConfirmText())) Confirm();
+            if (!_open) return;      // 「完成」关掉面板后本帧不再画剩下的东西
 
             if (_placing) Text(r.Hint, L.K("picker_place_hint"), GuiStyles.Left, Theme.Enabled);
 
             HandleDragAndResize(r);
+        }
+
+        /// <summary>数量行的初始值：数据源给的模块设置值（1-10），异常/越界一律钳进来。</summary>
+        private int DefaultCount()
+        {
+            int value;
+            try { value = _source.DefaultCount; }
+            catch (Exception exception)
+            {
+                LogOnce(exception);
+                value = 1;
+            }
+            return Mathf.Clamp(value, 1, MaxCount);
+        }
+
+        /// <summary>「确认」按钮文字由数据源给（生成型 = 确认，名单型 = 完成）；取不到就退回旧键。</summary>
+        private string ConfirmText()
+        {
+            try
+            {
+                string text = _source.ConfirmText;
+                return string.IsNullOrEmpty(text) ? L.K("confirm") : text;
+            }
+            catch (Exception exception)
+            {
+                LogOnce(exception);
+                return L.K("confirm");
+            }
         }
 
         private string SafeTitle()
@@ -634,6 +728,10 @@ namespace Live.GUI
             int count = _filtered.Count;
             int maxScroll = Mathf.Max(0, count - visible);
             _listScroll = Mathf.Clamp(_listScroll, 0, maxScroll);
+            HandleScrollBar(r.List, 0, count, visible, ref _listScroll);
+
+            // 有滚动条时行宽让出抓取带：行点击和滑块点击各占各的像素。
+            float rowWidth = Mathf.Max(1f, r.List.width - (maxScroll > 0 ? ScrollZone : 0f));
 
             if (count == 0)
             {
@@ -650,7 +748,7 @@ namespace Live.GUI
                     PickerEntry entry = _filtered[index];
                     if (entry == null) continue;
 
-                    Rect line = new Rect(r.List.x, r.List.y + i * row, r.List.width, row);
+                    Rect line = new Rect(r.List.x, r.List.y + i * row, rowWidth, row);
                     bool selected = _selectedId != null && string.Equals(entry.Id, _selectedId, StringComparison.Ordinal);
                     bool hot = line.Contains(_mouse);
 
@@ -668,7 +766,7 @@ namespace Live.GUI
                 }
             }
 
-            if (count > visible) DrawScrollBar(r.List, _listScroll, count - visible);
+            if (count > visible) DrawScrollBar(r.List, _listScroll, count - visible, 0);
 
             Event e = Event.current;
             if (e != null && e.type == EventType.ScrollWheel && r.List.Contains(_mouse) && maxScroll > 0)
@@ -694,6 +792,7 @@ namespace Live.GUI
             int visible = Mathf.Max(1, Mathf.FloorToInt((r.Details.height - Theme.Padding * 2f) / Mathf.Max(1f, row)));
             int maxScroll = Mathf.Max(0, lineCount - visible);
             _detailScroll = Mathf.Clamp(_detailScroll, 0, maxScroll);
+            HandleScrollBar(r.Details, 1, lineCount, visible, ref _detailScroll);
 
             if (lineCount == 0)
             {
@@ -725,7 +824,7 @@ namespace Live.GUI
                     UGUI.EndGroup();
                 }
 
-                if (lineCount > visible) DrawScrollBar(r.Details, _detailScroll, lineCount - visible);
+                if (lineCount > visible) DrawScrollBar(r.Details, _detailScroll, lineCount - visible, 1);
             }
 
             Event e = Event.current;
@@ -736,6 +835,26 @@ namespace Live.GUI
                 _detailScroll = Mathf.Clamp(_detailScroll + dir, 0, maxScroll);
                 e.Use();
             }
+        }
+
+        /// <summary>数量行：与耐久同一种「标签 + 滑条 + 读数」，但只取 1..MaxCount 的整数。</summary>
+        private void PaintCount(Rects r)
+        {
+            Text(r.CountLabel, L.K("picker_count"), GuiStyles.Left, Theme.TextDim);
+
+            float t = MaxCount <= 1 ? 0f : Mathf.Clamp01((_count - 1f) / (MaxCount - 1f));
+            Fill(r.CountTrack, Theme.WithAlpha(Color.black, 0.55f));
+            Fill(new Rect(r.CountTrack.x, r.CountTrack.y, r.CountTrack.width * t, r.CountTrack.height),
+                Theme.WithAlpha(Theme.Accent, 0.85f));
+
+            float knobWidth = Mathf.Max(2f, Theme.ScrollTrackWidth);
+            Fill(new Rect(r.CountTrack.x + r.CountTrack.width * t - knobWidth * 0.5f,
+                    r.CountTrack.y - r.CountTrack.height * 0.4f, knobWidth, r.CountTrack.height * 1.8f),
+                Color.white);
+
+            HandleSliderDrag(ref _dragCount, r.CountTrack, true);
+
+            Text(r.CountValue, _count.ToString(), GuiStyles.Right, Theme.Text);
         }
 
         private void PaintDurability(Rects r)
@@ -754,7 +873,7 @@ namespace Live.GUI
                     r.DurabilityTrack.y - r.DurabilityTrack.height * 0.4f, knobWidth, r.DurabilityTrack.height * 1.8f),
                 Color.white);
 
-            HandleDurabilityDrag(r.DurabilityTrack);
+            HandleSliderDrag(ref _dragDurability, r.DurabilityTrack, false);
 
             Text(r.DurabilityValue, Mathf.RoundToInt(_durability) + "%", GuiStyles.Right, Theme.Text);
 
@@ -785,6 +904,10 @@ namespace Live.GUI
             int maxScroll = Mathf.Max(0, count - visible);
             _addedScroll = Mathf.Clamp(_addedScroll, 0, maxScroll);
             _pickIndex = count == 0 ? -1 : Mathf.Clamp(_pickIndex, -1, count - 1);
+            HandleScrollBar(r.Added, 2, count, visible, ref _addedScroll);
+
+            // 行与行尾的 × 都让出滚动条抓取带（否则溢出时的 × 会被滑块抢走）。
+            float rowWidth = Mathf.Max(1f, r.Added.width - (maxScroll > 0 ? ScrollZone : 0f));
 
             if (count == 0)
             {
@@ -801,7 +924,7 @@ namespace Live.GUI
                     PickerPick pick = picks[index];
                     if (pick == null) continue;
 
-                    Rect line = new Rect(r.Added.x, r.Added.y + i * row, r.Added.width, row);
+                    Rect line = new Rect(r.Added.x, r.Added.y + i * row, rowWidth, row);
                     Rect remove = new Rect(line.xMax - row, line.y, row, row);
                     Rect label = new Rect(line.x, line.y, Mathf.Max(0f, line.width - row), row);
                     bool selected = index == _pickIndex;
@@ -827,7 +950,7 @@ namespace Live.GUI
                 }
             }
 
-            if (count > visible) DrawScrollBar(r.Added, _addedScroll, count - visible);
+            if (count > visible) DrawScrollBar(r.Added, _addedScroll, count - visible, 2);
 
             Event e = Event.current;
             if (e != null && e.type == EventType.ScrollWheel && r.Added.Contains(_mouse) && maxScroll > 0)
@@ -870,17 +993,93 @@ namespace Live.GUI
             GD.Border(ghost, Theme.WithAlpha(Theme.Accent, 0.6f), Theme.OutlineWidth);
         }
 
-        private void DrawScrollBar(Rect area, int scroll, int maxScroll)
+        /// <summary>
+        /// 滚动条的抓取带宽：可见轨道只有 2px（Wurst 风格），但命中/行裁剪按这个宽度算，
+        /// 这样「细轨道也抓得住」且行点击不会吃掉滚动条的像素。
+        /// </summary>
+        private static float ScrollZone => Mathf.Max(Theme.ScrollTrackWidth, 8f * Theme.Scale);
+
+        /// <summary>
+        /// 滚动条几何：轨道宽度固定（Theme.ScrollTrackWidth），滑块高按可见比例、至少 RowHeight*0.8。
+        /// 绘制与命中判定共用这一份，避免「看见的滑块抓不住」。
+        /// </summary>
+        private static void ScrollBarGeometry(Rect area, int maxScroll, int scroll,
+            out Rect track, out Rect thumb, out float span)
         {
             float trackWidth = Theme.ScrollTrackWidth;
-            float x = area.xMax - trackWidth;
-            Fill(new Rect(x, area.y, trackWidth, area.height), Theme.WithAlpha(Color.black, 0.35f));
+            track = new Rect(area.xMax - trackWidth, area.y, trackWidth, area.height);
 
-            float ratio = maxScroll <= 0 ? 1f : 1f / (maxScroll + 1f);
-            float thumbHeight = Mathf.Max(Theme.RowHeight * 0.8f, area.height * ratio);
-            float t = maxScroll <= 0 ? 0f : Mathf.Clamp01((float)scroll / maxScroll);
-            Fill(new Rect(x, area.y + (area.height - thumbHeight) * t, trackWidth, thumbHeight),
-                Theme.WithAlpha(Theme.Accent, 0.85f));
+            float ratio = 1f / (maxScroll + 1f);
+            float thumbHeight = Mathf.Min(area.height,
+                Mathf.Max(Theme.RowHeight * 0.8f, area.height * ratio));
+            span = Mathf.Max(1f, area.height - thumbHeight);
+            float t = Mathf.Clamp01((float)scroll / Mathf.Max(1, maxScroll));
+            thumb = new Rect(track.x, area.y + span * t, trackWidth, thumbHeight);
+        }
+
+        /// <summary>
+        /// 滚动条交互：按住滑块即跟随（跨帧、越界钳制到 0..maxScroll），点轨道空白处翻一页。
+        /// 命中区在轨道左侧放宽一点（2px 的轨道单靠像素抓不住），并且在行点击之前处理 ——
+        /// 贴着右边缘的点击算滚动条，不会顺带选中一行。滚轮不在里处理（各列表自己按同一设置走）。
+        /// </summary>
+        private void HandleScrollBar(Rect area, int which, int count, int visible, ref int scroll)
+        {
+            int maxScroll = Mathf.Max(0, count - visible);
+            if (maxScroll <= 0)
+            {
+                if (_dragScroll == which) _dragScroll = ScrollNone;
+                return;
+            }
+
+            Rect track;
+            Rect thumb;
+            float span;
+            ScrollBarGeometry(area, maxScroll, scroll, out track, out thumb, out span);
+
+            Event e = Event.current;
+            if (e == null) return;
+
+            if (_dragScroll == which)
+            {
+                if (e.type == EventType.MouseUp) { _dragScroll = ScrollNone; return; }
+                if (e.type == EventType.MouseDrag || e.type == EventType.MouseDown)
+                {
+                    float t = Mathf.Clamp01((_mouse.y - _dragScrollGrab - area.y) / Mathf.Max(1f, span));
+                    scroll = Mathf.Clamp(Mathf.RoundToInt(t * maxScroll), 0, maxScroll);
+                    e.Use();
+                }
+                return;
+            }
+
+            if (e.type != EventType.MouseDown || e.button != 0) return;
+
+            // 抓取带比可见轨道宽（见 ScrollZone）：列表行已经按这个宽度裁短，所以不会和行点击抢像素。
+            float zone = ScrollZone;
+            Rect hit = new Rect(area.xMax - zone, area.y, zone, area.height);
+            if (!hit.Contains(_mouse)) return;
+
+            Rect thumbHit = new Rect(area.xMax - zone, thumb.y, zone, thumb.height);
+            if (thumbHit.Contains(_mouse))
+            {
+                _dragScroll = which;
+                _dragScrollGrab = _mouse.y - thumb.y;
+                e.Use();
+                return;
+            }
+
+            int page = Mathf.Max(1, visible);
+            scroll = Mathf.Clamp(_mouse.y < thumb.y ? scroll - page : scroll + page, 0, maxScroll);
+            e.Use();
+        }
+
+        private void DrawScrollBar(Rect area, int scroll, int maxScroll, int which)
+        {
+            Rect track;
+            Rect thumb;
+            ScrollBarGeometry(area, maxScroll, scroll, out track, out thumb, out _);
+
+            Fill(track, Theme.WithAlpha(Color.black, 0.35f));
+            Fill(thumb, Theme.WithAlpha(Theme.Accent, _dragScroll == which ? 1f : 0.85f));
         }
 
         private bool Button(Rect area, string label, bool toggled = false)
@@ -1062,7 +1261,7 @@ namespace Live.GUI
         {
             // 没选中条目也照样问数据源：拒绝文案（picker_no_selection）由它给，窗口不自己编一句。
             string message;
-            try { message = _source.Add(_selectedId, Mathf.RoundToInt(_durability)); }
+            try { message = _source.Add(_selectedId, Mathf.RoundToInt(_durability), _count); }
             catch (Exception exception)
             {
                 LogOnce(exception);
@@ -1099,7 +1298,25 @@ namespace Live.GUI
                 message = exception.Message;
             }
 
-            if (!string.IsNullOrEmpty(message)) Notifications.Show(message, false);
+            if (!string.IsNullOrEmpty(message))
+            {
+                Notifications.Show(message, false);
+                return;
+            }
+
+            // 名单型数据源（没有就地生成）的「完成」没有可执行动作：关掉面板才是它该做的事。
+            if (!PlacementSupported()) Close();
+        }
+
+        /// <summary>数据源是否支持放置模式（异常一律当作不支持：宁可少一个按钮，也别让面板出错）。</summary>
+        private bool PlacementSupported()
+        {
+            try { return _source.SupportsPlacement; }
+            catch (Exception exception)
+            {
+                LogOnce(exception);
+                return true;
+            }
         }
 
         /// <summary>「到指针」= 放置模式开关（进入前要求已添加列表非空，否则点世界什么都不会出现）。</summary>
@@ -1194,18 +1411,21 @@ namespace Live.GUI
             return true;
         }
 
-        /// <summary>滑条拖拽：指针移出窗口也要能继续拖，所以状态记在这里而不是靠 IMGUI 热区。</summary>
-        private void HandleDurabilityDrag(Rect track)
+        /// <summary>
+        /// 滑条拖拽（数量 / 耐久共用）：指针移出窗口也要能继续拖，所以状态记在字段里而不是靠 IMGUI 热区。
+        /// 命中区上下各放宽一份轨道高（细轨道抓不住）。
+        /// </summary>
+        private void HandleSliderDrag(ref bool dragging, Rect track, bool count)
         {
             Event e = Event.current;
             if (e == null) return;
 
-            if (_dragDurability)
+            if (dragging)
             {
-                if (e.type == EventType.MouseUp) { _dragDurability = false; return; }
+                if (e.type == EventType.MouseUp) { dragging = false; return; }
                 if (e.type == EventType.MouseDrag || e.type == EventType.MouseDown)
                 {
-                    SetDurability(Mathf.Clamp01((_mouse.x - track.x) / Mathf.Max(1f, track.width)) * 100f);
+                    ApplySlider(count, Mathf.Clamp01((_mouse.x - track.x) / Mathf.Max(1f, track.width)));
                     e.Use();
                 }
                 return;
@@ -1216,9 +1436,21 @@ namespace Live.GUI
             Rect hit = new Rect(track.x, track.y - track.height, track.width, track.height * 3f);
             if (!hit.Contains(_mouse)) return;
 
-            _dragDurability = true;
-            SetDurability(Mathf.Clamp01((_mouse.x - track.x) / Mathf.Max(1f, track.width)) * 100f);
+            dragging = true;
+            ApplySlider(count, Mathf.Clamp01((_mouse.x - track.x) / Mathf.Max(1f, track.width)));
             e.Use();
+        }
+
+        /// <summary>t 是轨道上的 0..1 位置：数量取 1..MaxCount 的整数，耐久取 0..100 的百分比。</summary>
+        private void ApplySlider(bool count, float t)
+        {
+            if (count)
+            {
+                _count = Mathf.Clamp(Mathf.RoundToInt(1f + t * (MaxCount - 1)), 1, MaxCount);
+                return;
+            }
+
+            SetDurability(t * 100f);
         }
 
         private void SetDurability(float percent)

@@ -97,6 +97,43 @@ namespace Live.Modules.World
             Raw = null;
         }
 
+        internal void SetMember(string name, SaveNode value)
+        {
+            if (Kind != SaveKind.Object) throw new SaveFormatException("not an object");
+            for (int i = 0; i < Keys.Count; i++)
+            {
+                if (!string.Equals(Keys[i], name, StringComparison.Ordinal)) continue;
+                Values[i] = value;
+                return;
+            }
+            Keys.Add(name);
+            Values.Add(value);
+        }
+
+        internal static SaveNode NewObject() => new SaveNode { Kind = SaveKind.Object, Keys = new List<string>(), Values = new List<SaveNode>() };
+
+        internal static SaveNode NewString(string value) => new SaveNode { Kind = SaveKind.String, Text = value ?? "" };
+
+        internal static SaveNode NewNull() => new SaveNode { Kind = SaveKind.Null, Raw = "null" };
+
+        internal static SaveNode NewBool(bool value) => new SaveNode { Kind = SaveKind.Bool, Raw = value ? "true" : "false" };
+
+        internal static SaveNode NewInt(long value) => new SaveNode { Kind = SaveKind.Number, Raw = value.ToString(CultureInfo.InvariantCulture) };
+
+        internal static SaveNode NewNumber(double value)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value))
+                throw new SaveFormatException("non-finite number");
+            float single = (float)value;
+            return new SaveNode
+            {
+                Kind = SaveKind.Number,
+                Raw = single == value
+                    ? single.ToString("R", CultureInfo.InvariantCulture)
+                    : value.ToString("R", CultureInfo.InvariantCulture)
+            };
+        }
+
         internal bool TryGetBool(out bool value)
         {
             value = string.Equals(Raw, "true", StringComparison.Ordinal);
@@ -423,11 +460,19 @@ namespace Live.Modules.World
         internal bool Dirty { get; set; }
 
         private readonly Dictionary<string, SaveKind> _shape = new Dictionary<string, SaveKind>(StringComparer.Ordinal);
-        private int _limbs;
-        private int _items;
 
-        internal int LimbCount => _limbs;
-        internal int ItemCount => _items;
+        /// <summary>最近一次 Write 被钳制（而不是报错）的字段名。UI 用它告诉用户「改了个越界值，已按游戏范围收紧」。</summary>
+        internal List<string> LastClamped { get; private set; } = new List<string>();
+
+        /// <summary>数量一律按当前 DOM 现算：增删物品会改变数组长度，缓存的旧值会让两条数组对不上。</summary>
+        internal int LimbCount => ArrayLength("limbs");
+        internal int ItemCount => ArrayLength("items");
+
+        private int ArrayLength(string name)
+        {
+            SaveNode node = Root == null ? null : Root.Member(name);
+            return node != null && node.Kind == SaveKind.Array ? node.Items.Count : 0;
+        }
 
         internal static SaveFile Load()
         {
@@ -435,6 +480,33 @@ namespace Live.Modules.World
             if (!File.Exists(path))
                 throw new SaveFormatException("save.sv not found at " + path);
             return FromBytes(File.ReadAllBytes(path), path);
+        }
+
+        /// <summary>
+        /// 不抛的加载：主菜单没有存档（游戏进档后 File.Delete，只有游戏内保存才重新写出）是常态，
+        /// 不应该变成一条异常 + 一条日志。file 为 null 时 error 是一句可直接给玩家看的原因（仍是英文短句）。
+        /// </summary>
+        internal static bool TryLoad(out SaveFile file, out string error)
+        {
+            file = null;
+            error = null;
+            string path = SavePath;
+            if (!File.Exists(path))
+            {
+                error = "missing";
+                return false;
+            }
+
+            try
+            {
+                file = FromBytes(File.ReadAllBytes(path), path);
+                return true;
+            }
+            catch (Exception e)
+            {
+                error = e is SaveFormatException ? e.Message : e.GetType().Name + ": " + e.Message;
+                return false;
+            }
         }
 
         /// <summary>解压 + 解析 + 结构校验。RestoreBackup 也走这里：先证明能读，再覆盖存档。</summary>
@@ -474,6 +546,85 @@ namespace Live.Modules.World
             return slot != null && slot.TryGetDouble(out double v) ? (int)v : -1;
         }
 
+        /// <summary>某个占位槽（0..slots-1）当前是否已有物品 —— 读档时第一件占位、其余塞进它的容器（SaveSystem.cs:318-342）。</summary>
+        internal bool IsSlotOccupied(int slot)
+        {
+            SaveNode items = Root == null ? null : Root.Member("items");
+            if (items == null || items.Kind != SaveKind.Array) return false;
+            for (int i = 0; i < items.Items.Count; i++)
+                if (SlotOf(items.Items[i]) == slot) return true;
+            return false;
+        }
+
+        /// <summary>该槽位第一件物品的 id（没有则 null）。</summary>
+        internal string SlotOccupantId(int slot)
+        {
+            SaveNode items = Root == null ? null : Root.Member("items");
+            if (items == null || items.Kind != SaveKind.Array) return null;
+            for (int i = 0; i < items.Items.Count; i++)
+            {
+                SaveNode item = items.Items[i];
+                if (SlotOf(item) != slot) continue;
+                SaveNode id = item.Member("id");
+                return id == null ? null : id.AsDisplay();
+            }
+            return null;
+        }
+
+        private static int SlotOf(SaveNode item)
+        {
+            SaveNode slot = item.Member("slot");
+            return slot != null && slot.TryGetDouble(out double v) ? (int)v : -1;
+        }
+
+        /// <summary>
+        /// 追加一件物品：items 与 itemComponents 同步各加一条（两条数组必须等长，SaveSystem.cs:343 按序索引）。
+        /// itemComponents 给空对象 = 「这件物品没有 Saveable 组件」，与游戏存档里的正常形态一致。
+        /// slot &gt;= 0 且该槽位为空时走 PickUpItem，否则由调用方保证占位者是容器（Container.LoadItem）。
+        /// </summary>
+        internal int AddItem(string id, double condition, int slot)
+        {
+            SaveNode items = Root == null ? null : Root.Member("items");
+            SaveNode components = Root == null ? null : Root.Member("itemComponents");
+            if (items == null || items.Kind != SaveKind.Array || components == null || components.Kind != SaveKind.Array)
+                throw new SaveFormatException("items/itemComponents arrays missing");
+            if (string.IsNullOrEmpty(id)) throw new SaveFormatException("empty item id");
+
+            double clamped = condition;
+            if (double.IsNaN(clamped) || clamped < 0d) clamped = 0d;
+            if (clamped > 1d) clamped = 1d;
+
+            // 键顺序与游戏 serializer 的 SavedItem 字段顺序一致，读档/Diff 都好看。
+            SaveNode entry = SaveNode.NewObject();
+            entry.SetMember("id", SaveNode.NewString(id));
+            entry.SetMember("condition", SaveNode.NewNumber(clamped));
+            entry.SetMember("slot", SaveNode.NewInt(slot));
+            entry.SetMember("wearSlot", SaveNode.NewNull());
+            entry.SetMember("favourited", SaveNode.NewBool(false));
+            entry.SetMember("label", SaveNode.NewString(""));
+            entry.SetMember("swatch", SaveNode.NewInt(0));
+
+            items.Items.Add(entry);
+            components.Items.Add(SaveNode.NewObject());
+            Dirty = true;
+            return items.Items.Count - 1;
+        }
+
+        /// <summary>删除一件物品（items 与 itemComponents 同一序号一起删）。槽位不重排：slot 是每件物品自己的字段。</summary>
+        internal bool RemoveItem(int index)
+        {
+            SaveNode items = Root == null ? null : Root.Member("items");
+            SaveNode components = Root == null ? null : Root.Member("itemComponents");
+            if (items == null || items.Kind != SaveKind.Array || components == null || components.Kind != SaveKind.Array)
+                return false;
+            if (index < 0 || index >= items.Items.Count || index >= components.Items.Count) return false;
+
+            items.Items.RemoveAt(index);
+            components.Items.RemoveAt(index);
+            Dirty = true;
+            return true;
+        }
+
         private void CaptureShape()
         {
             _shape.Clear();
@@ -482,11 +633,6 @@ namespace Live.Modules.World
 
             for (int i = 0; i < Root.Keys.Count; i++)
                 _shape[Root.Keys[i]] = Root.Values[i].Kind;
-
-            SaveNode limbs = Root.Member("limbs");
-            SaveNode items = Root.Member("items");
-            _limbs = limbs != null && limbs.Kind == SaveKind.Array ? limbs.Items.Count : 0;
-            _items = items != null && items.Kind == SaveKind.Array ? items.Items.Count : 0;
         }
 
         /// <summary>
@@ -517,14 +663,30 @@ namespace Live.Modules.World
             Require("lastHappiness", SaveKind.Array);
             Require("runSettings", SaveKind.Array);
 
-            if (Root.Member("itemComponents").Items.Count != _items)
+            // 两条数组必须始终等长：TryLoadGame 用 itemComponents[num] 按 items 的顺序索引（SaveSystem.cs:343），
+            // 差一条就会让后面所有物品的组件错位、甚至越界。
+            if (Root.Member("itemComponents").Items.Count != ItemCount)
                 throw new SaveFormatException("itemComponents/items length mismatch");
-            if (Root.Member("limbComponents").Items.Count != _limbs)
+            if (Root.Member("limbComponents").Items.Count != LimbCount)
                 throw new SaveFormatException("limbComponents/limbs length mismatch");
 
             SaveNode recipes = Root.Member("savedRecipeData").Member("saved");
             if (recipes == null || recipes.Kind != SaveKind.Array)
                 throw new SaveFormatException("savedRecipeData.saved missing");
+
+            // 每条物品的字段类型：新增物品走本文件的 AddItem，损坏的档案在这里被拦住而不是让读档半途报错。
+            SaveNode items = Root.Member("items");
+            for (int i = 0; i < items.Items.Count; i++)
+            {
+                SaveNode item = items.Items[i];
+                if (item.Kind != SaveKind.Object) throw new SaveFormatException("items[" + i + "] is not an object");
+                RequireMember(item, i, "id", SaveKind.String);
+                RequireMember(item, i, "condition", SaveKind.Number);
+                RequireMember(item, i, "slot", SaveKind.Number);
+                RequireMember(item, i, "favourited", SaveKind.Bool);
+                RequireMember(item, i, "label", SaveKind.String);
+                RequireMember(item, i, "swatch", SaveKind.Number);
+            }
         }
 
         private void Require(string key, SaveKind kind)
@@ -532,6 +694,13 @@ namespace Live.Modules.World
             SaveNode node = Root.Member(key);
             if (node == null || node.Kind != kind)
                 throw new SaveFormatException("missing or mistyped: " + key);
+        }
+
+        private static void RequireMember(SaveNode node, int index, string name, SaveKind kind)
+        {
+            SaveNode value = node.Member(name);
+            if (value == null || value.Kind != kind)
+                throw new SaveFormatException("items[" + index + "]." + name + " missing or mistyped");
         }
 
         /// <summary>
@@ -544,7 +713,12 @@ namespace Live.Modules.World
                 throw new SaveFormatException("not in main menu");
 
             Validate();
-            SaveSchema.Validate(Root);
+
+            // 越界值钳到游戏自己的范围，而不是让整次写回失败：
+            // 玩家反馈实际存档里就有 biome 越界（游戏内 console 的 layer 命令经 ParseInt 直接写 biomeDepth，
+            // 见 ConsoleScript::<RegisterAllCommands>b__51_7 的 IL：ldsfld biomeDepth / ParseInt / sub 1 / stfld）。
+            LastClamped = SaveSchema.Clamp(Root);
+            Validate();
 
             string text = SaveJson.Serialize(Root);
             for (int i = 0; i < text.Length; i++)
@@ -631,7 +805,9 @@ namespace Live.Modules.World
         None = 0,
         NotANumber = 1,
         OutOfRange = 2,
-        TypeMismatch = 3
+        TypeMismatch = 3,
+        /// <summary>输入合法但超出范围：已按范围钳制并写入。</summary>
+        Clamped = 4
     }
 
     /// <summary>
@@ -698,6 +874,14 @@ namespace Live.Modules.World
             return true;
         }
 
+        /// <summary>按本字段的游戏内范围收紧（没有上下界的字段原样返回）。</summary>
+        internal double Clamp(double value)
+        {
+            if (!double.IsNaN(Min) && value < Min) return Min;
+            if (!double.IsNaN(Max) && value > Max) return Max;
+            return value;
+        }
+
         internal SaveEditError Apply(SaveNode node, string text)
         {
             if (node == null) return SaveEditError.TypeMismatch;
@@ -716,18 +900,19 @@ namespace Live.Modules.World
                     if (node.Kind != SaveKind.Number) return SaveEditError.TypeMismatch;
                     if (!long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out long l))
                         return SaveEditError.NotANumber;
-                    if (!InRange(l)) return SaveEditError.OutOfRange;
-                    node.SetInt(l);
-                    return SaveEditError.None;
+                    long clampedInt = (long)Clamp(l);
+                    if (clampedInt >= int.MinValue && clampedInt <= int.MaxValue) node.SetInt(clampedInt);
+                    else return SaveEditError.OutOfRange;
+                    return clampedInt == l ? SaveEditError.None : SaveEditError.Clamped;
 
                 case SaveFieldType.Float:
                     if (node.Kind != SaveKind.Number) return SaveEditError.TypeMismatch;
                     if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out double d))
                         return SaveEditError.NotANumber;
                     if (double.IsNaN(d) || double.IsInfinity(d)) return SaveEditError.NotANumber;
-                    if (!InRange(d)) return SaveEditError.OutOfRange;
-                    node.SetNumber(d);
-                    return SaveEditError.None;
+                    double clampedFloat = Clamp(d);
+                    node.SetNumber(clampedFloat);
+                    return Math.Abs(clampedFloat - d) < 1e-9 ? SaveEditError.None : SaveEditError.Clamped;
 
                 case SaveFieldType.Text:
                     if (node.Kind != SaveKind.String) return SaveEditError.TypeMismatch;
@@ -849,7 +1034,10 @@ namespace Live.Modules.World
 
         internal static readonly SaveField[] World =
         {
-            F("world", "biome", SaveFieldType.Int, 1, double.NaN, "saveeditor_f_biome"),
+            // biome 的真实值域是任意 int：TryLoadGame 直接 biomeDepth = (int)jObject["biome"]（无钳制），
+            // 游戏内 console 的 layer 命令是 biomeDepth = ParseInt(arg) - 1（ConsoleScript b__51_7 IL），
+            // layer 0 / 负数都会原样存进存档。原先限制 >=1 是我按 SaveGame 的 +1 推的，已被实机存档推翻。
+            F("world", "biome", SaveFieldType.Int, double.NaN, double.NaN, "saveeditor_f_biome"),
             F("world", "endlessLoops", SaveFieldType.Int, 0, double.NaN, "saveeditor_f_endlessloops"),
             F("world", "totalTraveled", SaveFieldType.Int, 0, double.NaN, "saveeditor_f_totaltraveled"),
             F("world", "runTime", SaveFieldType.Float, 0, double.NaN, "saveeditor_f_runtime"),
@@ -869,23 +1057,26 @@ namespace Live.Modules.World
             => new SaveField(section, -1, name, type, min, max, labelKey);
 
         /// <summary>
-        /// 写回前的最后一道类型/范围校验：所有「存在」的字段都必须类型正确、数值有限且在范围内。
+        /// 写回前的最后一道类型/范围处理：类型不符仍然拒绝（改类型会破坏读档），
+        /// 但数值越界一律钳到游戏自己的范围并记入返回值 —— 一个越界字段不该让整次写回失败。
         /// 缺失字段不报错（旧版本存档少字段是合法的，TryLoadGame 也会跳过）。
         /// </summary>
-        internal static void Validate(SaveNode root)
+        internal static List<string> Clamp(SaveNode root)
         {
             if (root == null) throw new SaveFormatException("no root");
 
-            Check(root, Body, -1);
-            Check(root, Skills, -1);
+            List<string> changed = new List<string>();
+            ClampAll(root, Body, -1, changed);
+            ClampAll(root, Skills, -1, changed);
 
             int limbs = Length(root, "limbs");
-            for (int i = 0; i < limbs; i++) Check(root, Limb, i);
+            for (int i = 0; i < limbs; i++) ClampAll(root, Limb, i, changed);
 
             int items = Length(root, "items");
-            for (int i = 0; i < items; i++) Check(root, Item, i);
+            for (int i = 0; i < items; i++) ClampAll(root, Item, i, changed);
 
-            Check(root, World, -1);
+            ClampAll(root, World, -1, changed);
+            return changed;
         }
 
         private static int Length(SaveNode root, string name)
@@ -894,7 +1085,7 @@ namespace Live.Modules.World
             return node != null && node.Kind == SaveKind.Array ? node.Items.Count : 0;
         }
 
-        private static void Check(SaveNode root, SaveField[] fields, int index)
+        private static void ClampAll(SaveNode root, SaveField[] fields, int index, List<string> changed)
         {
             for (int i = 0; i < fields.Length; i++)
             {
@@ -917,8 +1108,12 @@ namespace Live.Modules.World
                     default:
                         if (node.Kind != SaveKind.Number || !node.TryGetDouble(out double value))
                             throw new SaveFormatException("not a number: " + field.Section + "/" + field.Name);
-                        if (!field.InRange(value))
-                            throw new SaveFormatException("out of range: " + field.Section + "/" + field.Name);
+                        if (field.InRange(value)) break;
+
+                        double clamped = field.Clamp(value);
+                        if (field.Type == SaveFieldType.Int) node.SetInt((long)clamped);
+                        else node.SetNumber(clamped);
+                        changed.Add(field.Section + "/" + (field.Index >= 0 ? field.Index + "/" : "") + field.Name);
                         break;
                 }
             }

@@ -97,6 +97,15 @@ namespace Live.Modules.World.Path
         bool IsBreakable(int x, int y);
 
         /// <summary>
+        /// 该格是**岩浆**：站在/穿过会持续灼烧（skinHealth −33.3/s 起），不是"花点钱就能走"的普通危险。
+        /// 判据 = 液体 id 6，或"脚底那格是炽热方块"（IL 取证见 GamePathWorld.IsLava）。
+        /// 与 DangerAt 的分工：DangerAt 是软加价（陷阱/敌对/尸体/redsludge 都走它），
+        /// 岩浆另有一条**硬闸门** —— 默认禁行（MoveCosts.AllowLava = false），因为"绕 3 步"和"烧成重伤"
+        /// 不是同一个量级，任何有限加价在狭窄地形里都会被绕路代价压过去。
+        /// </summary>
+        bool IsLava(int x, int y);
+
+        /// <summary>
         /// 该格的危险分（0 = 安全，1 = 满额：陷阱 / 敌对生物 / 尸体 / 岩浆与 redsludge）。
         /// 只影响代价，不影响通行判据 —— 把"能走但危险"和"不能走"分开，危险才是一个可以绕的选择。
         /// 玩家自己所在格必须恒为 0（否则站在危险格上时连走出去的第一步都被罚）。
@@ -335,6 +344,18 @@ namespace Live.Modules.World.Path
         /// <summary>耐久基准：health 等于它的方块按 1 倍 BreakCost 计价，比它硬的更贵、更软的更便宜。</summary>
         public float HealthReference;
 
+        /// <summary>
+        /// 是否允许把岩浆格当路走（默认 **false = 完全禁行**）。关掉时岩浆格在 MoveSet 里是墙：
+        /// 走/跳/游/坠落/挖穿全部拒绝（诊断计数里记成 lava）。真实伤害见 IPathWorld.IsLava。
+        /// </summary>
+        public bool AllowLava;
+
+        /// <summary>
+        /// 允许穿越岩浆时每格的价格倍率：岩浆格代价 = SwimCost × 它（下限按 1 生效）。
+        /// 默认 20（44/格）—— 即使开了开关，也只该在"绕不过去"时被选中。
+        /// </summary>
+        public float LavaCostMult;
+
         /// <summary>蹬墙跳允许上升的格数（实际仍受能量法校验）。</summary>
         public int MaxWallJumpUp;
 
@@ -380,6 +401,8 @@ namespace Live.Modules.World.Path
             HardnessWeight = 1f,
             HealthReference = 60f,
             MaxWallJumpUp = 2,
+            AllowLava = false,
+            LavaCostMult = 20f,
             MaxDigCells = 16,
             StepPenalty = 0.02f,
             DangerPenalty = 4f,

@@ -112,6 +112,10 @@ namespace Live.Modules.World.Path
 
             private const float BurningLiquidDanger = 1f;
 
+            /// <summary>id → BlockInfo.hot 备忘：GetBlockInfo 是巨型 switch、每次 new 一个 BlockInfo，
+            /// 逐格现查等于给每格分配一个对象；方块属性在整局内是常量，按 id 记一次即可。</summary>
+            private static readonly Dictionary<ushort, bool> HotById = new Dictionary<ushort, bool>();
+
             /// <summary>
             /// 无限岩（BlockTable Row Id=14, Key=infinirock）：BlockInfo.health 非 0，但玩家挖不动。
             /// 把它当可挖会让路径规划出一条"挖穿无限岩"的假路线（实机确认的假标记），所以单独排除。
@@ -289,6 +293,29 @@ namespace Live.Modules.World.Path
                 return GetCell(x, y).Breakable;
             }
 
+            /// <summary>
+            /// 岩浆格（MoveSet 的硬闸门只认这一个函数）：
+            ///   · 液体 id 6 = 熔岩。LiquidAffect::FixedUpdate IL_0214-021b：WaterInfo.Item3 == 6 时对每个
+            ///     泡在里面的肢体每帧扣 skinHealth 33.3/s、muscleHealth 8/s、+20 疼痛、+0.1 体温、
+            ///     DamageWearables(0.5/s) 并把 eyePanicTime 置 0.2 —— 这是全程序集**唯一**的液体致伤分支；
+            ///     另一条独立证据是 WorldGeneration::GeothermalLavaCool 的 MoveNext IL_005a-0078：液体 6
+            ///     会被 SetBlock 成 37 号方块（obsidian），即"熔岩凝固"。
+            ///     id 6 同时是 HasWetLiquid 的唯一例外（v != 6）—— 它不湿（没有浮力/打滑），但仍然烫。
+            ///   · 脚底那格是炽热方块。Body::HandleGroundedState IL_0662-066d 读 standingOn.hot，
+            ///     非 0 就走 IL_0692-071f：对双脚（limbs 11/14）skinHealth −20/s、pain +20/s 并播 ScaldSound。
+            ///     方块表里只有 36 heatedrock（health 80）与 39 mantle（地幔，health 50000）带 hot=true
+            ///     （WorldGeneration::GetBlockInfo IL_09f4 / IL_0ac7）。所以"站在地幔上走"也必须算岩浆。
+            /// redsludge（7）**不在**这里：它没有致伤分支，只走 DangerAt 的软加价（可以绕、也可以穿）。
+            /// 液体活读（会流动），方块侧读 CellInfo 的缓存（DropAround 会随方块改动一起失效）。
+            /// </summary>
+            public bool IsLava(int x, int y)
+            {
+                if (!EnsureReady() || !InBounds(x, y)) return false;
+                if (RawLiquidAt(x, y) == MagmaLiquid) return true;
+                CellInfo info = GetCell(x, y);
+                return info.Hot || info.HotBelow;
+            }
+
             public bool TryGetLiquid(int x, int y, out bool breathable)
             {
                 breathable = false;
@@ -320,7 +347,13 @@ namespace Live.Modules.World.Path
                 // 方块自身的危险属性：辐蚀岩（BlockInfo.toxicity>0）、炽热方块（hot）。
                 // 这两类是"地形自带"的伤害源，不在实体快照里，必须从方块表读。
                 float block = BlockDanger(x, y);
-                return block > score ? block : score;
+                if (block > score) score = block;
+
+                // 还有一个方向：**脚底**那格是炽热方块（地幔/加热岩）。Body::HandleGroundedState
+                // IL_0662-066d 读的是 standingOn.hot，也就是本格方块属性里根本没有这份伤害；
+                // 只按本格判会得到"地幔表面完全安全"，路径就会贴着地幔走一路烧。
+                if (score < 1f && GetCell(x, y).HotBelow) score = 1f;
+                return score;
             }
 
             /// <summary>重建危险快照。只遍历 EntityCache 已有的表，异常一律吞掉并记一次：寻路不能因为危险层挂掉而失败。</summary>
@@ -458,6 +491,29 @@ namespace Live.Modules.World.Path
                 }
             }
 
+            /// <summary>方块表里该格是否 hot=true（炽热方块：站上去就灼烧，见 IsLava 的 IL 取证）。</summary>
+            private static bool HotAt(int x, int y)
+            {
+                WorldGeneration world = WorldGeneration.world;
+                if (world == null) return false;
+                try
+                {
+                    ushort id = world.GetBlock(new Vector2Int(x, y));
+                    if (id == Air) return false;
+                    bool hot;
+                    if (HotById.TryGetValue(id, out hot)) return hot;
+                    BlockInfo info = world.GetBlockInfo(id);
+                    hot = info != null && info.hot;
+                    HotById[id] = hot;
+                    return hot;
+                }
+                catch (Exception e)
+                {
+                    WorldLog.Once("GamePathWorld.HotAt", e);
+                    return false;
+                }
+            }
+
             /// <summary>岩浆/redsludge：读未过滤的原始液体字节（见 MagmaLiquid 上的口径说明）。</summary>
             private static float BurningLiquid(int x, int y)
             {
@@ -563,6 +619,9 @@ namespace Live.Modules.World.Path
 
                 info.Breakable = BreakableAt(x, y);
                 info.Health = BlockHealthAt(x, y);
+                // 岩浆的方块侧成分（见 IsLava）：液体侧每次都活读，方块侧按格缓存。
+                info.Hot = HotAt(x, y);
+                info.HotBelow = HotAt(x, y - 1);
                 info.HasClimb = TryFindClimb(center, out info.ClimbBottom, out info.ClimbTop);
 
                 // 只缓存固体几何（D9）：液体活读，Kind 由 KindOf 即时合成（水优先于藤蔓）。
@@ -729,7 +788,11 @@ namespace Live.Modules.World.Path
                     ushort id = world.GetBlock(new Vector2Int(x, y));
                     if (id == 0 || id == IndestructibleAlloy || id == InfiniRock) return false;
                     BlockInfo info = world.GetBlockInfo(id);
-                    return info != null && info.health > 0f;
+                    if (info == null || info.health <= 0f) return false;
+                    // 炽热方块（36 heatedrock health=80、39 mantle health=50000）也"有血量"，
+                    // 但它们就是岩浆：允许挖等于给岩浆开一条隧道（挖穿 mantle 进地幔）。
+                    // 岩浆默认禁行（MoveCosts.AllowLava=false），挖掘的兜底必须同一口径。
+                    return !info.hot;
                 }
                 catch (Exception e)
                 {
@@ -762,6 +825,8 @@ namespace Live.Modules.World.Path
             public bool HasClimb;
             public bool Breakable;
             public float Health;       // BlockInfo.health（挖掘定价用；空气/不可挖 = 0）
+            public bool Hot;           // 本格方块 BlockInfo.hot（炽热岩石）
+            public bool HotBelow;      // 脚底那格方块 hot：站在上面就灼烧（Body::HandleGroundedState）
             public float ClimbBottom;
             public float ClimbTop;
         }

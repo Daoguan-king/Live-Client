@@ -129,7 +129,7 @@ namespace Live.Modules.Misc
     }
 
     /// <summary>
-    /// 自定义规则模块。用户不写代码，只选「触发条件 + 动作 + 参数」，编辑器窗口落盘到
+    /// 宏规则模块。用户不写代码，只选「触发条件 + 动作 + 参数」，编辑器窗口落盘到
     /// BepInEx/config/Live/custom.json（UTF-8、缩进、带 version）；游戏内本模块只读该文件并按顺序判定。
     ///
     /// 为什么不用 BepInEx 的 ConfigFile：cfg 是 INI（键值对 + 段），表达不了规则数组；

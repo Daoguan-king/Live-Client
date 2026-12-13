@@ -24,7 +24,7 @@ namespace Live.Core
         public static readonly ModuleCategory Render   = new ModuleCategory("Render",   "视觉", 4);
         public static readonly ModuleCategory World    = new ModuleCategory("World",    "世界", 5);
         public static readonly ModuleCategory Misc     = new ModuleCategory("Misc",     "杂项", 6);
-        public static readonly ModuleCategory Custom   = new ModuleCategory("Custom",   "自定义", 7);
+        public static readonly ModuleCategory Custom   = new ModuleCategory("Custom",   "宏", 7);
 
         public static readonly IReadOnlyList<ModuleCategory> All = new[]
         {

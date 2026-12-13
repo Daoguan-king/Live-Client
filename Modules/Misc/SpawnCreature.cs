@@ -118,8 +118,17 @@ namespace Live.Modules.Misc
             /// <summary>O(1)：SpawnCatalog 建好一次 / 换语言各变一次（窗口只在它变化时重新拉列表）。</summary>
             public int Revision => SpawnCatalog.Version;
 
-            /// <summary>生物 / 陷阱没有耐久概念：中栏只留「添加」与数量，不画滑条。</summary>
+            /// <summary>生物 / 陷阱没有耐久概念：中栏只有「数量 + 添加」，不画耐久滑条。</summary>
             public bool SupportsDurability => false;
+
+            /// <summary>数量行：默认值就是模块设置里的 count（玩家在窗口里还能改 1-10）。</summary>
+            public bool SupportsCount => true;
+
+            public int DefaultCount => Mathf.Clamp(Mathf.RoundToInt(_owner._count.ValueF), 1, 10);
+
+            public bool SupportsPlacement => true;
+
+            public string ConfirmText => L.K("confirm");
 
             public IReadOnlyList<PickerCategory> Categories => SpawnCatalog.Categories;
 
@@ -171,7 +180,7 @@ namespace Live.Modules.Misc
 
             public IReadOnlyList<PickerPick> Picks => _owner._picks;
 
-            public string Add(string id, int durability)
+            public string Add(string id, int durability, int count)
             {
                 if (!_owner.Enabled) return L.K("spawnitem_disabled");
                 if (string.IsNullOrEmpty(id)) return L.K("picker_no_selection");
@@ -181,7 +190,7 @@ namespace Live.Modules.Misc
                     Id = id,
                     Display = SpawnCatalog.Name(id),
                     Durability = 100,
-                    Count = Mathf.Clamp(Mathf.RoundToInt(_owner._count.ValueF), 1, 10)
+                    Count = Mathf.Clamp(count, 1, 10)
                 });
                 return string.Empty;
             }

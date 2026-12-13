@@ -21,12 +21,17 @@ namespace Live.Modules.Misc.Music
     /// AudioType.UNKNOWN) + DownloadHandlerAudioClip.GetContent 读取（见报告）。
     /// 因此这里与游戏保持同一份扩展名清单；扩展名之外的文件不列出、不尝试解码。
     ///
-    /// 只扫一层目录：递归扫整个音乐库会在打开窗口时阻塞主线程，且用户目录里常见
-    /// 成千上万个无关文件。需要子目录时把文件挪到库根目录即可。
+    /// 递归扫描：真实曲库会按专辑/歌手建子目录（实测 MusicFree 48 个顶层 + 39 个嵌套，
+    /// CloudMusic 642 个顶层 + 120 个嵌套；只扫一层会丢掉 159 首歌）。
+    /// 代价是打开/刷新时可能遍历很多目录，因此有 MaxTracks=5000 与 MaxDepth=8 两道闸，
+    /// 并跳过 $RECYCLE.BIN / System Volume Information / .git / node_modules 这类无关目录。
     /// </summary>
     internal sealed class MusicLibrary
     {
         internal static readonly string[] Extensions = { ".wav", ".ogg", ".mp3" };
+
+        private const int MaxTracks = 5000;
+        private const int MaxDepth = 8;
 
         internal readonly List<MusicTrack> Tracks = new List<MusicTrack>();
 
@@ -91,22 +96,63 @@ namespace Live.Modules.Misc.Music
                 }
 
                 FolderExists = true;
-                string[] files = Directory.GetFiles(Folder, "*", SearchOption.TopDirectoryOnly);
-                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
 
-                HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                for (int i = 0; i < files.Length; i++)
+                HashSet<string> seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                HashSet<string> visitedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                Stack<KeyValuePair<string, int>> pending = new Stack<KeyValuePair<string, int>>();
+                pending.Push(new KeyValuePair<string, int>(Folder, 0));
+
+                while (pending.Count > 0 && Tracks.Count < MaxTracks)
                 {
-                    string ext = Path.GetExtension(files[i]);
-                    if (!IsSupported(ext)) continue;
-                    if (!seen.Add(files[i])) continue;
+                    KeyValuePair<string, int> item = pending.Pop();
+                    string directory = item.Key;
+                    int depth = item.Value;
+                    if (!visitedDirs.Add(directory)) continue;
 
-                    Tracks.Add(new MusicTrack
+                    string[] files;
+                    try
                     {
-                        Path = files[i],
-                        Title = Path.GetFileNameWithoutExtension(files[i]),
-                        Extension = ext.ToLowerInvariant()
-                    });
+                        files = Directory.GetFiles(directory, "*", SearchOption.TopDirectoryOnly);
+                    }
+                    catch (Exception)
+                    {
+                        continue;   // 单个子目录没权限不能拖垮整个库
+                    }
+
+                    Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                    for (int i = 0; i < files.Length && Tracks.Count < MaxTracks; i++)
+                    {
+                        string ext = Path.GetExtension(files[i]);
+                        if (!IsSupported(ext)) continue;
+                        if (!seenFiles.Add(files[i])) continue;
+
+                        Tracks.Add(new MusicTrack
+                        {
+                            Path = files[i],
+                            Title = Path.GetFileNameWithoutExtension(files[i]),
+                            Extension = ext.ToLowerInvariant()
+                        });
+                    }
+
+                    if (depth >= MaxDepth) continue;
+
+                    string[] directories;
+                    try
+                    {
+                        directories = Directory.GetDirectories(directory);
+                    }
+                    catch (Exception)
+                    {
+                        continue;
+                    }
+
+                    Array.Sort(directories, StringComparer.OrdinalIgnoreCase);
+                    for (int i = directories.Length - 1; i >= 0; i--)
+                    {
+                        string name = Path.GetFileName(directories[i]);
+                        if (IsSkippedDirectory(name)) continue;
+                        pending.Push(new KeyValuePair<string, int>(directories[i], depth + 1));
+                    }
                 }
 
                 Tracks.Sort((a, b) =>
@@ -122,6 +168,16 @@ namespace Live.Modules.Misc.Music
             }
 
             return Tracks.Count;
+        }
+
+        private static bool IsSkippedDirectory(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return true;
+            if (name[0] == '.') return true;   // .git / .cache ...
+            if (string.Equals(name, "$RECYCLE.BIN", StringComparison.OrdinalIgnoreCase)) return true;
+            if (string.Equals(name, "System Volume Information", StringComparison.OrdinalIgnoreCase)) return true;
+            if (string.Equals(name, "node_modules", StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
         }
 
         internal static bool IsSupported(string extension)

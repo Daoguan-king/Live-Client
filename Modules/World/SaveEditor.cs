@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using Live.Core;
 using Live.GUI;
 using Live.GUI.Hud;
+using Live.Modules.Misc;
 using Live.Utils;
 using UnityEngine;
 using GD = Live.GUI.Draw;
@@ -83,7 +85,8 @@ namespace Live.Modules.World
             Body = 0,
             Limbs = 1,
             Items = 2,
-            World = 3
+            World = 3,
+            Add = 4
         }
 
         private enum Pending
@@ -91,7 +94,16 @@ namespace Live.Modules.World
             None = 0,
             Write = 1,
             Restore = 2,
-            Reload = 3
+            Reload = 3,
+            DeleteItem = 4
+        }
+
+        /// <summary>可放物品的目标槽：空槽走 PickUpItem；有占位者时必须确认占位者是容器（否则读档会丢物品）。</summary>
+        private struct AddTarget
+        {
+            internal int Slot;
+            internal bool Container;
+            internal string Occupant;
         }
 
         private sealed class TextInput
@@ -133,6 +145,25 @@ namespace Live.Modules.World
         private readonly List<string> _limbs = new List<string>();
         private readonly List<string> _items = new List<string>();
 
+        /// <summary>没有存档时的原因键（面板上的一句话），空串表示这次加载是正常的。</summary>
+        private string _missing = "";
+        private bool _hasBackup;
+
+        // 添加物品页
+        private readonly List<string> _addCategories = new List<string>();
+        private readonly List<string> _addLabels = new List<string>();
+        private readonly List<string> _addIds = new List<string>();
+        private readonly List<AddTarget> _targets = new List<AddTarget>();
+        private int _addCategory;
+        private int _addIndex;
+        private int _addCatScroll;
+        private int _addRowScroll;
+        private int _addCount = 1;
+        private float _addDurability = 1f;
+        private int _targetIndex;
+        private static bool _catalogReady;
+        private static readonly Dictionary<string, bool> ContainerCache = new Dictionary<string, bool>(StringComparer.Ordinal);
+
         internal bool IsOpen => _open;
 
         public bool Visible => _open;
@@ -153,34 +184,26 @@ namespace Live.Modules.World
                 return;
             }
 
-            try
-            {
-                _file = SaveFile.Load();
-            }
-            catch (Exception e)
-            {
-                WorldLog.Once("SaveEditor.Load", e);
-                Notifications.Show(Detail("saveeditor_load_failed", e), false);
-                return;
-            }
-
+            // 没有存档也把面板打开：主菜单没有 save.sv 是常态（TryLoadGame 读完即 File.Delete），
+            // 面板自己说清楚并置灰写回/还原，而不是抛一条 SaveFormatException。
             _open = true;
             _page = Page.Body;
             _path = SaveFile.SavePath;
-            _hint = "";
-            _hintBad = false;
             _pending = Pending.None;
-            _selected = null;
-            _edit.Focus = false;
-            _edit.Text = "";
             _limbIndex = 0;
             _itemIndex = 0;
             _listScroll = 0;
             _fieldScroll = 0;
             _sideScroll = 0;
+            _addCategory = 0;
+            _addIndex = 0;
+            _addCatScroll = 0;
+            _addRowScroll = 0;
+            _addCount = 1;
+            _addDurability = 1f;
+            _targetIndex = 0;
 
-            BuildSideLists();
-            BuildRows();
+            LoadFresh(false);
 
             HudLayer.Register(this);
             HudLayer.RequestInput(this);
@@ -188,8 +211,64 @@ namespace Live.Modules.World
             // 与 DebugPanel 同一条路：按钮就在 ClickGUI 里，收起它才知道面板画在哪（下一帧 HUD 阶段执行）。
             ClickGuiManager gui = LivePlugin.Instance == null ? null : LivePlugin.Instance.ClickGui;
             _closeGuiPending = gui != null && gui.Visible;
+        }
 
-            Notifications.Show(L.K("saveeditor_loaded"), true);
+        /// <summary>
+        /// 不抛异常地读一次档，把「有 / 没有 / 读坏」落成面板状态：
+        ///   · 没有文件 → _file = null + 一句人话，不写日志（游戏进档后会删除 save.sv，这是正常状态）；
+        ///   · 读坏 → _file = null + 一句人话，日志只记一次；
+        ///   · 正常 → _file 就位并重建列表。
+        /// </summary>
+        private void LoadFresh(bool announce)
+        {
+            _pending = Pending.None;
+            _missing = "";
+            ResetSelection();
+
+            SaveFile file;
+            string error;
+            if (!SaveFile.TryLoad(out file, out error))
+            {
+                _file = null;
+                _hasBackup = SaveFile.HasBackup;
+                _missing = error == "missing" ? "saveeditor_no_save_explained" : "saveeditor_save_corrupt";
+
+                if (error == "missing")
+                {
+                    _hint = L.K(_missing);
+                    _hintBad = false;
+                }
+                else
+                {
+                    _hint = L.K(_missing) + " " + error;
+                    _hintBad = true;
+                    WorldLog.Once("SaveEditor.Corrupt", new SaveFormatException(error));
+                    Notifications.Show(L.K(_missing), false);
+                }
+
+                BuildSideLists();
+                BuildRows();
+                return;
+            }
+
+            _file = file;
+            _path = SaveFile.SavePath;
+            _hasBackup = SaveFile.HasBackup;
+            _limbIndex = Mathf.Clamp(_limbIndex, 0, Mathf.Max(0, _file.LimbCount - 1));
+            _itemIndex = Mathf.Clamp(_itemIndex, 0, Mathf.Max(0, _file.ItemCount - 1));
+            BuildSideLists();
+            BuildRows();
+
+            _hint = L.K("saveeditor_loaded");
+            _hintBad = false;
+            if (announce) Notifications.Show(_hint, true);
+        }
+
+        private void ResetSelection()
+        {
+            _selected = null;
+            _edit.Focus = false;
+            _edit.Text = "";
         }
 
         internal void Close()
@@ -225,7 +304,7 @@ namespace Live.Modules.World
                 _pending = Pending.None;
             }
 
-            ReloadFromDisk();
+            LoadFresh(true);
         }
 
         internal void RestoreChecked()
@@ -250,52 +329,12 @@ namespace Live.Modules.World
             DoRestore();
         }
 
-        private void ReloadFromDisk()
-        {
-            _pending = Pending.None;
-            try
-            {
-                _file = SaveFile.Load();
-            }
-            catch (Exception e)
-            {
-                WorldLog.Once("SaveEditor.Reload", e);
-                _hint = Detail("saveeditor_load_failed", e);
-                _hintBad = true;
-                if (!_open) Notifications.Show(_hint, false);
-                return;
-            }
-
-            _path = SaveFile.SavePath;
-            _selected = null;
-            _edit.Focus = false;
-            _edit.Text = "";
-            _limbIndex = Mathf.Clamp(_limbIndex, 0, Mathf.Max(0, _file.LimbCount - 1));
-            _itemIndex = Mathf.Clamp(_itemIndex, 0, Mathf.Max(0, _file.ItemCount - 1));
-            BuildSideLists();
-            BuildRows();
-
-            _hint = L.K("saveeditor_loaded");
-            _hintBad = false;
-            if (!_open) Notifications.Show(_hint, true);
-        }
-
         private void DoRestore()
         {
             _pending = Pending.None;
             try
             {
                 SaveFile.RestoreBackup();
-                _file = SaveFile.Load();
-                _path = SaveFile.SavePath;
-                _selected = null;
-                _edit.Focus = false;
-                _edit.Text = "";
-                BuildSideLists();
-                BuildRows();
-                _hint = L.K("saveeditor_restored");
-                _hintBad = false;
-                Notifications.Show(_hint, true);
             }
             catch (Exception e)
             {
@@ -303,7 +342,13 @@ namespace Live.Modules.World
                 _hint = Detail("saveeditor_restore_failed", e);
                 _hintBad = true;
                 Notifications.Show(_hint, false);
+                return;
             }
+
+            LoadFresh(false);
+            _hint = L.K("saveeditor_restored");
+            _hintBad = false;
+            Notifications.Show(_hint, true);
         }
 
         private void DoWrite()
@@ -319,10 +364,16 @@ namespace Live.Modules.World
             try
             {
                 _file.Write();
-                BuildRows();   // 写回会把 float 规范化，重建一次让显示与文件一致
-                _hint = L.K("saveeditor_written") + " " + SaveFile.BackupPath;
+                _hasBackup = SaveFile.HasBackup;
+                BuildSideLists();   // 增删/改名都会改左列文本
+                BuildRows();        // 写回会把 float 规范化，重建一次让显示与文件一致
+
+                string note = _file.LastClamped.Count > 0
+                    ? "  " + L.K("saveeditor_clamped") + " " + _file.LastClamped.Count
+                    : "";
+                _hint = L.K("saveeditor_written") + note + " " + SaveFile.BackupPath;
                 _hintBad = false;
-                Notifications.Show(L.K("saveeditor_written"), true);
+                Notifications.Show(L.K("saveeditor_written") + note, true);
             }
             catch (Exception e)
             {
@@ -385,12 +436,15 @@ namespace Live.Modules.World
         {
             float row = Theme.OptionRowHeight;
             float listHeight = row * ListRows;
+            int actionRows = _page == Page.Add ? 2 : (_page == Page.Items ? 1 : 0);
+
             float width = WidthBase * Theme.Scale;
             float height = Theme.TitleBarHeight + Theme.Padding
                          + row * 2f + Theme.Padding * 2f
                          + Theme.ButtonHeight + Theme.Padding
                          + listHeight + Theme.Padding
                          + Theme.TextBoxHeight + Theme.Padding
+                         + actionRows * (Theme.ButtonHeight + Theme.Padding)
                          + row * 2f + Theme.Padding
                          + Theme.ButtonHeight + Theme.Padding;
 
@@ -413,7 +467,7 @@ namespace Live.Modules.World
 
             // 状态两行：路径 / 大小 + 是否已改 + 备份
             GD.TextScrolled(new Rect(left, cursor, inner, row), StatusPath(), GuiStyles.Left,
-                Theme.TextDim, "SaveEditor.path", new Rect(left, cursor, inner, row).Contains(_mouse));
+                _file != null ? Theme.TextDim : Theme.Disabled, "SaveEditor.path", new Rect(left, cursor, inner, row).Contains(_mouse));
             GD.TextScrolled(new Rect(left, cursor + row, inner, row), StatusState(), GuiStyles.Left,
                 _file != null && _file.Dirty ? Theme.Enabled : Theme.TextDim,
                 "SaveEditor.state", new Rect(left, cursor + row, inner, row).Contains(_mouse));
@@ -426,14 +480,27 @@ namespace Live.Modules.World
             Tab(new Rect(left + (tabWidth + Theme.Padding) * 3f, cursor, tabWidth, Theme.ButtonHeight), Page.World, L.K("saveeditor_tab_world"));
             cursor += Theme.ButtonHeight + Theme.Padding;
 
-            if (_page == Page.Limbs || _page == Page.Items)
+            if (_page == Page.Add)
+            {
+                DrawAddPane(new Rect(left, cursor, inner, listHeight));
+            }
+            else if (_page == Page.Limbs || _page == Page.Items)
+            {
                 DrawTwoPane(new Rect(left, cursor, inner, listHeight));
+            }
             else
-                DrawFieldList(new Rect(left, cursor, inner, listHeight), _rows, ref _listScroll);
+            {
+                // 单列页同样必须把「被点的行」交给 SelectField：这里以前把返回值丢了，
+                // 于是「身体 / 世界」点行没反应（物品/肢体走 DrawTwoPane 那条路才会 SelectField）。
+                int picked = DrawFieldList(new Rect(left, cursor, inner, listHeight), _rows, ref _listScroll);
+                if (picked >= 0 && picked < _rows.Count) SelectField(_rows[picked]);
+            }
             cursor += listHeight + Theme.Padding;
 
             DrawEditor(new Rect(left, cursor, inner, Theme.TextBoxHeight));
             cursor += Theme.TextBoxHeight + Theme.Padding;
+
+            DrawActions(left, inner, ref cursor);
 
             DrawHint(new Rect(left, cursor, inner, row * 2f));
 
@@ -442,10 +509,12 @@ namespace Live.Modules.World
             if (Button(new Rect(left, footer, buttonWidth, Theme.ButtonHeight), L.K("saveeditor_reload")))
                 ReloadChecked();
             if (Button(new Rect(left + (buttonWidth + Theme.Padding), footer, buttonWidth, Theme.ButtonHeight),
-                    _pending == Pending.Write ? L.K("saveeditor_write_confirm") : L.K("saveeditor_write")))
+                    _pending == Pending.Write ? L.K("saveeditor_write_confirm") : L.K("saveeditor_write"),
+                    _file != null))
                 OnWriteClick();
             if (Button(new Rect(left + (buttonWidth + Theme.Padding) * 2f, footer, buttonWidth, Theme.ButtonHeight),
-                    _pending == Pending.Restore ? L.K("saveeditor_restore_confirm") : L.K("saveeditor_restore_backup")))
+                    _pending == Pending.Restore ? L.K("saveeditor_restore_confirm") : L.K("saveeditor_restore_backup"),
+                    _hasBackup))
                 OnRestoreClick();
             if (Button(new Rect(left + (buttonWidth + Theme.Padding) * 3f, footer, buttonWidth, Theme.ButtonHeight),
                     L.K("close")))
@@ -493,7 +562,7 @@ namespace Live.Modules.World
 
         private string StatusPath()
         {
-            if (_file == null) return L.K("saveeditor_no_save") + "  " + (string.IsNullOrEmpty(_path) ? SaveFile.SavePath : _path);
+            if (_file == null) return L.K(string.IsNullOrEmpty(_missing) ? "saveeditor_no_save" : _missing);
             return _path;
         }
 
@@ -502,13 +571,14 @@ namespace Live.Modules.World
             if (_file == null) return "";
             string state = _file.Dirty ? L.K("saveeditor_dirty") : L.K("saveeditor_clean");
             string text = L.K("saveeditor_size") + " " + _file.Bytes + " B   " + state;
-            if (SaveFile.HasBackup) text += "   " + L.K("saveeditor_backup_ready");
+            if (_hasBackup) text += "   " + L.K("saveeditor_backup_ready");
             return text;
         }
 
         private void Tab(Rect area, Page page, string label)
         {
-            bool active = _page == page;
+            // 添加物品页属于「物品」页签的子页，页签高亮跟着物品走。
+            bool active = _page == page || (_page == Page.Add && page == Page.Items);
             bool hot = area.Contains(_mouse);
             GD.Fill(area, Theme.WithAlpha(active || hot ? Theme.Accent : Color.black, active ? 0.55f : (hot ? 0.45f : 0.35f)));
             GD.Border(area, active || hot ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f), Theme.OutlineWidth);
@@ -520,14 +590,23 @@ namespace Live.Modules.World
         {
             if (_page == page) return;
             _page = page;
-            _selected = null;
-            _edit.Focus = false;
-            _edit.Text = "";
+            ResetSelection();
             _pending = Pending.None;
             BuildRows();
             _listScroll = 0;
             _fieldScroll = 0;
             _sideScroll = 0;
+
+            if (page == Page.Add)
+            {
+                _addCategory = 0;
+                _addIndex = 0;
+                _addCatScroll = 0;
+                _addRowScroll = 0;
+                EnsureItemCatalog();
+                BuildAddLists();
+                BuildAddTargets();
+            }
         }
 
         // ───────────────────────────── 列表 ─────────────────────────────
@@ -565,6 +644,8 @@ namespace Live.Modules.World
                     break;
                 case Page.Items:
                     AddRows(root, SaveSchema.Item, Mathf.Clamp(_itemIndex, 0, Mathf.Max(0, _file.ItemCount - 1)));
+                    break;
+                case Page.Add:
                     break;
                 default:
                     AddRows(root, SaveSchema.World, -1);
@@ -605,6 +686,317 @@ namespace Live.Modules.World
 
             int row = DrawFieldList(rightArea, _rows, ref _fieldScroll);
             if (row >= 0 && row < _rows.Count) SelectField(_rows[row]);
+        }
+
+        // ───────────────────────────── 物品增删 ─────────────────────────────
+
+        /// <summary>
+        /// 物品库：主菜单里 Item::GlobalItems 还是空的 —— 全仓只有 WorldGeneration::Awake 调 Item::SetupItems
+        /// （AsmScan calls 'Item::SetupItems' 仅 1 个调用者），所以这里按需建一次。
+        /// SetupItems 的第一条指令就是 new Dictionary 覆盖静态字段（IL_0000-0005），重复调用幂等，
+        /// 不会和进档后 Awake 那次冲突（那次也是整份替换）。
+        /// </summary>
+        internal static void EnsureItemCatalog()
+        {
+            if (_catalogReady) return;
+            try
+            {
+                if (Item.GlobalItems == null || Item.GlobalItems.Count == 0) Item.SetupItems();
+                ItemDatabase.Ensure();
+                _catalogReady = ItemDatabase.CategoryCount > 0;
+            }
+            catch (Exception e)
+            {
+                WorldLog.Once("SaveEditor.Catalog", e);
+            }
+        }
+
+        /// <summary>存档里出现过的最大 slot + 1（Body.slots 是 6 格，0..5；存档若出现更大的就按它扩展，不写死上限）。</summary>
+        private int SlotCount
+        {
+            get
+            {
+                int max = 5;
+                if (_file != null)
+                    for (int i = 0; i < _file.ItemCount; i++) max = Mathf.Max(max, _file.ItemSlot(i));
+                return max + 1;
+            }
+        }
+
+        private void BuildAddLists()
+        {
+            _addCategories.Clear();
+            _addLabels.Clear();
+            _addIds.Clear();
+            if (!_catalogReady) return;
+
+            for (int i = 0; i < ItemDatabase.CategoryCount; i++)
+                _addCategories.Add(ItemDatabase.CategoryLabel(ItemDatabase.CategoryAt(i)));
+            if (_addCategories.Count == 0) return;
+
+            _addCategory = Mathf.Clamp(_addCategory, 0, _addCategories.Count - 1);
+            List<ItemDatabase.Entry> entries = ItemDatabase.Items(ItemDatabase.CategoryAt(_addCategory));
+            if (entries == null) return;
+
+            for (int i = 0; i < entries.Count; i++)
+            {
+                _addLabels.Add(entries[i].Display);
+                _addIds.Add(entries[i].Id);
+            }
+            _addIndex = Mathf.Clamp(_addIndex, 0, Mathf.Max(0, _addLabels.Count - 1));
+        }
+
+        private string SelectedAddId()
+            => _addIndex >= 0 && _addIndex < _addIds.Count ? _addIds[_addIndex] : null;
+
+        private void BuildAddTargets()
+        {
+            _targets.Clear();
+            if (_file == null) return;
+
+            for (int slot = 0; slot < SlotCount; slot++)
+            {
+                if (!_file.IsSlotOccupied(slot))
+                {
+                    _targets.Add(new AddTarget { Slot = slot });
+                    continue;
+                }
+
+                // 占位者不是容器时，读档会 GetComponent<Container>().LoadItem 抛异常并把这件物品丢掉
+                // （SaveSystem.cs:322/340「Loading will continue」），所以这种槽位根本不提供。
+                string occupant = _file.SlotOccupantId(slot);
+                if (IsContainer(occupant)) _targets.Add(new AddTarget { Slot = slot, Container = true, Occupant = occupant });
+            }
+
+            _targetIndex = Mathf.Clamp(_targetIndex, 0, Mathf.Max(0, _targets.Count - 1));
+        }
+
+        /// <summary>
+        /// 占位物品是不是容器：菜单里没有物品实例，只能用读档时同一个资源名探 prefab
+        /// （SaveSystem.cs:304 Resources.Load(savedItem.id) 用的就是这个 id）。
+        /// </summary>
+        private static bool IsContainer(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return false;
+            bool known;
+            if (ContainerCache.TryGetValue(id, out known)) return known;
+
+            bool result = false;
+            try
+            {
+                GameObject prefab = Resources.Load<GameObject>(id);
+                result = prefab != null && prefab.GetComponent<Container>() != null;
+            }
+            catch (Exception e)
+            {
+                WorldLog.Once("SaveEditor.ContainerProbe", e);
+            }
+
+            ContainerCache[id] = result;
+            return result;
+        }
+
+        private string TargetLabel()
+        {
+            if (_targets.Count == 0) return L.K("saveeditor_add_no_target");
+            _targetIndex = Mathf.Clamp(_targetIndex, 0, _targets.Count - 1);
+            AddTarget target = _targets[_targetIndex];
+            return L.K("saveeditor_add_target") + " " + (target.Container
+                ? L.K("saveeditor_add_container") + " " + target.Slot + " · " + target.Occupant
+                : L.K("saveeditor_add_free") + " " + target.Slot);
+        }
+
+        private string AddSummary()
+        {
+            string id = SelectedAddId();
+            if (string.IsNullOrEmpty(id)) return L.K("saveeditor_add_pick_id");
+            return id + "   " + L.K("saveeditor_add_durability") + " "
+                + _addDurability.ToString("F2", CultureInfo.InvariantCulture)
+                + "   " + L.K("saveeditor_add_count") + " " + _addCount;
+        }
+
+        private void DrawActions(float left, float inner, ref float cursor)
+        {
+            float gap = Theme.Padding;
+
+            if (_page == Page.Items)
+            {
+                float half = Mathf.Max(1f, (inner - gap) * 0.5f);
+                if (Button(new Rect(left, cursor, half, Theme.ButtonHeight), L.K("saveeditor_add_item"), _file != null))
+                    Go(Page.Add);
+                if (Button(new Rect(left + half + gap, cursor, half, Theme.ButtonHeight),
+                        _pending == Pending.DeleteItem ? L.K("saveeditor_delete_confirm") : L.K("saveeditor_delete_item"),
+                        _file != null && _file.ItemCount > 0))
+                    OnDeleteClick();
+                cursor += Theme.ButtonHeight + gap;
+                return;
+            }
+
+            if (_page != Page.Add) return;
+
+            float quarter = Mathf.Max(1f, (inner - gap * 3f) / 4f);
+            if (Button(new Rect(left, cursor, quarter, Theme.ButtonHeight), L.K("saveeditor_durability_minus")))
+                _addDurability = Mathf.Clamp(Mathf.Round((_addDurability - 0.1f) * 100f) / 100f, 0f, 1f);
+            if (Button(new Rect(left + quarter + gap, cursor, quarter, Theme.ButtonHeight), L.K("saveeditor_durability_plus")))
+                _addDurability = Mathf.Clamp(Mathf.Round((_addDurability + 0.1f) * 100f) / 100f, 0f, 1f);
+            if (Button(new Rect(left + (quarter + gap) * 2f, cursor, quarter, Theme.ButtonHeight), L.K("saveeditor_count_minus")))
+                _addCount = Mathf.Clamp(_addCount - 1, 1, 99);
+            if (Button(new Rect(left + (quarter + gap) * 3f, cursor, quarter, Theme.ButtonHeight), L.K("saveeditor_count_plus")))
+                _addCount = Mathf.Clamp(_addCount + 1, 1, 99);
+            cursor += Theme.ButtonHeight + gap;
+
+            float third = Mathf.Max(1f, (inner - gap * 2f) / 3f);
+            if (Button(new Rect(left, cursor, third, Theme.ButtonHeight), TargetLabel()))
+                if (_targets.Count > 0) _targetIndex = (_targetIndex + 1) % _targets.Count;
+            if (Button(new Rect(left + third + gap, cursor, third, Theme.ButtonHeight), L.K("saveeditor_add_confirm"),
+                    _file != null && _targets.Count > 0))
+                AddSelectedItem();
+            if (Button(new Rect(left + (third + gap) * 2f, cursor, third, Theme.ButtonHeight), L.K("saveeditor_back")))
+                Go(Page.Items);
+            cursor += Theme.ButtonHeight + gap;
+        }
+
+        private void DrawAddPane(Rect area)
+        {
+            if (!_catalogReady)
+            {
+                GD.Fill(area, Theme.WithAlpha(Color.black, 0.35f));
+                GD.Text(new Rect(area.x + Theme.Padding, area.y,
+                        Mathf.Max(0f, area.width - Theme.Padding * 2f), Theme.OptionRowHeight),
+                    L.K("saveeditor_catalog_empty"), GuiStyles.Left, Theme.Disabled);
+                return;
+            }
+
+            float leftWidth = Mathf.Clamp(area.width * 0.34f, 90f * Theme.Scale, area.width * 0.5f);
+            Rect catArea = new Rect(area.x, area.y, leftWidth, area.height);
+            Rect idArea = new Rect(area.x + leftWidth + Theme.Padding, area.y,
+                Mathf.Max(1f, area.width - leftWidth - Theme.Padding), area.height);
+
+            int category = DrawLabelList(catArea, _addCategories, _addCategory, ref _addCatScroll);
+            if (category >= 0 && category != _addCategory)
+            {
+                _addCategory = category;
+                _addIndex = 0;
+                _addRowScroll = 0;
+                BuildAddLists();
+            }
+
+            int picked = DrawLabelList(idArea, _addLabels, _addIndex, ref _addRowScroll);
+            if (picked >= 0) _addIndex = picked;
+        }
+
+        private void AddSelectedItem()
+        {
+            if (_file == null)
+            {
+                _hint = L.K("saveeditor_no_save_explained");
+                _hintBad = true;
+                return;
+            }
+
+            string id = SelectedAddId();
+            if (string.IsNullOrEmpty(id))
+            {
+                _hint = L.K("saveeditor_add_pick_id");
+                _hintBad = true;
+                return;
+            }
+            if (_targets.Count == 0)
+            {
+                _hint = L.K("saveeditor_add_no_target");
+                _hintBad = true;
+                return;
+            }
+
+            _targetIndex = Mathf.Clamp(_targetIndex, 0, _targets.Count - 1);
+            AddTarget target = _targets[_targetIndex];
+            int count = Mathf.Clamp(_addCount, 1, 99);
+            List<int> slots = new List<int>();
+
+            if (target.Container)
+            {
+                for (int i = 0; i < count; i++) slots.Add(target.Slot);
+            }
+            else
+            {
+                // 空槽走 PickUpItem(item, slot, force:true)（SaveSystem.cs:326）：一个槽只容第一件，
+                // 同槽的第二件会被当成「塞进占位者的容器」，宿主不是容器就读档丢物品。所以每个副本各占一个空槽。
+                for (int slot = 0; slot < SlotCount && slots.Count < count; slot++)
+                    if (!_file.IsSlotOccupied(slot)) slots.Add(slot);
+
+                if (slots.Count < count)
+                {
+                    _hint = L.K("saveeditor_add_not_enough_slots") + " " + slots.Count + " / " + count;
+                    _hintBad = true;
+                    return;
+                }
+            }
+
+            try
+            {
+                for (int i = 0; i < slots.Count; i++) _file.AddItem(id, _addDurability, slots[i]);
+                _file.Validate();
+            }
+            catch (Exception e)
+            {
+                WorldLog.Once("SaveEditor.AddItem", e);
+                _hint = Detail("saveeditor_add_failed", e);
+                _hintBad = true;
+                return;
+            }
+
+            int added = slots.Count;
+            BuildSideLists();
+            BuildRows();
+            BuildAddTargets();
+            _itemIndex = Mathf.Clamp(_file.ItemCount - added, 0, Mathf.Max(0, _file.ItemCount - 1));
+            _hint = L.K("saveeditor_added") + " " + id + " ×" + added;
+            _hintBad = false;
+        }
+
+        private void OnDeleteClick()
+        {
+            if (_file == null || _file.ItemCount == 0) return;
+            if (_pending == Pending.DeleteItem && Time.unscaledTime - _pendingAt <= ConfirmWindow)
+            {
+                DoDelete();
+                return;
+            }
+            Arm(Pending.DeleteItem, "saveeditor_delete_arm");
+        }
+
+        private void DoDelete()
+        {
+            _pending = Pending.None;
+            if (_file == null) return;
+
+            int index = Mathf.Clamp(_itemIndex, 0, _file.ItemCount - 1);
+            string id = _file.ItemId(index);
+            if (!_file.RemoveItem(index))
+            {
+                _hint = L.K("saveeditor_delete_failed");
+                _hintBad = true;
+                return;
+            }
+
+            try
+            {
+                _file.Validate();
+            }
+            catch (Exception e)
+            {
+                WorldLog.Once("SaveEditor.DeleteItem", e);
+                _hint = Detail("saveeditor_delete_failed", e);
+                _hintBad = true;
+            }
+
+            ResetSelection();
+            BuildSideLists();
+            BuildRows();
+            BuildAddTargets();
+            _itemIndex = Mathf.Clamp(index, 0, Mathf.Max(0, _file.ItemCount - 1));
+            _hint = L.K("saveeditor_deleted") + " " + id;
+            _hintBad = false;
         }
 
         /// <summary>左列：肢体 / 物品对象列表。返回被点的序号（-1 = 没点）。</summary>
@@ -662,7 +1054,8 @@ namespace Live.Modules.World
             {
                 GD.Text(new Rect(area.x + Theme.Padding, area.y,
                         Mathf.Max(0f, area.width - Theme.Padding * 2f), rowHeight),
-                    L.K("saveeditor_hint_select"), GuiStyles.Left, Theme.TextDim);
+                    L.K(string.IsNullOrEmpty(_missing) ? "saveeditor_hint_select" : _missing),
+                    GuiStyles.Left, Theme.TextDim);
                 return -1;
             }
 
@@ -716,12 +1109,22 @@ namespace Live.Modules.World
 
         private void DrawEditor(Rect area)
         {
+            if (_page == Page.Add)
+            {
+                GD.Fill(area, Theme.WithAlpha(Color.black, 0.3f));
+                GD.TextScrolled(new Rect(area.x + Theme.Padding, area.y,
+                        Mathf.Max(0f, area.width - Theme.Padding * 2f), area.height),
+                    AddSummary(), GuiStyles.Left, Theme.Text, "SaveEditor.add", false);
+                return;
+            }
+
             if (_selected == null || _file == null)
             {
                 GD.Fill(area, Theme.WithAlpha(Color.black, 0.3f));
                 GD.Text(new Rect(area.x + Theme.Padding, area.y,
                         Mathf.Max(0f, area.width - Theme.Padding * 2f), area.height),
-                    L.K("saveeditor_hint_select"), GuiStyles.Left, Theme.TextDim);
+                    L.K(_file == null && !string.IsNullOrEmpty(_missing) ? _missing : "saveeditor_hint_select"),
+                    GuiStyles.Left, Theme.TextDim);
                 return;
             }
 
@@ -830,6 +1233,12 @@ namespace Live.Modules.World
                     _hint = L.K("saveeditor_dirty");
                     _hintBad = false;
                     return;
+                case SaveEditError.Clamped:
+                    _file.Dirty = true;
+                    _edit.Text = _selected.Display(node);
+                    _hint = L.K("saveeditor_clamped_field") + " " + _selected.RangeText() + " → " + _edit.Text;
+                    _hintBad = false;
+                    return;
                 case SaveEditError.NotANumber:
                     _hint = L.K("saveeditor_bad_number");
                     break;
@@ -871,8 +1280,19 @@ namespace Live.Modules.World
             return true;
         }
 
-        private bool Button(Rect area, string label)
+        private bool Button(Rect area, string label) => Button(area, label, true);
+
+        /// <summary>enabled = false 时只画不发：置灰、不参与命中，也绝不触发动作（写回/还原在没有存档或备份时必须点不动）。</summary>
+        private bool Button(Rect area, string label, bool enabled)
         {
+            if (!enabled)
+            {
+                GD.Fill(area, Theme.WithAlpha(Color.black, 0.25f));
+                GD.Border(area, Theme.WithAlpha(Theme.TextDim, 0.3f), Theme.OutlineWidth);
+                GD.Text(area, label, GuiStyles.Center, Theme.WithAlpha(Theme.TextDim, 0.55f));
+                return false;
+            }
+
             bool hot = area.Contains(_mouse);
             GD.Fill(area, Theme.WithAlpha(hot ? Theme.Accent : Color.black, hot ? 0.55f : 0.45f));
             GD.Border(area, hot ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f), Theme.OutlineWidth);

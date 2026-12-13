@@ -44,6 +44,8 @@ namespace Live.Modules.Misc
         private bool _started;
         private bool _paused;
         private int _playFrame = -1;
+        private int _lastResumeFrame = -1000;
+        private float _lastPosition;
         private float _duration;
 
         private LyricSheet _sheet = new LyricSheet();
@@ -106,14 +108,56 @@ namespace Live.Modules.Misc
             if (!_started || _paused) return;
             if (_source == null || _source.clip == null) return;
 
-            // Play() 之后的两帧内 isPlaying 可能还是 false，别把刚起的歌当成播完。
-            if (!_source.isPlaying && Time.frameCount > _playFrame + 1)
+            // 是否播完只看「播放位置到没到结尾」。旧实现用 !isPlaying 判定：切到别的应用时
+            // Unity/声卡会把 AudioSource 置为暂停（isPlaying=false，但 time 停在中间），
+            // 回来第一帧就被误判成播完而切下一首。
+            if (Time.frameCount > _playFrame + 1 && PlaybackReachedEnd())
             {
                 PlayNextAuto();
                 return;
             }
 
+            // 失焦/设备暂停：位置没到结尾就不许切歌，只尝试恢复播放。
+            if (!_source.isPlaying && Time.frameCount > _playFrame + 2
+                && Time.frameCount - _lastResumeFrame > 30)
+            {
+                _lastResumeFrame = Time.frameCount;
+
+                // 少数声卡/Unity 组合会在失焦时把 AudioSource 的 time 归零；
+                // 有上一帧位置就恢复它，别让「回来继续播」变成「从头播」。
+                AudioClip clip = _source.clip;
+                if (_source.time <= 0.01f && _lastPosition > 1f && clip != null
+                    && _lastPosition < clip.length - 0.5f)
+                    _source.time = _lastPosition;
+
+                if (_source.time <= 0.01f) _source.Play();
+                else _source.UnPause();
+            }
+            else if (_source.isPlaying)
+            {
+                _lastPosition = _source.time;
+            }
+
             UpdateLyrics();
+        }
+
+        /// <summary>播放位置到结尾才算播完；timeSamples/samples 比 isPlaying 可靠（失焦不会再误切）。</summary>
+        private bool PlaybackReachedEnd()
+        {
+            try
+            {
+                AudioClip clip = _source == null ? null : _source.clip;
+                if (clip == null || clip.length <= 0.05f) return false;
+
+                int samples = clip.samples;
+                if (samples > 0 && _source.timeSamples >= samples - 1) return true;
+
+                return _source.time >= clip.length - 0.05f;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         /// <summary>说话通道不可用时的自绘 HUD 字幕条。只在真的降级时画，且窗口里同步标注原因。</summary>
@@ -441,6 +485,7 @@ namespace Live.Modules.Misc
                 _started = false;
                 _paused = false;
                 _lineIndex = -1;
+                _lastPosition = 0f;
                 return;
             }
 
@@ -460,6 +505,7 @@ namespace Live.Modules.Misc
             _started = true;
             _paused = false;
             _playFrame = Time.frameCount;
+            _lastPosition = 0f;
             _duration = _clip.length;
             _lineIndex = -1;
             UpdateLyrics();
@@ -498,6 +544,7 @@ namespace Live.Modules.Misc
             _started = false;
             _paused = false;
             _lineIndex = -1;
+            _lastPosition = 0f;
             _duration = 0f;
         }
 
