@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Live.GUI;
 using UnityEngine;
 
 namespace Live.Modules.Player
@@ -19,9 +20,9 @@ namespace Live.Modules.Player
     /// 见 WaterContainerItem::HasLiquid IL_0015 的 ldfld LiquidStack::liquidId）。
     /// 名单为空时行为与旧版逐条一致：吃 category=="food"、喝 AmountOf("water") &gt; 0。
     ///
-    /// 名单界面改成矿透（Xray）那套选择器（Live/Modules/Misc/IdPicker.cs）：分类下拉 → 条目下拉 →
-    /// 「加入 / 移出」→「清空」，另有一行只读文本回显已选内容。持久化仍然落在原来的四个
-    /// TextSetting（foodWhite / foodBlack / fluidWhite / fluidBlack）里，键名不变，旧 INI 里的
+    /// 名单界面是选择器面板（Live/GUI/PickerWindow.cs，名单型数据源）：设置弹层里四个「打开面板」按钮，
+    /// 面板里「添加 / 行尾 ×」增删名单。持久化仍然落在原来的四个 TextSetting
+    /// （foodWhite / foodBlack / fluidWhite / fluidBlack）里，键名不变，旧 INI 里的
     /// 逗号串（含全角逗号、分号）原样能读。候选项来源：
     ///   · 食物：ItemDatabase 的 "food" 分类（FindFood 只吃 category=="food"，见 FindFood）；
     ///   · 液体：Liquids::Registry 的 key 集合（Liquids::.cctor 注册的 water / carbonatedwater / …），
@@ -61,10 +62,17 @@ namespace Live.Modules.Player
         private readonly Live.Core.TextSetting _fluidBlack =
             new Live.Core.TextSetting("fluidBlack", Live.Core.L.K("autoeat_fluid_blacklist"), "");
 
-        private readonly Live.Modules.Misc.IdPicker _foodWhitePick;
-        private readonly Live.Modules.Misc.IdPicker _foodBlackPick;
-        private readonly Live.Modules.Misc.IdPicker _fluidWhitePick;
-        private readonly Live.Modules.Misc.IdPicker _fluidBlackPick;
+        // 四个名单改由选择器面板维护（每个名单一个窗口，配置段 picker.AutoEat.*）。
+        private readonly PickerWindow _foodWhiteWindow;
+        private readonly PickerWindow _foodBlackWindow;
+        private readonly PickerWindow _fluidWhiteWindow;
+        private readonly PickerWindow _fluidBlackWindow;
+
+        /// <summary>上一次解析用的原文：只有它变了才重解析（Refresh 每拍都会调）。</summary>
+        private string _builtFoodWhite;
+        private string _builtFoodBlack;
+        private string _builtFluidWhite;
+        private string _builtFluidBlack;
 
         private float _timer = 0.5f;
 
@@ -78,15 +86,21 @@ namespace Live.Modules.Player
             Add(_fluidWhite);
             Add(_fluidBlack);
 
-            // 四个 TextSetting 现在只是隐藏的存储载体（IdPicker 会把 Visible 置 false），界面由选择器承担。
-            _foodWhitePick = new Live.Modules.Misc.IdPicker("AutoEat.food", "food", _foodWhite,
-                FoodSignature, BuildFoodGroups, s => Add(s));
-            _foodBlackPick = new Live.Modules.Misc.IdPicker("AutoEat.foodBlack", "foodBlack", _foodBlack,
-                FoodSignature, BuildFoodGroups, s => Add(s));
-            _fluidWhitePick = new Live.Modules.Misc.IdPicker("AutoEat.fluid", "fluid", _fluidWhite,
-                FluidSignature, BuildFluidGroups, s => Add(s));
-            _fluidBlackPick = new Live.Modules.Misc.IdPicker("AutoEat.fluidBlack", "fluidBlack", _fluidBlack,
-                FluidSignature, BuildFluidGroups, s => Add(s));
+            // 四个 TextSetting 只是隐藏的存储载体（键名与默认值不变），界面由选择器面板承担。
+            _foodWhite.Visible = () => false;
+            _foodBlack.Visible = () => false;
+            _fluidWhite.Visible = () => false;
+            _fluidBlack.Visible = () => false;
+
+            _foodWhiteWindow = new PickerWindow("AutoEat.food", new ListSource(_foodWhite, false));
+            _foodBlackWindow = new PickerWindow("AutoEat.foodBlack", new ListSource(_foodBlack, false));
+            _fluidWhiteWindow = new PickerWindow("AutoEat.fluid", new ListSource(_fluidWhite, true));
+            _fluidBlackWindow = new PickerWindow("AutoEat.fluidBlack", new ListSource(_fluidBlack, true));
+
+            Add(new Live.Core.ActionSetting("panelFood", () => PanelText(_foodWhite), () => _foodWhiteWindow.Toggle()));
+            Add(new Live.Core.ActionSetting("panelFoodBlack", () => PanelText(_foodBlack), () => _foodBlackWindow.Toggle()));
+            Add(new Live.Core.ActionSetting("panelFluid", () => PanelText(_fluidWhite), () => _fluidWhiteWindow.Toggle()));
+            Add(new Live.Core.ActionSetting("panelFluidBlack", () => PanelText(_fluidBlack), () => _fluidBlackWindow.Toggle()));
 
             Refresh();
         }
@@ -106,7 +120,14 @@ namespace Live.Modules.Player
             _timer = Interval;
         }
 
-        public override void OnDisable() => Active = false;
+        public override void OnDisable()
+        {
+            Active = false;
+            _foodWhiteWindow.Close();
+            _foodBlackWindow.Close();
+            _fluidWhiteWindow.Close();
+            _fluidBlackWindow.Close();
+        }
 
         public override void OnUpdate()
         {
@@ -158,67 +179,205 @@ namespace Live.Modules.Player
             ThirstThreshold = _thirst.ValueF;
             Interval = _interval.ValueF;
 
-            Apply(_foodWhitePick, ref FoodWhite);
-            Apply(_foodBlackPick, ref FoodBlack);
-            Apply(_fluidWhitePick, ref FluidWhite);
-            Apply(_fluidBlackPick, ref FluidBlack);
+            RefreshList(_foodWhite, ref FoodWhite, ref _builtFoodWhite);
+            RefreshList(_foodBlack, ref FoodBlack, ref _builtFoodBlack);
+            RefreshList(_fluidWhite, ref FluidWhite, ref _builtFluidWhite);
+            RefreshList(_fluidBlack, ref FluidBlack, ref _builtFluidBlack);
         }
 
-        /// <summary>选择器每拍同步一次：raw 变化才重解析，数据源签名变化才重建选项；Tokens 引用不变就不换静态数组。</summary>
-        private static void Apply(Live.Modules.Misc.IdPicker picker, ref string[] target)
+        /// <summary>原文没变就复用上一次的数组（Refresh 每拍都会调，不能每帧拆分/分配）。</summary>
+        private static void RefreshList(Live.Core.TextSetting raw, ref string[] target, ref string built)
         {
-            picker.Sync();
-            string[] tokens = picker.Tokens;
-            if (!ReferenceEquals(tokens, target)) target = tokens;
+            string text = raw == null ? string.Empty : raw.Value ?? string.Empty;
+            if (string.Equals(text, built, StringComparison.Ordinal)) return;
+            built = text;
+            target = Parse(text);
         }
 
-        // ───────────────────────── 选择器候选项 ─────────────────────────
+        private static readonly char[] Separators = { ',', '\uff0c', ';', '\uff1b' };
+        private static readonly string[] NoIds = new string[0];
 
-        /// <summary>分组数据源版本：物品库建好（Version 非 0）或语言切换都要重建下拉项。</summary>
-        private static int FoodSignature()
+        /// <summary>逗号串 → 去空白、去重（忽略大小写）的 id 数组，与旧 IdPicker.Tokens 同语义。</summary>
+        private static string[] Parse(string text)
         {
-            Live.Modules.Misc.ItemDatabase.Ensure();
-            return (Live.Modules.Misc.ItemDatabase.Version * 397) ^ (int)Live.Core.L.Language;
-        }
+            if (string.IsNullOrEmpty(text)) return NoIds;
 
-        /// <summary>食物候选项只有 "food" 分类：FindFood 的判据就是 info.category == "food"。</summary>
-        private static void BuildFoodGroups(Live.Modules.Misc.IdPicker picker)
-            => Live.Modules.Misc.IdPicker.AddCategory(picker, "food");
-
-        /// <summary>液体候选项 = 游戏自己的液体注册表（Liquids::Registry，Liquids::.cctor 里 add 的 water /
-        /// carbonatedwater / lrdserum / morphine …），不再靠 liquidId 猜。</summary>
-        private static int FluidSignature()
-        {
-            int count = 0;
-            try
+            string[] parts = text.Split(Separators, StringSplitOptions.RemoveEmptyEntries);
+            List<string> ids = new List<string>(parts.Length);
+            for (int i = 0; i < parts.Length; i++)
             {
-                Dictionary<string, LiquidType> registry = Liquids.Registry;
-                if (registry != null) count = registry.Count;
+                string id = parts[i].Trim();
+                if (id.Length == 0) continue;
+
+                bool duplicate = false;
+                for (int j = 0; j < ids.Count; j++)
+                {
+                    if (!string.Equals(ids[j], id, StringComparison.OrdinalIgnoreCase)) continue;
+                    duplicate = true;
+                    break;
+                }
+                if (!duplicate) ids.Add(id);
             }
-            catch (Exception e) { PlayerLog.Once("AutoEat.FluidSignature", e); }
-            return (count * 397) ^ (int)Live.Core.L.Language;
+            return ids.Count == 0 ? NoIds : ids.ToArray();
         }
 
-        private static void BuildFluidGroups(Live.Modules.Misc.IdPicker picker)
+        /// <summary>设置弹层里的入口文字：名单名（N）。</summary>
+        private static string PanelText(Live.Core.TextSetting raw)
         {
-            Dictionary<string, LiquidType> registry;
-            try { registry = Liquids.Registry; }
-            catch (Exception e)
-            {
-                PlayerLog.Once("AutoEat.FluidGroups", e);
-                return;
-            }
-            if (registry == null || registry.Count == 0) return;
+            string label = raw == null ? string.Empty : raw.Label;
+            return label + "（" + Parse(raw == null ? null : raw.Value).Length + "）";
+        }
 
-            List<string> keys = new List<string>(registry.Keys);
-            keys.Sort(StringComparer.Ordinal);
-            List<Live.Modules.Misc.IdPicker.Entry> entries = new List<Live.Modules.Misc.IdPicker.Entry>(keys.Count);
-            for (int i = 0; i < keys.Count; i++)
+        // ───────────────────────── 数据源（单一分类：食物 / 液体）─────────────────────────
+
+        /// <summary>
+        /// 名单型数据源：候选是单一分类 —— 食物 = ItemDatabase 的 "food"（FindFood 的判据就是
+        /// info.category == "food"），液体 = 游戏自己的液体注册表（Liquids::Registry）。
+        /// 已添加列表 = 对应的隐藏 TextSetting（foodWhite / foodBlack / fluidWhite / fluidBlack，键名不变）。
+        /// 没有耐久 / 数量 / 放置，「确认」显示「完成」并关窗。
+        /// </summary>
+        private sealed class ListSource : PickerListSource
+        {
+            private const int MaxEntries = 400;
+            private const string FoodGroup = "food";
+            private const string FluidGroup = "liquids";
+
+            private readonly Live.Core.TextSetting _raw;
+            private readonly bool _fluid;
+            private readonly List<PickerEntry> _entries = new List<PickerEntry>();
+            private readonly List<PickerCategory> _categories = new List<PickerCategory>();
+            private int _builtVersion = int.MinValue;
+
+            internal ListSource(Live.Core.TextSetting raw, bool fluid)
+                : base(() => raw == null ? string.Empty : raw.Value,
+                       text =>
+                       {
+                           if (raw != null) raw.Value = text;
+                       })
             {
-                string id = keys[i];
-                entries.Add(new Live.Modules.Misc.IdPicker.Entry { Id = id, Display = LiquidName(registry[id], id) });
+                _raw = raw;
+                _fluid = fluid;
             }
-            picker.Group(Live.Core.L.K("autoeat_liquids"), entries);
+
+            public override string Title => _raw == null ? string.Empty : _raw.Label;
+
+            /// <summary>候选版本：食物看物品库版本，液体看注册表条目数；都叠加界面语言。</summary>
+            public override int Revision
+            {
+                get
+                {
+                    if (_fluid) return (FluidCount() * 397) ^ (int)Live.Core.L.Language;
+                    Live.Modules.Misc.ItemDatabase.Ensure();
+                    return (Live.Modules.Misc.ItemDatabase.Version * 397) ^ (int)Live.Core.L.Language;
+                }
+            }
+
+            public override IReadOnlyList<PickerCategory> Categories
+            {
+                get
+                {
+                    Ensure();
+                    return _categories;
+                }
+            }
+
+            public override void Search(string query, string category, List<PickerEntry> results)
+            {
+                if (results == null) return;
+                Ensure();
+
+                string group = _fluid ? FluidGroup : FoodGroup;
+                if (!string.IsNullOrEmpty(category) && !string.Equals(category, group, StringComparison.Ordinal)) return;
+
+                string q = query == null ? string.Empty : query.Trim();
+                for (int i = 0; i < _entries.Count && results.Count < MaxEntries; i++)
+                {
+                    PickerEntry entry = _entries[i];
+                    if (entry == null) continue;
+                    if (q.Length > 0 && !Matches(entry.Id, entry.Display, q)) continue;
+                    results.Add(entry);
+                }
+            }
+
+            public override string[] Details(string id)
+            {
+                List<string> lines = new List<string>(4);
+                lines.Add(DisplayOf(id));
+                lines.Add(Live.Core.L.K("picker_detail_id") + "：" + (id ?? string.Empty));
+                return lines.ToArray();
+            }
+
+            protected override string DisplayOf(string id)
+            {
+                if (string.IsNullOrEmpty(id)) return string.Empty;
+                Ensure();
+
+                for (int i = 0; i < _entries.Count; i++)
+                    if (string.Equals(_entries[i].Id, id, StringComparison.Ordinal)) return _entries[i].Display;
+                return id;
+            }
+
+            /// <summary>候选只在版本变化时重建（物品库建库 / 语言切换 / 换图后液体表变化）。</summary>
+            private void Ensure()
+            {
+                int version = Revision;
+                if (version == _builtVersion) return;
+                _builtVersion = version;
+
+                _entries.Clear();
+                _categories.Clear();
+
+                if (_fluid)
+                {
+                    Dictionary<string, LiquidType> registry;
+                    try { registry = Liquids.Registry; }
+                    catch (Exception e)
+                    {
+                        PlayerLog.Once("AutoEat.FluidGroups", e);
+                        return;
+                    }
+                    if (registry == null || registry.Count == 0) return;
+
+                    List<string> keys = new List<string>(registry.Keys);
+                    keys.Sort(StringComparer.Ordinal);
+                    for (int i = 0; i < keys.Count; i++)
+                    {
+                        string id = keys[i];
+                        _entries.Add(new PickerEntry { Id = id, Display = LiquidName(registry[id], id) });
+                    }
+
+                    _categories.Add(new PickerCategory { Id = FluidGroup, Display = Live.Core.L.K("autoeat_liquids") });
+                    return;
+                }
+
+                List<Live.Modules.Misc.ItemDatabase.Entry> items = Live.Modules.Misc.ItemDatabase.Items(FoodGroup);
+                if (items == null || items.Count == 0) return;
+
+                for (int i = 0; i < items.Count; i++)
+                    _entries.Add(new PickerEntry { Id = items[i].Id, Display = items[i].Display });
+
+                _categories.Add(new PickerCategory
+                {
+                    Id = FoodGroup,
+                    Display = Live.Modules.Misc.ItemDatabase.CategoryLabel(FoodGroup)
+                });
+            }
+
+            private static int FluidCount()
+            {
+                try
+                {
+                    Dictionary<string, LiquidType> registry = Liquids.Registry;
+                    return registry == null ? 0 : registry.Count;
+                }
+                catch (Exception) { return 0; }
+            }
+
+            private static bool Matches(string id, string display, string query)
+            {
+                if (display != null && display.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                return id != null && id.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
+            }
         }
 
         /// <summary>显示名照抄 PlayerCamera::ItemHoverDescription（IL_0229-024a）：

@@ -24,11 +24,10 @@ namespace Live.Modules.Misc
     ///       LocaleAliases（Lang/EN.json + Lang/zh-CN.json 的 main 段 → 另一语言显示名，
     ///       因此中文环境输入 "Dressing" 也能命中 bandage）。显示名统一用 ItemNames::Of。
     ///   · IMGUI 的文本输入框收不到中文输入法（GUI 侧由 Ctrl+V 粘贴兜底），因此额外提供
-    ///     「分类 → 物品」两个下拉框：选中物品即把它的名字回填进关键词，完全不依赖键盘。
-    ///   · 关注列表（与 Xray 同形态的 IdPicker）：分类 → 条目 → 加入 / 移出 / 清空，
-    ///     分类 = 物品库各分类 + 「生物 / 实体」「陷阱」「容器」「水晶」四组 prefab（生物组里直接是
-    ///     暗影爬行者 / 守卫 / 显现体 这类当前场景里出现过的实体）；id 落在隐藏的 followIds 里，
-    ///     命中的实体始终高亮，与关键词结果取并集。
+    ///     「分类 → 物品」面板（PickerWindow 单选型：选中即把它的名字回填进关键词并关窗），完全不依赖键盘。
+    ///   · 关注列表（同样是 PickerWindow，名单型）：分类 = 物品库各分类 + 「生物 / 实体」「陷阱」「容器」
+    ///     「水晶」四组 prefab（生物组里直接是暗影爬行者 / 守卫 / 显现体 这类当前场景里出现过的实体）；
+    ///     id 落在隐藏的 followIds 里，命中的实体始终高亮，与关键词结果取并集。
     ///   · 绘制交给 HudLayer（IHudElement）：屏幕内的命中画方框（行为不变），屏幕外/摄像机背后的命中
     ///     在边缘画箭头；被某个 Body 携带的物品不生成箭头（否则会指向自己的背包）。
     ///     箭头实现抽到了 HudArrow，矿透（Xray）共用同一套，不允许再复制一份。
@@ -47,9 +46,24 @@ namespace Live.Modules.Misc
         private readonly BoolSetting _itemsOnly;
         private readonly ColorSetting _color;
         private readonly SliderSetting _arrowLimit;
-        private readonly CategoryPicker _picker;
         private readonly TextSetting _followRaw;
-        private readonly IdPicker _follow;
+        private readonly PickerWindow _browseWindow;
+        private readonly PickerWindow _followWindow;
+        private readonly FollowSource _followSource;
+
+        /// <summary>「分类 → 物品」的候选池（物品库 10 类），只在库版本 / 语言变化时重建。</summary>
+        private readonly List<PickerEntry> _itemPool = new List<PickerEntry>();
+        private readonly List<string> _itemPoolCats = new List<string>();
+        private readonly List<PickerCategory> _itemCategories = new List<PickerCategory>();
+        private int _itemPoolVersion = int.MinValue;
+
+        /// <summary>关注候选里的场景部分（prefab 名集合）：按 0.5s 采样，变化时 bump 版本让窗口重拉。</summary>
+        private readonly List<FollowEntry> _followPool = new List<FollowEntry>();
+        private int _followPoolSignature = int.MinValue;
+        private int _followRevision;
+        private int _followPoolRevision = int.MinValue;
+        private L.Lang _followPoolLanguage;
+        private float _nextSceneScan;
 
         private readonly List<Entity> _matches = new List<Entity>();
         private readonly HashSet<int> _carriedIds = new HashSet<int>();
@@ -81,25 +95,17 @@ namespace Live.Modules.Misc
             _itemsOnly = Add(new BoolSetting("itemsOnly", L.K("search_items_only"), false));
             _color = Add(new ColorSetting("color", L.K("search_highlight_color"), Theme.Hex("#FFE45C")));
             _arrowLimit = Add(new SliderSetting("arrowLimit", L.K("search_offscreen_arrows"), 8.0, 1.0, 32.0, 0));
-            // 键名 / 显示名不变：pickCategory / pickItem；两级下拉走 CategoryPicker（与 Xray/SpawnItem/IdPicker 同一份）。
-            _picker = new CategoryPicker("Search.Pick", "pickCategory",
-                L.K("search_item_category_fills_keyword"),
-                "pickItem", L.K("search_item"), s => Add(s), PickerSignature, BuildItemGroups);
+            // 「分类 → 物品」改成选择器面板：点「选中」就把物品名填进关键词（旧的 pickCategory/pickItem
+            // 两级下拉不再写入，配置里已有的值原样保留）。
+            _browseWindow = new PickerWindow("SearchBrowse", new BrowseSource(this));
+            Add(new ActionSetting("panel", BrowsePanelText, OpenBrowse));
 
-            // 关注列表：隐藏 TextSetting 做持久化（逗号串，向后兼容），界面由 IdPicker 维护。
+            // 关注列表：隐藏 TextSetting 做持久化（逗号串，向后兼容），界面由选择器面板维护。
             _followRaw = Add(new TextSetting("followIds", L.K("search_watch_list_ids"), ""));
-            _follow = new IdPicker("Search.Follow", "follow", _followRaw, FollowSignature, BuildFollowGroups, s => Add(s),
-                new IdPicker.Labels
-                {
-                    Category = L.K("search_watch_category"),
-                    Item = L.K("search_watch_entry"),
-                    List = L.K("search_watch_list"),
-                    Add = L.K("search_watch"),
-                    Remove = L.K("search_unwatch"),
-                    Clear = L.K("search_clear_watch_list")
-                });
-
-            _picker.Picked += OnPickItem;
+            _followRaw.Visible = () => false;
+            _followSource = new FollowSource(this);
+            _followWindow = new PickerWindow("SearchFollow", _followSource);
+            Add(new ActionSetting("panelFollow", FollowPanelText, OpenFollow));
         }
 
         public override string Name => "Search";
@@ -121,6 +127,8 @@ namespace Live.Modules.Misc
         {
             Active = false;
             HudLayer.Unregister(this);
+            _browseWindow.Close();
+            _followWindow.Close();
             EntityCache.Release();
             ItemNames.ResetCarried();
             _matches.Clear();
@@ -133,12 +141,10 @@ namespace Live.Modules.Misc
             try
             {
                 EntityCache.Ensure();
-                _picker.Sync();
+                RefreshScene();
 
-                // 节流判定必须在最前面。SyncFollow → IdPicker.Sync → FollowSignature 会遍历
-                // EntityCache 的全部实体、对每个 prefab 名取 GetHashCode 算「场景签名」，那是每帧
-                // 一次全场景遍历，与类注释「绝不每帧扫场景」直接冲突（改前它在下面 Rebuild 里的
-                // 节流之前就跑完了，节流等于没节流）。现在输入没变且时间没到就直接返回。
+                // 节流判定必须在最前面：关注候选的「场景签名」由 RefreshScene 自己按 0.5s 采样
+                // （全场景取哈希很贵，绝不能每帧做）；输入没变且时间没到就直接返回。
                 string query = TrimmedQuery();
                 if (!InputChanged(query) && Time.unscaledTime < _nextRebuild) return;
 
@@ -168,35 +174,71 @@ namespace Live.Modules.Misc
 
         public bool Visible => Active && _matches.Count > 0;
 
-        // ───────────────────────── 下拉框：分类 → 物品（回填关键词）─────────────────────────
+        // ───────────────────────── 面板入口（分类 → 物品 / 关注列表）─────────────────────────
 
-        /// <summary>物品库由 Item::SetupItems 在生成世界时重建，建好后 Version 才非 0；语言切换也要重建分类名。</summary>
-        private static int PickerSignature()
+        private string BrowsePanelText()
+            => L.K("search_item_category_fills_keyword") + "（" + L.K("picker_open_panel") + "）";
+
+        private void OpenBrowse()
         {
-            ItemDatabase.Ensure();
-            return (ItemDatabase.Version * 397) ^ (int)L.Language;
+            if (!Enabled) return;
+            _browseWindow.Toggle();
         }
 
-        private static void BuildItemGroups(CategoryPicker picker)
+        private string FollowPanelText()
         {
-            int count = ItemDatabase.CategoryCount;
-            for (int i = 0; i < count; i++) picker.AddItemCategory(ItemDatabase.CategoryAt(i));
+            SyncFollow();
+            return L.K("search_watch_list") + "（" + _followTokens.Length + "）";
+        }
+
+        private void OpenFollow()
+        {
+            if (!Enabled) return;
+            SyncFollow();
+            _followWindow.Toggle();
         }
 
         /// <summary>
-        /// 选中物品即回填关键词；重名物品的 " (id)" 后缀只用于区分下拉项，回填时剥掉。
-        /// 重建下拉（建库完成 / 换语言）时 CategoryPicker 屏蔽 Picked，所以刷新不会把名字写进关键词
-        /// （旧实现用 _syncingPicker 手写这件事，现在在 picker 里统一做）。
+        /// 选中物品即回填关键词；重名物品的 " (id)" 后缀只用于区分列表项，回填时剥掉。
+        /// 面板的「选中」按钮走这里（BrowseSource.Add），填完自动关窗。
         /// </summary>
-        private void OnPickItem(CategoryPicker picker)
+        private void FillKeyword(string id, string display)
         {
-            CategoryPicker.Entry entry = picker.Current;
-            if (string.IsNullOrEmpty(entry.Id)) return;
-            string display = entry.Display ?? string.Empty;
-            string suffix = " (" + entry.Id + ")";
-            if (display.EndsWith(suffix, StringComparison.Ordinal))
-                display = display.Substring(0, display.Length - suffix.Length);
-            if (display.Length > 0) _query.Value = display;
+            string text = display ?? string.Empty;
+            string suffix = " (" + (id ?? string.Empty) + ")";
+            if (text.EndsWith(suffix, StringComparison.Ordinal))
+                text = text.Substring(0, text.Length - suffix.Length);
+            if (text.Length > 0) _query.Value = text;
+        }
+
+        // ───────────────────────── 候选池：物品库（10 类）─────────────────────────
+
+        /// <summary>物品池只在 ItemDatabase 版本 / 语言变化时重建（O(1) 签名，窗口每帧会问）。</summary>
+        private void EnsureItemPool()
+        {
+            ItemDatabase.Ensure();
+            int version = (ItemDatabase.Version * 397) ^ (int)L.Language;
+            if (version == _itemPoolVersion) return;
+
+            _itemPoolVersion = version;
+            _itemPool.Clear();
+            _itemPoolCats.Clear();
+            _itemCategories.Clear();
+
+            int count = ItemDatabase.CategoryCount;
+            for (int c = 0; c < count; c++)
+            {
+                string key = ItemDatabase.CategoryAt(c);
+                List<ItemDatabase.Entry> items = ItemDatabase.Items(key);
+                if (items == null || items.Count == 0) continue;
+
+                _itemCategories.Add(new PickerCategory { Id = key, Display = ItemDatabase.CategoryLabel(key) });
+                for (int i = 0; i < items.Count; i++)
+                {
+                    _itemPool.Add(new PickerEntry { Id = items[i].Id, Display = items[i].Display });
+                    _itemPoolCats.Add(key);
+                }
+            }
         }
 
         // ───────────────────────── 匹配 ─────────────────────────
@@ -329,30 +371,50 @@ namespace Live.Modules.Misc
         private static bool Contains(string text, string query, StringComparison cmp)
             => !string.IsNullOrEmpty(query) && !string.IsNullOrEmpty(text) && text.IndexOf(query, cmp) >= 0;
 
-        // ───────────────────────── 关注列表（IdPicker）─────────────────────────
+        // ───────────────────────── 关注列表（选择器面板）─────────────────────────
 
-        /// <summary>关注列表与 Xray 同一形态；Tokens 数组引用变化即代表名单变了。</summary>
+        /// <summary>
+        /// 关注名单来自 followIds（逗号串，键名与默认值不变）。内容没变时保持 _followTokens 的数组身份，
+        /// Rebuild 里的 ReferenceEquals 节流判据才成立；变了才重建 _followSet。
+        /// </summary>
         private void SyncFollow()
         {
-            _follow.Sync();
-            string[] tokens = _follow.Tokens;
-            if (ReferenceEquals(tokens, _followTokens)) return;
+            string[] tokens = _followSource.Tokens;
+            if (SameTokens(tokens, _followTokens)) return;
             _followTokens = tokens;
             _followSet.Clear();
             for (int i = 0; i < tokens.Length; i++) _followSet.Add(tokens[i]);
         }
 
-        /// <summary>分组数据源版本：物品库 / 语言 / 场景里出现过的 prefab 名集合任一变化都要重建下拉项。</summary>
-        private static int FollowSignature()
+        private static bool SameTokens(string[] a, string[] b)
         {
-            ItemDatabase.Ensure();
-            int sig = (ItemDatabase.Version * 397) ^ (int)L.Language;
+            if (a == null || b == null) return a == b;
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+                if (!string.Equals(a[i], b[i], StringComparison.Ordinal)) return false;
+            return true;
+        }
+
+        /// <summary>
+        /// 关注候选里的「场景那半边」：每 0.5s（= EntityCache.RefreshInterval）采一次 prefab 名集合，
+        /// 变了才 bump 版本 —— 窗口取 Revision 是每帧行为，绝不能在那里做全场景遍历（旧实现在这里踩过）。
+        /// </summary>
+        private void RefreshScene()
+        {
+            float now = Time.unscaledTime;
+            if (now < _nextSceneScan) return;
+            _nextSceneScan = now + EntityCache.RefreshInterval;
+
+            int sig = 17;
             sig = Mix(sig, EntityCache.Bodies);
+            sig = Mix(sig, EntityCache.Hostiles);
             sig = Mix(sig, EntityCache.Traps);
             sig = Mix(sig, EntityCache.Containers);
             sig = Mix(sig, EntityCache.Crystals);
-            sig = Mix(sig, EntityCache.Hostiles);
-            return sig;
+            if (sig == _followPoolSignature) return;
+
+            _followPoolSignature = sig;
+            _followRevision++;
         }
 
         /// <summary>与遍历顺序无关的 hash 累积：FindObjectsOfType 的返回顺序不保证稳定。</summary>
@@ -369,46 +431,59 @@ namespace Live.Modules.Misc
             return sig * 31 + sum;
         }
 
-        /// <summary>
-        /// 关注列表候选：物品库全部分类 + 「生物 / 实体」「陷阱」「容器」「水晶」四组 prefab。
-        /// 分组的用处是不必知道 prefab 名：生物 / 实体组里直接列当前场景里真出现过的实体，显示名用
-        /// EntityCache 的合成标签（暗影爬行者 / 守卫 / 显现体 …）并附 prefab 名，选中即恒高亮
-        /// （FollowHit 用 go.name 命中，标签同时参与匹配）。
-        /// </summary>
-        private static void BuildFollowGroups(IdPicker picker)
+        // ───────────────────────── 关注候选池（物品库 + 场景 prefab 四组）─────────────────────────
+
+        private const string FollowCreatures = "creatures";
+        private const string FollowTraps = "traps";
+        private const string FollowContainers = "containers";
+        private const string FollowCrystals = "crystals";
+
+        private sealed class FollowEntry
         {
-            int count = ItemDatabase.CategoryCount;
-            for (int i = 0; i < count; i++) IdPicker.AddCategory(picker, ItemDatabase.CategoryAt(i));
+            internal string Group;
+            internal string Id;
+            internal string Display;
+        }
+
+        /// <summary>
+        /// 关注候选的场景那半边：生物 / 实体（Body 层 + Hostiles 层）、陷阱、容器、水晶四组 prefab。
+        /// 分组的意义是不必知道 prefab 名：组里直接列当前场景里真出现过的实体，显示名用 EntityCache 的
+        /// 合成标签（暗影爬行者 / 守卫 / 显现体 …）并附 prefab 名；关注后 FollowHit 用 go.name 命中，
+        /// 标签同时参与匹配。重建只在场景 prefab 集合 / 语言变化时发生（不每帧扫场景）。
+        /// </summary>
+        private void EnsureFollowPool()
+        {
+            if (_followPoolRevision == _followRevision && _followPoolLanguage == L.Language) return;
+
+            _followPoolRevision = _followRevision;
+            _followPoolLanguage = L.Language;
+            _followPool.Clear();
 
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            CollectPrefabs(EntityCache.Bodies, seen, FollowCreatures);
+            CollectPrefabs(EntityCache.Hostiles, seen, FollowCreatures);
+            CollectPrefabs(EntityCache.Traps, seen, FollowTraps);
+            CollectPrefabs(EntityCache.Containers, seen, FollowContainers);
+            CollectPrefabs(EntityCache.Crystals, seen, FollowCrystals);
 
-            // 生物 / 实体：Body 层（人形生物）+ Hostiles 层（没有 Body 的守卫 / 暗影爬行者 / 显现体）。
-            List<IdPicker.Entry> bodies = new List<IdPicker.Entry>();
-            CollectPrefabs(EntityCache.Bodies, seen, bodies);
-            CollectPrefabs(EntityCache.Hostiles, seen, bodies);
-            AddGroup(picker, L.K("search_creatures_entities"), bodies);
-
-            List<IdPicker.Entry> traps = new List<IdPicker.Entry>();
-            CollectPrefabs(EntityCache.Traps, seen, traps);
-            AddGroup(picker, L.K("search_traps"), traps);
-
-            List<IdPicker.Entry> containers = new List<IdPicker.Entry>();
-            CollectPrefabs(EntityCache.Containers, seen, containers);
-            AddGroup(picker, L.K("search_containers"), containers);
-
-            List<IdPicker.Entry> crystals = new List<IdPicker.Entry>();
-            CollectPrefabs(EntityCache.Crystals, seen, crystals);
-            AddGroup(picker, L.K("search_crystals"), crystals);
+            _followPool.Sort(CompareFollowEntry);
         }
 
-        private static void AddGroup(IdPicker picker, string label, List<IdPicker.Entry> entries)
+        private static int CompareFollowEntry(FollowEntry a, FollowEntry b)
         {
-            if (entries.Count == 0) return;
-            entries.Sort((a, b) => string.Compare(a.Display, b.Display, StringComparison.OrdinalIgnoreCase));
-            picker.Group(label, entries);
+            int group = GroupRank(a.Group).CompareTo(GroupRank(b.Group));
+            return group != 0 ? group : string.Compare(a.Display, b.Display, StringComparison.OrdinalIgnoreCase);
         }
 
-        private static void CollectPrefabs(List<Entity> source, HashSet<string> seen, List<IdPicker.Entry> into)
+        private static int GroupRank(string group)
+        {
+            if (group == FollowCreatures) return 0;
+            if (group == FollowTraps) return 1;
+            if (group == FollowContainers) return 2;
+            return 3;
+        }
+
+        private void CollectPrefabs(List<Entity> source, HashSet<string> seen, string group)
         {
             for (int i = 0; i < source.Count; i++)
             {
@@ -418,8 +493,9 @@ namespace Live.Modules.Misc
                 if (string.IsNullOrEmpty(name) || !seen.Add(name)) continue;
 
                 string label = ItemNames.OneLine(source[i].Label);
-                into.Add(new IdPicker.Entry
+                _followPool.Add(new FollowEntry
                 {
+                    Group = group,
                     Id = name,
                     Display = string.IsNullOrEmpty(label) || label == name ? name : label + " (" + name + ")"
                 });
@@ -512,6 +588,241 @@ namespace Live.Modules.Misc
 
             for (int i = 0; i < _arrows.Count; i++)
                 HudArrow.Draw(_arrows[i], center, color, _labelStyle, _labelWidth, _labelHeight);
+        }
+
+        // ───────────────────────── 数据源：单选（分类 → 物品，回填关键词）─────────────────────────
+
+        /// <summary>
+        /// 「分类 → 物品」的单选数据源：候选 = 物品库 10 类；「选中」把物品名填进关键词并关窗。
+        /// 单选型（IPickerOptions.EditsList = false）：不画已添加列表与「删除」，也没有耐久 / 数量 / 放置。
+        /// </summary>
+        private sealed class BrowseSource : IPickerSource, IPickerOptions
+        {
+            private const int MaxEntries = 400;
+
+            private static readonly List<PickerPick> NoPicks = new List<PickerPick>();
+
+            private readonly Search _owner;
+
+            internal BrowseSource(Search owner) => _owner = owner;
+
+            public string Title => L.K("search_item");
+
+            public int Revision
+            {
+                get
+                {
+                    _owner.EnsureItemPool();
+                    return _owner._itemPoolVersion;
+                }
+            }
+
+            public bool SupportsDurability => false;
+            public bool SupportsCount => false;
+            public int DefaultCount => 1;
+            public bool SupportsPlacement => false;
+            public string ConfirmText => L.K("picker_done");
+            public bool EditsList => false;
+            public bool ClosesOnAdd => true;
+            public string AddText => L.K("picker_select");
+
+            public IReadOnlyList<PickerCategory> Categories
+            {
+                get
+                {
+                    _owner.EnsureItemPool();
+                    return _owner._itemCategories;
+                }
+            }
+
+            public void Search(string query, string category, List<PickerEntry> results)
+            {
+                _owner.EnsureItemPool();
+                if (results == null) return;
+
+                string q = query == null ? string.Empty : query.Trim();
+                string kind = string.IsNullOrEmpty(category) ? null : category;
+
+                for (int i = 0; i < _owner._itemPool.Count && results.Count < MaxEntries; i++)
+                {
+                    PickerEntry entry = _owner._itemPool[i];
+                    if (entry == null) continue;
+                    if (kind != null && !string.Equals(_owner._itemPoolCats[i], kind, StringComparison.Ordinal)) continue;
+                    if (q.Length > 0 && !Matches(entry.Id, entry.Display, q)) continue;
+                    results.Add(entry);
+                }
+            }
+
+            public string[] Details(string id)
+            {
+                List<string> lines = new List<string>(4);
+                lines.Add(DisplayOf(id));
+                lines.Add(L.K("picker_detail_id") + "：" + (id ?? string.Empty));
+
+                ItemInfo info = null;
+                try
+                {
+                    Dictionary<string, ItemInfo> all = Item.GlobalItems;
+                    if (all != null) all.TryGetValue(id ?? string.Empty, out info);
+                }
+                catch (Exception e) { MiscLog.Once("Search.BrowseDetails", e); }
+
+                if (info != null && !string.IsNullOrEmpty(info.category))
+                    lines.Add(L.K("picker_detail_category") + "：" + ItemDatabase.CategoryLabel(info.category));
+
+                return lines.ToArray();
+            }
+
+            public IReadOnlyList<PickerPick> Picks => NoPicks;
+
+            public string Add(string id, int durability, int count)
+            {
+                if (string.IsNullOrEmpty(id)) return L.K("picker_no_selection");
+                _owner.FillKeyword(id, DisplayOf(id));
+                return string.Empty;
+            }
+
+            public void Remove(int index) { }
+
+            public string Confirm(Vector2? target) => string.Empty;
+
+            private string DisplayOf(string id)
+            {
+                if (string.IsNullOrEmpty(id)) return string.Empty;
+                for (int i = 0; i < _owner._itemPool.Count; i++)
+                    if (string.Equals(_owner._itemPool[i].Id, id, StringComparison.Ordinal))
+                        return _owner._itemPool[i].Display;
+                return id;
+            }
+        }
+
+        // ───────────────────────── 数据源：关注列表（物品库 + 场景 prefab 四组）─────────────────────────
+
+        /// <summary>
+        /// 关注列表的数据源：候选 = 物品库 10 类 + 生物/实体、陷阱、容器、水晶四组 prefab；
+        /// 已添加列表 = followIds（逗号串，键名与默认值不变）。名单型：添加/× 增删，没有耐久 / 数量 / 放置。
+        /// </summary>
+        private sealed class FollowSource : PickerListSource
+        {
+            private const int MaxEntries = 400;
+
+            private readonly Search _owner;
+            private readonly List<PickerCategory> _categories = new List<PickerCategory>();
+            private int _catVersion = int.MinValue;
+            private int _catScene = int.MinValue;
+            private L.Lang _catLanguage;
+
+            internal FollowSource(Search owner)
+                : base(() => owner._followRaw.Value, raw => owner._followRaw.Value = raw)
+            {
+                _owner = owner;
+            }
+
+            public override string Title => L.K("search_watch_list");
+
+            /// <summary>物品库版本 / 语言 / 场景 prefab 集合（0.5s 采样一次）任一变化都要重拉候选。</summary>
+            public override int Revision
+            {
+                get
+                {
+                    ItemDatabase.Ensure();
+                    return ((ItemDatabase.Version * 397) ^ (int)L.Language) * 31 + _owner._followRevision;
+                }
+            }
+
+            public override IReadOnlyList<PickerCategory> Categories
+            {
+                get
+                {
+                    _owner.EnsureItemPool();
+                    _owner.EnsureFollowPool();
+
+                    if (_catVersion == _owner._itemPoolVersion && _catLanguage == L.Language
+                        && _catScene == _owner._followRevision) return _categories;
+
+                    _catVersion = _owner._itemPoolVersion;
+                    _catLanguage = L.Language;
+                    _catScene = _owner._followRevision;
+
+                    _categories.Clear();
+                    for (int i = 0; i < _owner._itemCategories.Count; i++) _categories.Add(_owner._itemCategories[i]);
+
+                    AddGroupCategory(FollowCreatures, L.K("search_creatures_entities"));
+                    AddGroupCategory(FollowTraps, L.K("search_traps"));
+                    AddGroupCategory(FollowContainers, L.K("search_containers"));
+                    AddGroupCategory(FollowCrystals, L.K("search_crystals"));
+                    return _categories;
+                }
+            }
+
+            public override void Search(string query, string category, List<PickerEntry> results)
+            {
+                if (results == null) return;
+                _owner.EnsureItemPool();
+                _owner.EnsureFollowPool();
+
+                string q = query == null ? string.Empty : query.Trim();
+                string kind = string.IsNullOrEmpty(category) ? null : category;
+
+                for (int i = 0; i < _owner._itemPool.Count && results.Count < MaxEntries; i++)
+                {
+                    PickerEntry entry = _owner._itemPool[i];
+                    if (entry == null) continue;
+                    if (kind != null && !string.Equals(_owner._itemPoolCats[i], kind, StringComparison.Ordinal)) continue;
+                    if (q.Length > 0 && !Matches(entry.Id, entry.Display, q)) continue;
+                    results.Add(entry);
+                }
+
+                for (int i = 0; i < _owner._followPool.Count && results.Count < MaxEntries; i++)
+                {
+                    FollowEntry entry = _owner._followPool[i];
+                    if (entry == null) continue;
+                    if (kind != null && !string.Equals(entry.Group, kind, StringComparison.Ordinal)) continue;
+                    if (q.Length > 0 && !Matches(entry.Id, entry.Display, q)) continue;
+                    results.Add(new PickerEntry { Id = entry.Id, Display = entry.Display });
+                }
+            }
+
+            public override string[] Details(string id)
+            {
+                List<string> lines = new List<string>(4);
+                lines.Add(DisplayOf(id));
+                lines.Add(L.K("picker_detail_id") + "：" + (id ?? string.Empty));
+                return lines.ToArray();
+            }
+
+            protected override string DisplayOf(string id)
+            {
+                if (string.IsNullOrEmpty(id)) return string.Empty;
+
+                _owner.EnsureItemPool();
+                for (int i = 0; i < _owner._itemPool.Count; i++)
+                    if (string.Equals(_owner._itemPool[i].Id, id, StringComparison.Ordinal))
+                        return _owner._itemPool[i].Display;
+
+                _owner.EnsureFollowPool();
+                for (int i = 0; i < _owner._followPool.Count; i++)
+                    if (string.Equals(_owner._followPool[i].Id, id, StringComparison.Ordinal))
+                        return _owner._followPool[i].Display;
+
+                return id;
+            }
+
+            private void AddGroupCategory(string group, string label)
+            {
+                for (int i = 0; i < _owner._followPool.Count; i++)
+                {
+                    if (!string.Equals(_owner._followPool[i].Group, group, StringComparison.Ordinal)) continue;
+                    _categories.Add(new PickerCategory { Id = group, Display = label });
+                    return;
+                }
+            }
+        }
+
+        private static bool Matches(string id, string display, string query)
+        {
+            if (display != null && display.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return id != null && id.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
         }
     }
 }

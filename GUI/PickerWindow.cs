@@ -26,6 +26,24 @@ namespace Live.GUI
         internal int Count = 1;
     }
 
+    /// <summary>
+    /// 选择器的可选能力（生成型数据源不实现 = 全默认，因此刷物品/刷生物/大扫除一字不用改）：
+    ///   · 名单型数据源把「已添加列表」当成编辑对象（EditsList = true，默认）；
+    ///   · 单选型数据源（搜索的「分类 → 物品」回填关键词）点了就走：不要已添加列表与「删除」，
+    ///     「添加」成功后立刻关窗。
+    /// </summary>
+    internal interface IPickerOptions
+    {
+        /// <summary>false = 不画「已添加列表」与「删除」，明细区吃掉这块空间。</summary>
+        bool EditsList { get; }
+
+        /// <summary>true = 「添加」成功后立刻关窗（单选型数据源）。</summary>
+        bool ClosesOnAdd { get; }
+
+        /// <summary>「添加」按钮文字（null/空 = 用 picker_add）。</summary>
+        string AddText { get; }
+    }
+
     /// <summary>分类行的一项：Id 落盘（picker.&lt;id&gt;.category），Display 是玩家看到的文本。</summary>
     internal sealed class PickerCategory
     {
@@ -174,6 +192,10 @@ namespace Live.GUI
         private int _count = 1;
         private bool _dragCount;
 
+        /// <summary>单选型数据源的能力位（每帧由 IPickerOptions 刷新，缺省 = 名单型）。</summary>
+        private bool _closesOnAdd;
+        private string _addText;
+
         // ── 滚动条拖拽（三个列表各一条：0 = 条目，1 = 明细，2 = 已添加）──
         private const int ScrollNone = -1;
         private int _dragScroll = ScrollNone;
@@ -223,6 +245,7 @@ namespace Live.GUI
             internal bool HasDurability;
             internal bool HasCount;
             internal bool HasPlacement;
+            internal bool EditsList;
         }
 
         internal PickerWindow(string id, IPickerSource source)
@@ -424,19 +447,33 @@ namespace Live.GUI
             r.List = new Rect(left, listTop, leftWidth, Mathf.Max(row, top + innerHeight - listTop));
 
             // 右栏：明细在上、中栏控件居中、已添加列表与「删除」在下。
-            float detailsHeight = Mathf.Clamp(innerHeight * 0.42f, row * 3f, Mathf.Max(row * 3f, innerHeight - row * 6f));
+            r.HasCount = _source.SupportsCount;
+            r.HasDurability = _source.SupportsDurability;
+            r.HasPlacement = _source.SupportsPlacement;
+
+            IPickerOptions options = _source as IPickerOptions;
+            r.EditsList = options == null || options.EditsList;
+            _closesOnAdd = options != null && options.ClosesOnAdd;
+            _addText = options == null ? null : options.AddText;
+
+            float valueWidth = 46f * Theme.Scale;
+            float trackHeight = Mathf.Max(2f, Theme.ScrollTrackWidth * 1.5f);
+
+            // 中栏控件高度先算出来：单选型数据源没有已添加列表，明细区就把那块空间吃掉。
+            float middleHeight = 0f;
+            if (r.HasCount) middleHeight += row + pad * 0.5f;
+            if (r.HasDurability) middleHeight += row + pad * 0.5f + box + pad;
+            else middleHeight += button + pad;
+
+            float detailsHeight = r.EditsList
+                ? Mathf.Clamp(innerHeight * 0.42f, row * 3f, Mathf.Max(row * 3f, innerHeight - row * 6f))
+                : Mathf.Max(row * 3f, innerHeight - middleHeight - pad);
+
             r.Details = new Rect(rightX, top, rightWidth, detailsHeight);
 
             float y = r.Details.yMax + pad;
             float addWidth = Mathf.Max(80f * Theme.Scale, rightWidth * 0.42f);
             float fieldWidth = Mathf.Min(rightWidth - addWidth - pad, 84f * Theme.Scale);
-
-            r.HasCount = _source.SupportsCount;
-            r.HasDurability = _source.SupportsDurability;
-            r.HasPlacement = _source.SupportsPlacement;
-
-            float valueWidth = 46f * Theme.Scale;
-            float trackHeight = Mathf.Max(2f, Theme.ScrollTrackWidth * 1.5f);
 
             // 数量行在耐久上面一行（玩家要求的位置）；两者都是「标签 + 滑条 + 读数」同一种行。
             if (r.HasCount)
@@ -469,9 +506,18 @@ namespace Live.GUI
                 y += button + pad;
             }
 
-            r.Delete = new Rect(rightX, top + innerHeight - button, rightWidth, button);
-            float addedTop = y;
-            r.Added = new Rect(rightX, addedTop, rightWidth, Mathf.Max(row, r.Delete.y - pad - addedTop));
+            if (r.EditsList)
+            {
+                r.Delete = new Rect(rightX, top + innerHeight - button, rightWidth, button);
+                float addedTop = y;
+                r.Added = new Rect(rightX, addedTop, rightWidth, Mathf.Max(row, r.Delete.y - pad - addedTop));
+            }
+            else
+            {
+                // 单选型数据源：没有已添加列表，也没有「删除」。
+                r.Delete = new Rect(0f, 0f, 0f, 0f);
+                r.Added = new Rect(0f, 0f, 0f, 0f);
+            }
 
             float bottomY = _y + height - pad - button;
             if (r.HasPlacement)
@@ -616,11 +662,14 @@ namespace Live.GUI
             // 「添加」按钮永远在（刷生物没有耐久，但必须有添加）。
             if (r.HasCount) PaintCount(r);
             if (r.HasDurability) PaintDurability(r);
-            if (Button(r.Add, L.K("picker_add"))) AddCurrent();
+            if (Button(r.Add, string.IsNullOrEmpty(_addText) ? L.K("picker_add") : _addText)) AddCurrent();
+            if (!_open) return;      // 单选型数据源点完就走：本帧不再画剩下的控件
 
-            PaintAdded(r);
-
-            if (Button(r.Delete, L.K("picker_delete"))) RemovePick(_pickIndex);
+            if (r.EditsList)
+            {
+                PaintAdded(r);
+                if (Button(r.Delete, L.K("picker_delete"))) RemovePick(_pickIndex);
+            }
 
             if (r.HasPlacement && Button(r.ToCursor, L.K("picker_to_cursor"), _placing)) TogglePlacement();
 
@@ -1268,12 +1317,21 @@ namespace Live.GUI
                 message = exception.Message;
             }
 
-            if (!string.IsNullOrEmpty(message)) Notifications.Show(message, false);
-            else
+            if (!string.IsNullOrEmpty(message))
             {
-                IReadOnlyList<PickerPick> picks = Picks();
-                if (picks != null) _addedScroll = Mathf.Max(0, picks.Count - 1);
+                Notifications.Show(message, false);
+                return;
             }
+
+            // 单选型数据源（搜索的「分类 → 物品」）：点一下就把值填回去，窗口跟着收起。
+            if (_closesOnAdd)
+            {
+                Close();
+                return;
+            }
+
+            IReadOnlyList<PickerPick> picks = Picks();
+            if (picks != null) _addedScroll = Mathf.Max(0, picks.Count - 1);
         }
 
         private void RemovePick(int index)
@@ -1660,6 +1718,154 @@ namespace Live.GUI
             if (_errorLogged) return;
             _errorLogged = true;
             LivePlugin.Log?.LogError("[PickerWindow:" + _id + "] " + exception);
+        }
+    }
+
+    /// <summary>
+    /// 「名单型」数据源基类：已添加列表就是某个设置项里的逗号串（旧键原样，加/删立刻写回），
+    /// 没有耐久 / 数量 / 放置，「确认」显示「完成」并关窗。子类只提供候选（分类行 / 搜索 / 明细）
+    /// 与显示名 —— 搜索的关注列表、矿透、脆皮生物、自动进食四处共用这一套。
+    /// </summary>
+    internal abstract class PickerListSource : IPickerSource, IPickerOptions
+    {
+        internal static readonly string[] NoIds = new string[0];
+
+        /// <summary>与旧 IdPicker 同一批分隔符（旧 INI 里的全角逗号/分号也认）。</summary>
+        private static readonly char[] Separators = { ',', '\uff0c', ';', '\uff1b' };
+
+        private readonly Func<string> _read;
+        private readonly Action<string> _write;
+        private readonly List<PickerPick> _picks = new List<PickerPick>();
+
+        /// <summary>已解析的原文：只有它变了才重解析（窗口每帧都会读 Picks/Tokens）。</summary>
+        private string _builtRaw;
+
+        /// <summary>名单的数组视图（名单不变时保持同一实例）。</summary>
+        private string[] _tokens = NoIds;
+
+        protected PickerListSource(Func<string> read, Action<string> write)
+        {
+            _read = read;
+            _write = write;
+        }
+
+        public abstract string Title { get; }
+        public abstract int Revision { get; }
+        public abstract IReadOnlyList<PickerCategory> Categories { get; }
+        public abstract void Search(string query, string category, List<PickerEntry> results);
+        public abstract string[] Details(string id);
+
+        /// <summary>条目 id → 玩家看到的文本（已添加列表里也用这个）。</summary>
+        protected abstract string DisplayOf(string id);
+
+        public bool SupportsDurability => false;
+        public bool SupportsCount => false;
+        public int DefaultCount => 1;
+        public bool SupportsPlacement => false;
+        public bool EditsList => true;
+        public bool ClosesOnAdd => false;
+
+        /// <summary>「添加」按钮沿用 picker_add：名单型的语义就是「加进名单」。</summary>
+        public string AddText => null;
+
+        public string ConfirmText => L.K("picker_done");
+
+        /// <summary>
+        /// 当前名单（已 Trim、去重、保持写入顺序）。数组只在名单真的变化时重建 ——
+        /// 调用方（模块每拍的 Sync）拿它做内容/引用比较，不能每帧新分配一个。
+        /// </summary>
+        internal string[] Tokens
+        {
+            get
+            {
+                Sync();
+                return _tokens;
+            }
+        }
+
+        public IReadOnlyList<PickerPick> Picks
+        {
+            get
+            {
+                Sync();
+                return _picks;
+            }
+        }
+
+        public string Add(string id, int durability, int count)
+        {
+            if (string.IsNullOrEmpty(id)) return L.K("picker_no_selection");
+            Sync();
+
+            for (int i = 0; i < _picks.Count; i++)
+                if (string.Equals(_picks[i].Id, id, StringComparison.OrdinalIgnoreCase)) return string.Empty;
+
+            _picks.Add(new PickerPick { Id = id, Display = DisplayOf(id), Count = 1 });
+            Flush();
+            return string.Empty;
+        }
+
+        public void Remove(int index)
+        {
+            Sync();
+            if (index < 0 || index >= _picks.Count) return;
+            _picks.RemoveAt(index);
+            Flush();
+        }
+
+        public virtual string Confirm(Vector2? target) => string.Empty;
+
+        /// <summary>原文 → 名单；写回格式与旧 IdPicker 一致（逗号串），旧配置不需要任何迁移。</summary>
+        private void Sync()
+        {
+            string raw = _read == null ? string.Empty : _read() ?? string.Empty;
+            if (string.Equals(raw, _builtRaw, StringComparison.Ordinal)) return;
+
+            _builtRaw = raw;
+            _picks.Clear();
+
+            string[] tokens = raw.Split(Separators, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                string id = tokens[i].Trim();
+                if (id.Length == 0) continue;
+
+                bool duplicate = false;
+                for (int j = 0; j < _picks.Count; j++)
+                {
+                    if (!string.Equals(_picks[j].Id, id, StringComparison.OrdinalIgnoreCase)) continue;
+                    duplicate = true;
+                    break;
+                }
+                if (duplicate) continue;
+
+                _picks.Add(new PickerPick { Id = id, Display = DisplayOf(id), Count = 1 });
+            }
+
+            RebuildTokens();
+        }
+
+        /// <summary>名单 → 原文（这里不能再走 Sync，否则会把刚加的条目按旧原文抹掉）。</summary>
+        private void Flush()
+        {
+            if (_write == null) return;
+
+            RebuildTokens();
+            _builtRaw = string.Join(",", _tokens);
+            _write(_builtRaw);
+        }
+
+        private void RebuildTokens()
+        {
+            if (_picks.Count == 0)
+            {
+                _tokens = NoIds;
+                return;
+            }
+
+            string[] ids = new string[_picks.Count];
+            for (int i = 0; i < _picks.Count; i++) ids[i] = _picks[i].Id;
+            _tokens = ids;
         }
     }
 }

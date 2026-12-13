@@ -200,6 +200,7 @@
   "spawnitem_spawn": "Spawn",
   "picker_open_panel": "Open panel",
   "picker_add": "Add",
+  "picker_select": "Select",
   "picker_delete": "Delete",
   "picker_to_cursor": "To cursor",
   "picker_place_hint": "Click the world to place (right-click or Esc to cancel)",

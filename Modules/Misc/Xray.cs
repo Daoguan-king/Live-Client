@@ -54,8 +54,7 @@ namespace Live.Modules.Misc
 
         private static readonly Comparison<Hit> ByNear = (a, b) => a.SqrDist.CompareTo(b.SqrDist);
 
-        private readonly CategoryPicker _picker;
-        private readonly ActionSetting _toggle;
+        private readonly PickerWindow _window;
         private readonly ActionSetting _clear;
         private readonly TextSetting _targets;
         private readonly SliderSetting _radius;
@@ -78,13 +77,13 @@ namespace Live.Modules.Misc
 
         public Xray()
         {
-            // 键名与显示名不变：pickCategory / pickBlock（分类 → 方块），数据源是 BlockTable 的 11 组。
-            _picker = new CategoryPicker("Xray", "pickCategory", L.K("xray_block_category"),
-                "pickBlock", L.K("xray_block"), s => Add(s), PickerSignature, BuildBlockGroups);
-            _toggle = Add(new ActionSetting("toggle", ToggleText, ToggleSelected));
-            _clear = Add(new ActionSetting("clear", ClearText, ClearTargets));
+            // 目标方块改在 PickerWindow 里维护（分类 = BlockTable 的 11 组，添加/行尾 × 增删）。
+            // 旧的 pickCategory / pickBlock 两级下拉不再写入，配置里已有的值原样保留。
             _targets = Add(new TextSetting("targets", L.K("xray_target_block_ids"), "34,35"));
-            _targets.Visible = () => false; // 纯存储：id 以逗号分隔落盘，界面用上面的分类下拉框维护
+            _targets.Visible = () => false; // 纯存储：id 以逗号分隔落盘，界面由选择器窗口维护
+            _window = new PickerWindow("Xray", new BlockSource(this));
+            Add(new ActionSetting("panel", PanelText, OpenPanel));
+            _clear = Add(new ActionSetting("clear", ClearText, ClearTargets));
             _radius = Add(new SliderSetting("radius", L.K("xray_radius_blocks"), 32.0, 4.0, 64.0, 0));
             _color = Add(new ColorSetting("color", L.K("xray_outline_color"), Theme.Hex("#FF6BD6")));
             _arrowLimit = Add(new SliderSetting("arrowLimit", L.K("xray_offscreen_arrows"), 8.0, 1.0, 32.0, 0));
@@ -110,6 +109,7 @@ namespace Live.Modules.Misc
         {
             Active = false;
             HudLayer.Unregister(this);
+            _window.Close();
             _hits.Clear();
             _arrows.Clear();
         }
@@ -119,7 +119,6 @@ namespace Live.Modules.Misc
             if (!Active) return;
             try
             {
-                _picker.Sync();
                 Rebuild();
             }
             catch (Exception e) { MiscLog.Once("Xray.OnUpdate", e); }
@@ -129,81 +128,24 @@ namespace Live.Modules.Misc
 
         internal static void Invalidate() => _dirty = true;
 
-        // ───────────────────────── 分类下拉框（分类 → 方块，数据源 = BlockTable）─────────────────────────
+        // ───────────────────────── 目标选择面板（分类 = BlockTable 的 11 组）─────────────────────────
 
-        /// <summary>数据源签名：方块名表版本（世界/语言/自检结果变化时 +1）与界面语言。</summary>
-        private static int PickerSignature()
+        /// <summary>设置弹层里的入口：显示当前目标数（先把 targets 解析一遍，模块关着也准）。</summary>
+        private string PanelText()
         {
-            BlockTable.Refresh();
-            return (BlockTable.Version * 397) ^ (int)L.Language;
+            ParseTargets(_targets.Value);
+            return L.K("xray_target_block_ids") + "（" + _targetSet.Count + "）";
         }
 
-        private static void BuildBlockGroups(CategoryPicker picker)
-        {
-            for (int group = 0; group < BlockTable.GroupCount; group++)
-            {
-                int[] ids = BlockTable.IdsOfGroup(group);
-                if (ids == null || ids.Length == 0) continue;
-
-                List<CategoryPicker.Entry> entries = new List<CategoryPicker.Entry>(ids.Length);
-                for (int i = 0; i < ids.Length; i++)
-                {
-                    entries.Add(new CategoryPicker.Entry
-                    {
-                        Id = ids[i].ToString(CultureInfo.InvariantCulture),
-                        Display = BlockTable.Label(ids[i])
-                    });
-                }
-                picker.Group(BlockTable.GroupLabel(group), entries);
-            }
-        }
-
-        private int SelectedBlockId()
-        {
-            CategoryPicker.Entry entry = _picker.Current;
-            return int.TryParse(entry.Id, NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) ? id : 0;
-        }
-
-        // ───────────────────────── 目标集合（id 逗号分隔，落盘在隐藏的 TextSetting）─────────────────────────
-
-        private string ToggleText()
-        {
-            int id = SelectedBlockId();
-            if (id <= 0) return L.K("xray_no_block");
-            string name = BlockTable.Label(id);
-            return _targetSet.Contains(id)
-                ? L.K("xray_remove") + name
-                : L.K("xray_add") + name;
-        }
+        private void OpenPanel() => _window.Toggle();
 
         private string ClearText()
             => L.K("xray_clear") + " (" + _targetSet.Count + ")";
 
-        private void ToggleSelected()
-        {
-            int id = SelectedBlockId();
-            if (id <= 0) return;
-            if (!_targetSet.Remove(id)) _targetSet.Add(id);
-            SaveTargets();
-        }
-
         private void ClearTargets()
         {
             _targetSet.Clear();
-            SaveTargets();
-        }
-
-        private void SaveTargets()
-        {
-            List<int> ids = new List<int>(_targetSet);
-            ids.Sort();
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < ids.Count; i++)
-            {
-                if (i > 0) sb.Append(',');
-                sb.Append(ids[i].ToString(CultureInfo.InvariantCulture));
-            }
-            _targets.Value = sb.ToString(); // Changed → 自动落盘；下一拍 Rebuild 按字符串比对重新解析
+            _targets.Value = string.Empty; // Changed → 自动落盘；下一拍 Rebuild 按字符串比对重新解析
             _dirty = true;
         }
 
@@ -372,6 +314,126 @@ namespace Live.Modules.Misc
                 if (!Active) return;
                 _dirty = true;
             }
+        }
+
+        // ───────────────────────── 数据源（分类 = BlockTable 的 11 组）─────────────────────────
+
+        /// <summary>
+        /// 目标方块的数据源：候选 = BlockTable 的 11 组，已添加列表 = 隐藏的 targets（逗号串，
+        /// 默认 "34,35" 与写入格式完全不变）。名单型：没有耐久 / 数量 / 放置，「确认」显示「完成」并关窗。
+        /// </summary>
+        private sealed class BlockSource : PickerListSource
+        {
+            private const int MaxEntries = 400;
+
+            private readonly Xray _owner;
+
+            internal BlockSource(Xray owner)
+                : base(() => owner._targets.Value,
+                       raw =>
+                       {
+                           owner._targets.Value = raw; // Changed → 自动落盘
+                           _dirty = true;              // 下一拍 Rebuild 按字符串比对重新解析
+                       })
+            {
+                _owner = owner;
+            }
+
+            public override string Title => L.K("xray_target_block_ids");
+
+            /// <summary>方块名表版本（世界/语言/自检结果变化时 +1）与界面语言的混合。</summary>
+            public override int Revision
+            {
+                get
+                {
+                    BlockTable.Refresh();
+                    return (BlockTable.Version * 397) ^ (int)L.Language;
+                }
+            }
+
+            public override IReadOnlyList<PickerCategory> Categories
+            {
+                get
+                {
+                    BlockTable.Refresh();
+                    List<PickerCategory> list = new List<PickerCategory>(BlockTable.GroupCount);
+                    for (int group = 0; group < BlockTable.GroupCount; group++)
+                    {
+                        int[] ids = BlockTable.IdsOfGroup(group);
+                        if (ids == null || ids.Length == 0) continue;
+                        list.Add(new PickerCategory { Id = GroupId(group), Display = BlockTable.GroupLabel(group) });
+                    }
+                    return list;
+                }
+            }
+
+            public override void Search(string query, string category, List<PickerEntry> results)
+            {
+                if (results == null) return;
+
+                BlockTable.Refresh();
+                string q = query == null ? string.Empty : query.Trim();
+
+                for (int group = 0; group < BlockTable.GroupCount && results.Count < MaxEntries; group++)
+                {
+                    if (!string.IsNullOrEmpty(category) &&
+                        !string.Equals(GroupId(group), category, StringComparison.Ordinal)) continue;
+
+                    int[] ids = BlockTable.IdsOfGroup(group);
+                    if (ids == null) continue;
+
+                    for (int i = 0; i < ids.Length && results.Count < MaxEntries; i++)
+                    {
+                        string id = ids[i].ToString(CultureInfo.InvariantCulture);
+                        string display = BlockTable.Label(ids[i]);
+                        if (q.Length > 0 && !Matches(id, display, q)) continue;
+                        results.Add(new PickerEntry { Id = id, Display = display });
+                    }
+                }
+            }
+
+            private static bool Matches(string id, string display, string query)
+            {
+                if (display != null && display.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                return id != null && id.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+
+            public override string[] Details(string id)
+            {
+                BlockTable.Refresh();
+                List<string> lines = new List<string>(4);
+                lines.Add(DisplayOf(id));
+                lines.Add(L.K("picker_detail_id") + "：" + (id ?? string.Empty));
+
+                int blockId;
+                if (int.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out blockId))
+                {
+                    for (int group = 0; group < BlockTable.GroupCount; group++)
+                    {
+                        int[] ids = BlockTable.IdsOfGroup(group);
+                        if (ids == null) continue;
+                        for (int i = 0; i < ids.Length; i++)
+                        {
+                            if (ids[i] != blockId) continue;
+                            lines.Add(L.K("picker_detail_category") + "：" + BlockTable.GroupLabel(group));
+                            return lines.ToArray();
+                        }
+                    }
+                }
+
+                return lines.ToArray();
+            }
+
+            protected override string DisplayOf(string id)
+            {
+                int blockId;
+                return int.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out blockId)
+                    ? BlockTable.Label(blockId)
+                    : (id ?? string.Empty);
+            }
+
+            /// <summary>分类 id 用组序号（落盘稳定），显示名才是本地化的组名。</summary>
+            private static string GroupId(int group) => "g" + group.ToString(CultureInfo.InvariantCulture);
         }
     }
 }

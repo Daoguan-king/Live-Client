@@ -200,6 +200,7 @@
   "spawnitem_spawn": "生成",
   "picker_open_panel": "打开面板",
   "picker_add": "添加",
+  "picker_select": "选中",
   "picker_delete": "删除",
   "picker_to_cursor": "到指针",
   "picker_place_hint": "点击世界放置（右键或 Esc 取消）",

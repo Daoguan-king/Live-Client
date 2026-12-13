@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Live.Core;
+using Live.GUI;
 using Live.Modules.Misc;
 using Live.Modules.Render;
 using UnityEngine;
@@ -54,8 +55,9 @@ namespace Live.Modules.Player
     ///     「立即把所有被改写的血量写回原值」。若空名单仍表示「全部 animal」，清空后同一拍 Apply 就会把
     ///     它们重新钳回去——这是旧实现的漏洞（清空看着像没恢复）。
     ///
-    /// 目标选择：IdPicker（Live/Modules/Misc/IdPicker.cs，internal 静态类，未改动）——
-    ///   分类下拉是「动物」/「其他实体」，条目下拉是该类里出现过的 prefab id，显示为本地化名。
+    /// 目标选择：PickerWindow（Live/GUI/PickerWindow.cs，名单型数据源）——
+    ///   分类行是「动物」/「其他实体」，列表是该类里出现过的 prefab id，显示为本地化名；
+    ///   点「添加」进名单、行尾 × 移出，落盘仍是隐藏的 targets 逗号串（键名与默认值不变）。
     ///   候选来自当前场景里真实存在的 BuildingEntity（游戏没有建筑 prefab 注册表：types 'Building|Prefab|Database|Spawn'
     ///   只返回 BuildingEntity、CaveTickSpawner（+ 其 &lt;SpawnSpiders&gt;d__3）、GuardSpawner，都不含 prefab 列表），
     ///   所以进新层、遇到新生物时列表会自动重建。
@@ -80,7 +82,16 @@ namespace Live.Modules.Player
         private string[] _selected = new string[0];
 
         private readonly TextSetting _targets;
-        private readonly IdPicker _pick;
+        private readonly PickerWindow _window;
+        private readonly TargetSource _source;
+
+        // ── 候选池（当前场景里出现过的 BuildingEntity id），只在场景集合 / 语言变化时重建 ──
+        private readonly List<PickerEntry> _animalEntries = new List<PickerEntry>();
+        private readonly List<PickerEntry> _otherEntries = new List<PickerEntry>();
+        private readonly Dictionary<string, string> _displayById =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly List<PickerCategory> _categories = new List<PickerCategory>();
+        private int _poolVersion = int.MinValue;
 
         private BuildingEntity[] _scan = new BuildingEntity[0];
         private string[] _scanIds = new string[0];
@@ -101,8 +112,12 @@ namespace Live.Modules.Player
 
         public FragileCreatures()
         {
+            // 目标名单仍在键 targets（逗号串，默认空）里，界面改由选择器面板维护。
             _targets = Add(new TextSetting("targets", L.K("targets"), ""));
-            _pick = new IdPicker("FragileCreatures.targets", "targets", _targets, Signature, BuildGroups, s => Add(s));
+            _targets.Visible = () => false;
+            _source = new TargetSource(this);
+            _window = new PickerWindow("FragileCreatures", _source);
+            Add(new ActionSetting("panel", PanelText, OpenPanel));
             Sync();
         }
 
@@ -124,6 +139,7 @@ namespace Live.Modules.Player
         public override void OnDisable()
         {
             Active = false;
+            _window.Close();
             RestoreAll();
         }
 
@@ -148,11 +164,23 @@ namespace Live.Modules.Player
         /// </summary>
         private void Sync()
         {
-            _pick.Sync();
-            string[] tokens = _pick.Tokens ?? EmptySelection;
+            string[] tokens = _source.Tokens ?? EmptySelection;
             if (SameTokens(tokens, _selected)) return;
             _selected = tokens;
             Prune(tokens);
+        }
+
+        private string PanelText()
+        {
+            Sync();
+            return L.K("targets") + "（" + _selected.Length + "）";
+        }
+
+        private void OpenPanel()
+        {
+            if (!Enabled) return;
+            Sync();
+            _window.Toggle();
         }
 
         private static readonly string[] EmptySelection = new string[0];
@@ -289,44 +317,135 @@ namespace Live.Modules.Player
             }
         }
 
-        /// <summary>IdPicker 的回调每拍都会调用，必须是 O(1)：只读缓存版本号。</summary>
-        private int Signature() => (_cacheVersion * 397) ^ (int)L.Language;
+        // ───────────────────────── 候选池（场景里出现过的 BuildingEntity）─────────────────────────
 
-        private void BuildGroups(IdPicker picker)
+        private const string AnimalGroup = "animals";
+        private const string OtherGroup = "others";
+
+        /// <summary>
+        /// 候选池 = 当前场景里真实出现过的 BuildingEntity（游戏没有建筑 prefab 注册表，见类注释），
+        /// 分「动物 / 其他实体」两组，显示名用 BuildingEntity::fullName。只在场景集合 / 语言变化时重建。
+        /// </summary>
+        private void EnsurePool()
         {
-            BuildingEntity[] scan = _scan;
-            if (scan == null || scan.Length == 0) return;
+            int version = (_cacheVersion * 397) ^ (int)L.Language;
+            if (version == _poolVersion) return;
+            _poolVersion = version;
 
-            Dictionary<string, bool> animalById = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-            Dictionary<string, string> displayById = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            _animalEntries.Clear();
+            _otherEntries.Clear();
+            _displayById.Clear();
+            _categories.Clear();
+
+            BuildingEntity[] scan = _scan;
             for (int i = 0; i < scan.Length; i++)
             {
                 BuildingEntity entity = scan[i];
                 if (entity == null) continue;
+
                 string id = entity.id;
-                if (string.IsNullOrEmpty(id) || displayById.ContainsKey(id)) continue;
-                displayById[id] = DisplayOf(entity);
-                animalById[id] = entity.animal;
-            }
-            if (displayById.Count == 0) return;
+                if (string.IsNullOrEmpty(id) || _displayById.ContainsKey(id)) continue;
 
-            List<IdPicker.Entry> animals = new List<IdPicker.Entry>();
-            List<IdPicker.Entry> others = new List<IdPicker.Entry>();
-            foreach (KeyValuePair<string, string> pair in displayById)
-            {
-                IdPicker.Entry entry = new IdPicker.Entry { Id = pair.Key, Display = pair.Value };
-                if (animalById[pair.Key]) animals.Add(entry);
-                else others.Add(entry);
+                string display = DisplayOf(entity);
+                _displayById[id] = display;
+
+                PickerEntry entry = new PickerEntry { Id = id, Display = display };
+                if (entity.animal) _animalEntries.Add(entry);
+                else _otherEntries.Add(entry);
             }
 
-            animals.Sort(CompareEntry);
-            others.Sort(CompareEntry);
-            picker.Group(L.K("animals"), animals);
-            picker.Group(L.K("other_entities"), others);
+            _animalEntries.Sort(CompareEntry);
+            _otherEntries.Sort(CompareEntry);
+
+            if (_animalEntries.Count > 0) _categories.Add(new PickerCategory { Id = AnimalGroup, Display = L.K("animals") });
+            if (_otherEntries.Count > 0) _categories.Add(new PickerCategory { Id = OtherGroup, Display = L.K("other_entities") });
         }
 
-        private static int CompareEntry(IdPicker.Entry a, IdPicker.Entry b)
+        private static int CompareEntry(PickerEntry a, PickerEntry b)
             => string.Compare(a.Display, b.Display, StringComparison.CurrentCultureIgnoreCase);
+
+        // ───────────────────────── 数据源：目标名单（targets 逗号串）─────────────────────────
+
+        /// <summary>
+        /// 目标名单的数据源：候选 = 场景里的动物 / 其他实体，已添加列表 = 隐藏的 targets（逗号串，
+        /// 键名与默认值不变）。名单型：没有耐久 / 数量 / 放置，「确认」显示「完成」并关窗；
+        /// 名单一变 Sync() 的 Prune 就把被移出的实体血量写回（语义与旧 IdPicker 完全一致）。
+        /// </summary>
+        private sealed class TargetSource : PickerListSource
+        {
+            private const int MaxEntries = 400;
+
+            private readonly FragileCreatures _owner;
+
+            internal TargetSource(FragileCreatures owner)
+                : base(() => owner._targets.Value, raw => owner._targets.Value = raw)
+            {
+                _owner = owner;
+            }
+
+            public override string Title => L.K("targets");
+
+            /// <summary>只在场景集合 / 语言变化时变（_cacheVersion 由 0.5s 的扫描维护）。</summary>
+            public override int Revision => (_owner._cacheVersion * 397) ^ (int)L.Language;
+
+            public override IReadOnlyList<PickerCategory> Categories
+            {
+                get
+                {
+                    _owner.EnsurePool();
+                    return _owner._categories;
+                }
+            }
+
+            public override void Search(string query, string category, List<PickerEntry> results)
+            {
+                if (results == null) return;
+                _owner.EnsurePool();
+
+                string q = query == null ? string.Empty : query.Trim();
+                string kind = string.IsNullOrEmpty(category) ? null : category;
+
+                AddEntries(_owner._otherEntries, kind, OtherGroup, q, results);
+                AddEntries(_owner._animalEntries, kind, AnimalGroup, q, results);
+            }
+
+            private static void AddEntries(List<PickerEntry> source, string kind, string group,
+                string query, List<PickerEntry> results)
+            {
+                if (kind != null && !string.Equals(kind, group, StringComparison.Ordinal)) return;
+
+                for (int i = 0; i < source.Count && results.Count < MaxEntries; i++)
+                {
+                    PickerEntry entry = source[i];
+                    if (entry == null) continue;
+                    if (query.Length > 0 && !Matches(entry.Id, entry.Display, query)) continue;
+                    results.Add(entry);
+                }
+            }
+
+            public override string[] Details(string id)
+            {
+                List<string> lines = new List<string>(4);
+                lines.Add(DisplayOf(id));
+                lines.Add(L.K("picker_detail_id") + "：" + (id ?? string.Empty));
+                return lines.ToArray();
+            }
+
+            protected override string DisplayOf(string id)
+            {
+                if (string.IsNullOrEmpty(id)) return string.Empty;
+                _owner.EnsurePool();
+
+                string display;
+                return _owner._displayById.TryGetValue(id, out display) ? display : id;
+            }
+        }
+
+        private static bool Matches(string id, string display, string query)
+        {
+            if (display != null && display.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return id != null && id.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
 
         /// <summary>显示名：BuildingEntity::fullName 在 Start 里已被 Locale::GetBuilding(id) 换成本地化名。</summary>
         private static string DisplayOf(BuildingEntity entity)
