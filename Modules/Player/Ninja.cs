@@ -80,22 +80,22 @@ namespace Live.Modules.Player
         internal static bool Contact = true;
         internal static bool Droppers = true;
         internal static bool SoundCannons = true;
-        internal static bool Drones = true;
+        internal static bool Drones;
         internal static bool Ceilings = true;
         internal static bool Diagnostic;
         internal static bool Safe;
-        internal static bool Follow = true;
+        internal static bool Follow;
         internal static bool RaycastDamage = true;
 
         private readonly BoolSetting _turrets = new BoolSetting("turrets", L.K("ninja_turrets"), true);
         private readonly BoolSetting _contact = new BoolSetting("contact", L.K("ninja_contact"), true);
         private readonly BoolSetting _droppers = new BoolSetting("droppers", L.K("ninja_droppers"), true);
         private readonly BoolSetting _soundCannon = new BoolSetting("soundcannon", L.K("ninja_soundcannon"), true);
-        private readonly BoolSetting _drone = new BoolSetting("drone", L.K("ninja_drone"), true);
+        private readonly BoolSetting _drone = new BoolSetting("drone", L.K("ninja_drone"), false);
         private readonly BoolSetting _ceiling = new BoolSetting("ceiling", L.K("ninja_ceiling"), true);
         private readonly BoolSetting _diag = new BoolSetting("diag", L.K("ninja_diag"), false);
         private readonly BoolSetting _safe = new BoolSetting("safe", L.K("ninja_safe"), false);
-        private readonly BoolSetting _follow = new BoolSetting("follow", L.K("ninja_follow"), true);
+        private readonly BoolSetting _follow = new BoolSetting("follow", L.K("ninja_follow"), false);
         private readonly BoolSetting _raycast = new BoolSetting("raycast", L.K("ninja_raycast"), true);
 
         public Ninja()
