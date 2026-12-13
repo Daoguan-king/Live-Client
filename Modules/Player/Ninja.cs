@@ -39,6 +39,11 @@ namespace Live.Modules.Player
     ///     IL_025b-02ec 对命中的 Body 加 pain/adrenaline、扣 skin/muscle、DamageWearables(0.015)、stamina +35、
     ///     **temperature −0.5**（「冷冻」就是这一行）。命中顺序：跳过自己 → 建筑（cantHit 为假就扣血并继续）
     ///     → 层 6 地形则停 → 第一个 Body/Limb 结算后停（IL_0160 / IL_01bf / IL_02f9 的跳转）。
+    ///     伪装态（hidden，未 Open）不射击：Update IL_00c3 的 if (open) 为假就整段跳过开火逻辑，
+    ///     IL_01f3-025c 只在 hidden 为假、transformTime ≤ 0、与玩家距离 &lt; 64、未过热时 Open()；
+    ///     Open() IL_0009-00b5 清 hidden、bld 改名 laserdrone2/laserdronedsc2、body 转动态并给 +6 向上速度。
+    ///     伪装态的伤害走另一条：OnCollisionEnter2D IL_0000-0094 —— !open + collision.transform == 玩家 +
+    ///     relativeVelocity &gt; 8 + 自身 y 更高 → Body.Ragdoll()（目标写死 get_body() = PlayerCamera.main.body）。
     ///   · CeilingTurret::OnWillRenderObject —— IL_035b-0366 只有 timeSawMovement &gt; 0.7 才进开火段；
     ///     IL_036b-0408 再看 body.conscious（get_body IL_0000-000a 直接返回 PlayerCamera.main.body）→ 播 "rifleshot"、
     ///     new FireInfo{pos = lowerGun, dir = −lowerGun.up, ignoreTrans = 自身} → TurretScript::Shoot。
@@ -47,7 +52,8 @@ namespace Live.Modules.Player
     /// 又够不到 0.5 秒开火线；Postfix 原样还原两个字段。钟乳石只拦「倒数开始」：counting 为假且射线第一命中是玩家时
     /// 整段跳过（连 lastVel 也不记），已经开始倒数的（别的东西触发的）不干预。地雷/电圈/捕兽夹/枪雷在触发器入口判定
     /// 「这个碰撞体属于玩家」再吞掉。音波炮整段跳过 Update（它只结算玩家，等于整台停摆）；
-    /// 冷冻无人机复刻 FireShot 的命中顺序，第一个结算对象是玩家才跳过这一次射击（生物挡在前面时照常打生物）；
+    /// 冷冻无人机复刻 FireShot 的命中顺序，第一个结算对象是玩家才跳过这一次射击（生物挡在前面时照常打生物），
+    /// 伪装成物资箱时的「砸头扑倒」也一并拦掉；两条路径各记一次 [Player] Ninja drone：跳过/放行 诊断日志；
     /// 顶置炮塔每帧把 timeSawMovement 归零，本帧最多只能长到 dt，永远到不了 0.7 —— 不开火也不播枪声，
     /// 瞄准、警示灯、嗡鸣照旧。全部判定只对 PlayerCamera.main.body 生效，其它生物照旧 ——
     /// 同一帧里如果第一个被看到的是生物，Turret 照常开火、钟乳石照常砸生物、无人机照常打生物。
@@ -374,13 +380,18 @@ namespace Live.Modules.Player
     }
 
     /// <summary>
-    /// 冷冻无人机：复刻 LaserDroneScript::FireShot 的命中顺序，第一个结算对象是玩家才跳过这一次射击。
+    /// 冷冻无人机·开火态：复刻 LaserDroneScript::FireShot 的命中顺序，第一个结算对象是玩家才跳过这一次射击。
     /// 生物挡在枪口前时第一个命中是生物 → 照常开火（玩家在它背后反而安全）；建筑与地形照原样处理。
+    /// 伪装（hidden）时它根本不进开火分支（Update IL_00c3 先判 if (open)，为假就走伪装/开壳逻辑），
+    /// 所以这里的判据与伪装无关；伪装态另有 NinjaDroneContactPatch 兜底。
+    /// 一次性诊断日志：[Player] Ninja drone：跳过/放行 reason=...（含 hidden/open），方便实机确认。
     /// </summary>
     [HarmonyPatch(typeof(LaserDroneScript), "FireShot")]
     internal static class NinjaDronePatch
     {
         private static int _beamMask;
+        private static bool _loggedSkip;
+        private static bool _loggedPass;
 
         [HarmonyPrefix]
         private static bool Prefix(LaserDroneScript __instance)
@@ -405,13 +416,68 @@ namespace Live.Modules.Player
                     if (hit.collider.gameObject.layer == 6) break;
                     Body body = NinjaTargets.BodyOf(hit.collider.gameObject);
                     if (body == null) continue;
-                    return body != player;
+                    if (body != player)
+                    {
+                        LogPass(__instance, "第一个命中是生物(" + body.name + ")");
+                        return true;
+                    }
+                    LogSkip(__instance, "第一个命中是玩家");
+                    return false;
                 }
+                LogPass(__instance, "64 单位射线内没有身体");
                 return true;
             }
             catch (Exception e)
             {
                 PlayerLog.Once("Ninja.Drone", e);
+                return true;
+            }
+        }
+
+        private static void LogSkip(LaserDroneScript drone, string reason)
+        {
+            if (_loggedSkip) return;
+            _loggedSkip = true;
+            PlayerLog.Info("Ninja drone：跳过（reason=" + reason + "，hidden=" + drone.hidden + "，open=" + drone.open + "）");
+        }
+
+        private static void LogPass(LaserDroneScript drone, string reason)
+        {
+            if (_loggedPass) return;
+            _loggedPass = true;
+            PlayerLog.Info("Ninja drone：放行（reason=" + reason + "，hidden=" + drone.hidden + "，open=" + drone.open + "）");
+        }
+    }
+
+    /// <summary>
+    /// 冷冻无人机·伪装态：它会伪装成物资箱（hidden），不射击；砸到玩家头上时直接 Body.Ragdoll()
+    /// （OnCollisionEnter2D IL_0000-0094：!open + collision.transform == 玩家 + relativeVelocity &gt; 8 + 自身 y 更高，
+    /// 目标写死是 get_body() = PlayerCamera.main.body，没有别的生物分支）。这条用同一个开关拦，其它生物本来就不受影响。
+    /// </summary>
+    [HarmonyPatch(typeof(LaserDroneScript), "OnCollisionEnter2D")]
+    internal static class NinjaDroneContactPatch
+    {
+        private static bool _logged;
+
+        [HarmonyPrefix]
+        private static bool Prefix(LaserDroneScript __instance, Collision2D collision)
+        {
+            if (!Ninja.Active) return true;
+            if (!Ninja.Drones || __instance == null || __instance.open) return true;
+            try
+            {
+                if (collision == null) return true;
+                if (!NinjaTargets.IsPlayer(NinjaTargets.BodyOf(collision.collider))) return true;
+                if (!_logged)
+                {
+                    _logged = true;
+                    PlayerLog.Info("Ninja drone：跳过（reason=伪装态扑倒，hidden=" + __instance.hidden + "，open=" + __instance.open + "）");
+                }
+                return false;
+            }
+            catch (Exception e)
+            {
+                PlayerLog.Once("Ninja.DroneContact", e);
                 return true;
             }
         }

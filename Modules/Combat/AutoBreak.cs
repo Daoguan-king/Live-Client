@@ -66,7 +66,7 @@ namespace Live.Modules.Combat
 
         public AutoBreak()
         {
-            _range = Add(new SliderSetting("range", L.K("autobreak_range_m"), 6.0, 1.0, 15.0, 1));
+            _range = Add(new SliderSetting("range", L.K("autobreak_range_m"), 10.0, 5.0, 60.0, 1));
             _interval = Add(new SliderSetting("interval", L.K("autobreak_attack_interval"), 0.25, 0.05, 2.0, 2, " s"));
             _targets = Add(new EnumSetting("targets", L.K("autobreak_target_type"), new[]
             {

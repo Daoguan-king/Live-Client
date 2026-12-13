@@ -7,11 +7,8 @@ namespace Live.Modules.Misc.Music
 {
     /// <summary>
     /// 从音频文件里读内嵌歌词（只读，不依赖 TagLib/Unity）。
-    ///
-    /// 真实曲库取证：C:\Users\Administrator\Music\{MusicFree,CloudMusic} 共 849 个音频，
-    /// 0 个同名 .lrc；其中 645 个 MP3 的 ID3v2 USLT、191 个 FLAC 的 VORBIS LYRICS、
-    /// 15 个 UNSYNCEDLYRICS 带歌词（合计 843/849）。所以「歌词几乎不能加载」的根因不是
-    /// 解析格式，而是模块只找 sidecar 文件、从不读内嵌标签。
+    /// 
+    ///「歌词几乎不能加载」的根因不是解析格式，而是模块只找 sidecar 文件、从不读内嵌标签。
     ///
     /// 支持：
     ///   · ID3v2.2/2.3/2.4：USLT(ULT)、SYLT(SLT，毫秒时间戳)、TXXX/TXX(描述含 lyric/词)、COMM(描述含 lyric)；

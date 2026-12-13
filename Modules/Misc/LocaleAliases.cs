@@ -40,7 +40,19 @@ namespace Live.Modules.Misc
             "天花板炮塔", "Ceiling turret",
             "枪雷", "Gun mine",
             "锯片", "Sawblade",
-            "激光无人机", "Laser drone"
+            // 官方译名取自游戏自己的语言表：laserdrone2 = zh「冷冻无人机」/ EN「Cryo-drone」
+            // (CasualtiesUnknown_Data/Lang/zh-CN.json:668、EN.json:668)。旧名见下面的 LabelGroups。
+            "冷冻无人机", "Cryo-drone"
+        };
+
+        /// <summary>
+        /// 同一实体的「同义写法组」：组内任一写法都能互相命中。用途是官译改名后旧名仍然搜得到 ——
+        /// 本模组旧版把 LaserdroneScript 标成「激光无人机 / Laser drone」，现在显示官方名
+        /// 「冷冻无人机 / Cryo-drone」，但用户输入旧名也必须还能命中同一台机器。
+        /// </summary>
+        private static readonly string[][] LabelGroups =
+        {
+            new[] { "冷冻无人机", "Cryo-drone", "激光无人机", "Laser drone" }
         };
 
         private static bool _loaded;
@@ -106,6 +118,26 @@ namespace Live.Modules.Misc
                 string en = LabelPairs[i + 1];
                 if (!string.Equals(label, zh, StringComparison.Ordinal) && !string.Equals(label, en, StringComparison.Ordinal)) continue;
                 if (zh.IndexOf(query, cmp) >= 0 || en.IndexOf(query, cmp) >= 0) return true;
+            }
+
+            for (int g = 0; g < LabelGroups.Length; g++)
+            {
+                string[] group = LabelGroups[g];
+                if (!GroupContains(group, label)) continue;
+
+                for (int i = 0; i < group.Length; i++)
+                {
+                    if (group[i].IndexOf(query, cmp) >= 0) return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool GroupContains(string[] group, string label)
+        {
+            for (int i = 0; i < group.Length; i++)
+            {
+                if (string.Equals(group[i], label, StringComparison.Ordinal)) return true;
             }
             return false;
         }

@@ -191,6 +191,18 @@ namespace Live.Modules.Render
         /// </summary>
         internal static string TrapLabel(BuildingEntity bld)
         {
+            // 冷冻无人机先按**组件**判身份，不按名字/精灵 —— 它会伪装成物资箱：
+            //   · 预制体 laserdrone（resources.assets，GO 3706/4439，layer 6）= Transform + SpriteRenderer +
+            //     BuildingEntity(id "laserdrone", health 2000) + PolygonCollider2D + Rigidbody2D +
+            //     LaserDroneScript + LookTarget；序列化实测 hidden=1、open=0 —— 开局就是「物资箱」的样子，
+            //     因为 id "laserdrone" 的官方本地化名正是 zh-CN.json:666「物资箱」(EN.json:666 "Container crate")。
+            //   · LaserDroneScript::Open IL_0009-0076 才现出真身：render.sprite = openSprite（换精灵）、
+            //     BuildingEntity::fullName = Locale.GetBuilding("laserdrone2") = zh-CN.json:668「冷冻无人机」
+            //     (EN.json:668 "Cryo-drone")、description = "laserdronedsc2"；Open 由 Update IL_01f4-0257
+            //     在玩家靠近时调用，Close()（IL_01b0）既不还原精灵也不还原 fullName。
+            //   ⇒ 若按 fullName/精灵取名，玩家不在附近时这里会显示成「物资箱」；按组件判定则永远显示真实身份。
+            if (bld.GetComponent<LaserDroneScript>() != null) return L.K("laser_drone");
+
             switch (bld.id)
             {
                 case "landmine": return L.K("mine");
@@ -200,7 +212,7 @@ namespace Live.Modules.Render
                 case "ceilingturret": return L.K("ceiling_turret");
                 case "gunmine": return L.K("gun_mine");
                 case "sawblade": return L.K("sawblade");
-                case "laserdrone": return L.K("laser_drone");
+                // "laserdrone" 已由上面的 LaserDroneScript 组件判据处理（伪装态也要显示真名），不再按 id 分支。
                 case "turret": return L.K("turret");
                 case "coil": return L.K("coil");
                 case "soundcannon": return L.K("sound_cannon");

@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using Live.Core;
 using Live.GUI;
 using Live.Modules.Misc.Music;
@@ -11,14 +12,16 @@ namespace Live.Modules.Misc
     /// 音响：本地音乐播放器 + 歌词。
     ///
     /// 结构（需求指定的拆分）：
-    ///   · MusicLibrary —— 扫描 %USERPROFILE%\Music\LiveMusic（设置里可改），只收 .wav/.ogg/.mp3；
-    ///   · Lyrics       —— 解析同名 .lrc / .zh.lrc / .en.lrc / .json 双字段，按 L.Language 选；
+    ///   · MusicLibrary —— 递归扫描 %USERPROFILE%\Music\LiveMusic（设置里可改），收 .wav/.ogg/.mp3/.flac；
+    ///   · Lyrics       —— 解析同名 .lrc / .zh.lrc / .en.lrc / .json 双字段或音频内嵌标签，按 L.Language 选；
     ///   · MusicWindow  —— HUD 播放器窗口（拖拽 + 位置记忆 + HudLayer.WantsInput 输入闩）；
     ///   · SpeechChannel—— 把当前歌词逐句送进游戏自己的说话/字幕通道（Body.talker.Talk）。
     ///
-    /// 播放：自建常驻 GameObject + AudioSource；文件解码走游戏同款
-    /// UnityWebRequestMultimedia.GetAudioClip("file://...", AudioType.UNKNOWN)（反射，见 AudioLoader.cs）。
+    /// 播放：自建常驻 GameObject + AudioSource。wav/ogg/mp3 走游戏同款
+    /// UnityWebRequestMultimedia.GetAudioClip（反射，见 AudioLoader.cs）；FLAC 由纯 C# FlacDecoder
+    /// 后台线程解码，主线程 AudioClip.Create + 分块 SetData。当前曲目播放时会提前预载下一首。
     /// 歌词：每句只在「当前行号变化」时送一次，暂停/停止时调 Talker.Skip() 收声；
+    /// 「让角色说歌词」关掉时只画 HUD 字幕，不调用 Talker.Talk（没有嘴型/说话音效）。
     /// 说话通道不可用（无角色/昏迷/脑损伤）时由本类 OnGui 画 HUD 字幕条兜底，窗口里明确标注原因。
     /// </summary>
     public sealed class SoundPlayer : ModuleBase
@@ -29,6 +32,8 @@ namespace Live.Modules.Misc
         private readonly TextSetting _folder;
         private readonly SliderSetting _volume;
         private readonly BoolSetting _loop;
+        private readonly BoolSetting _speak;
+        private readonly BoolSetting _debug;
 
         private readonly MusicLibrary _library = new MusicLibrary();
         private readonly SpeechChannel _speech = new SpeechChannel();
@@ -37,7 +42,12 @@ namespace Live.Modules.Misc
         private GameObject _host;
         private AudioSource _source;
         private AudioClip _clip;
-        private AudioLoadRequest _request;
+        private MusicClipRequest _request;
+        private MusicClipRequest _preload;
+        private AudioClip _preloadClip;
+        private int _preloadIndex = -1;
+        private string _preloadAttemptedPath;
+        private Stopwatch _switchTimer;
 
         private int _index = -1;
         private string _currentPath;
@@ -59,11 +69,14 @@ namespace Live.Modules.Misc
             _folder = Add(new TextSetting("folder", L.K("music_folder"), MusicLibrary.DefaultFolder));
             _volume = Add(new SliderSetting("volume", L.K("music_volume"), 0.8, 0, 1, 2));
             _loop = Add(new BoolSetting("loop", L.K("music_loop"), false));
+            _speak = Add(new BoolSetting("speak", L.K("music_speak"), true));
+            _debug = Add(new BoolSetting("debug_timing", L.K("music_debug_timing"), false));
             Add(new ActionSetting("open", OpenWindowText, ToggleWindow));
 
             _folder.Changed += OnFolderChanged;
             _volume.Changed += OnVolumeChanged;
             _loop.Changed += OnLoopChanged;
+            _speak.Changed += OnSpeakChanged;
         }
 
         public override string Name
@@ -338,6 +351,7 @@ namespace Live.Modules.Misc
 
         internal void Rescan()
         {
+            CancelPreload();
             string playing = _currentPath;
             _library.Scan(_folder.Value);
 
@@ -359,6 +373,8 @@ namespace Live.Modules.Misc
             {
                 _index = -1;
             }
+
+            if (_started) StartPreloadNext();
         }
 
         internal void CloseWindow()
@@ -403,6 +419,13 @@ namespace Live.Modules.Misc
         private void OnLoopChanged()
         {
             if (_source != null) _source.loop = _loop.Value;
+        }
+
+        private void OnSpeakChanged()
+        {
+            _speech.Silence();
+            _lineIndex = -1;
+            if (_started && !_paused) UpdateLyrics();
         }
 
         // ───────────────────────────── 播放 ─────────────────────────────
@@ -451,45 +474,98 @@ namespace Live.Modules.Misc
         {
             if (index < 0 || index >= _library.Tracks.Count) return;
 
-            StopPlayback();
+            _switchTimer = Stopwatch.StartNew();
+
+            // 预载的下一首正好是它：clip 直接接管；还在上传/下载就把请求转成当前请求，
+            // 不取消、不重新下载，切歌只花一次 clip 赋值。
+            AudioClip carriedClip = null;
+            MusicClipRequest carriedRequest = null;
+            if (_preloadIndex == index)
+            {
+                if (_preloadClip != null)
+                {
+                    carriedClip = _preloadClip;
+                    _preloadClip = null;
+                }
+                else if (_preload != null)
+                {
+                    carriedRequest = _preload;
+                    _preload = null;
+                }
+            }
+
+            StopCurrent();
+            CancelPreload();
 
             MusicTrack track = _library.Tracks[index];
             _index = index;
             _currentPath = track.Path;
             _error = null;
             _sheet = Lyrics.Load(track.Path, L.Language == L.Lang.Chinese);
-            _request = AudioLoadRequest.Begin(track.Path);
+
+            if (carriedClip != null)
+            {
+                StartClip(carriedClip);
+                LogSwitch("preload", null);
+                StartPreloadNext();
+            }
+            else if (carriedRequest != null)
+            {
+                _request = carriedRequest;
+            }
+            else
+            {
+                _request = MusicClipRequest.Begin(track.Path, _debug.Value);
+            }
         }
 
         private void TickLoad()
         {
-            if (_request == null) return;
-
-            _request.Poll();
-            if (!_request.Done) return;
-
-            AudioLoadRequest done = _request;
-            _request = null;
-
-            if (done.Clip == null)
+            if (_request != null)
             {
-                _error = L.K("music_load_failed");
-                MiscLog.Info("SoundPlayer: 解码失败 " + (done.Error ?? "?") +
-                             (_currentPath == null ? "" : " · " + _currentPath));
-
-                if (_loadFailureToasts < MaxLoadFailureToasts)
+                _request.Poll();
+                if (_request.Done)
                 {
-                    _loadFailureToasts++;
-                    Notifications.Show(L.K("music_load_failed"), false);
+                    MusicClipRequest done = _request;
+                    _request = null;
+
+                    if (done.Clip == null)
+                    {
+                        FailLoad(done.Error);
+                        CancelPreload();
+                    }
+                    else
+                    {
+                        StartClip(done.Clip);
+                        LogSwitch(done.Source, done);
+                        StartPreloadNext();
+                    }
                 }
-                _started = false;
-                _paused = false;
-                _lineIndex = -1;
-                _lastPosition = 0f;
-                return;
             }
 
-            _clip = done.Clip;
+            TickPreload();
+        }
+
+        private void FailLoad(string reason)
+        {
+            _error = L.K("music_load_failed");
+            MiscLog.Info("SoundPlayer: 解码失败 " + (reason ?? "?") +
+                         (_currentPath == null ? "" : " · " + _currentPath));
+
+            if (_loadFailureToasts < MaxLoadFailureToasts)
+            {
+                _loadFailureToasts++;
+                Notifications.Show(L.K("music_load_failed"), false);
+            }
+            _started = false;
+            _paused = false;
+            _lineIndex = -1;
+            _lastPosition = 0f;
+        }
+
+        private void StartClip(AudioClip clip)
+        {
+            _clip = clip;
             if (_source == null)
             {
                 ReleaseClip();
@@ -511,19 +587,77 @@ namespace Live.Modules.Misc
             UpdateLyrics();
         }
 
+        private void TickPreload()
+        {
+            if (_preload == null) return;
+
+            _preload.Poll();
+            if (!_preload.Done) return;
+
+            MusicClipRequest done = _preload;
+            _preload = null;
+            if (done.Clip != null)
+            {
+                _preloadClip = done.Clip;
+            }
+            else
+            {
+                    _preloadIndex = -1;
+                if (_debug.Value)
+                    MiscLog.Info("SoundPlayer preload failed: " + (done.Error ?? "?"));
+            }
+        }
+
+        private void StartPreloadNext()
+        {
+            if (!_started || _library.Tracks.Count < 2 || _index < 0) return;
+            int next = _index + 1;
+            if (next >= _library.Tracks.Count) next = 0;
+            if (next == _index) return;
+
+            string path = _library.Tracks[next].Path;
+            if (_preloadIndex == next && (_preload != null || _preloadClip != null)) return;
+            if (_preloadAttemptedPath == path) return;   // 失败过就不在同一首上反复重试
+
+            CancelPreload();
+            _preloadIndex = next;
+            _preloadAttemptedPath = path;
+            _preload = MusicClipRequest.Begin(path, _debug.Value);
+        }
+
+        private void CancelPreload()
+        {
+            if (_preload != null)
+            {
+                _preload.Cancel();
+                _preload = null;
+            }
+            if (_preloadClip != null)
+            {
+                UnityEngine.Object.Destroy(_preloadClip);
+                _preloadClip = null;
+            }
+            _preloadIndex = -1;
+            _preloadAttemptedPath = null;
+        }
+
+        private void LogSwitch(string source, MusicClipRequest request)
+        {
+            if (!_debug.Value) return;
+            long total = _switchTimer == null ? 0 : _switchTimer.ElapsedMilliseconds;
+            string detail = request == null ? "" : " " + request.TimingText();
+            MiscLog.Info("SoundPlayer switch: source=" + source + " total=" + total + "ms" + detail);
+        }
+
         private void PlayNextAuto()
         {
-            _started = false;
-            _lineIndex = -1;
-            _speech.Silence();
-
             if (_library.Tracks.Count == 0) return;
             int next = _index + 1;
             if (next < 0 || next >= _library.Tracks.Count) next = 0;   // 播完一轮回到第一首；单曲循环由 AudioSource.loop 负责
             PlayIndex(next);
         }
 
-        private void StopPlayback()
+        private void StopCurrent()
         {
             _speech.Silence();
 
@@ -548,6 +682,12 @@ namespace Live.Modules.Misc
             _duration = 0f;
         }
 
+        private void StopPlayback()
+        {
+            StopCurrent();
+            CancelPreload();
+        }
+
         private void ReleaseClip()
         {
             if (_clip == null) return;
@@ -566,7 +706,7 @@ namespace Live.Modules.Misc
             string text = _sheet.TextAt(line);
             if (string.IsNullOrEmpty(text)) return;
 
-            _speech.Speak(text);
+            _speech.Speak(text, _speak.Value);
         }
     }
 }

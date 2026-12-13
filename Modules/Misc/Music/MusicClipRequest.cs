@@ -1,0 +1,289 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+using UnityEngine;
+
+namespace Live.Modules.Misc.Music
+{
+    /// <summary>
+    /// 一次「文件 → AudioClip」请求。两种实现：
+    ///   · .flac：后台线程纯 C# 解码成 PCM float[]，主线程分块 AudioClip.Create + SetData；
+    ///   · 其它：沿用游戏同款 UnityWebRequestMultimedia + DownloadHandlerAudioClip（主线程 GetContent）。
+    ///
+    /// 切歌卡顿的关键：旧实现切歌时才 Begin，随后在某一帧调用 GetContent（阻塞解码）。
+    /// 现在 SoundPlayer 会在当前曲目播放时提前 Begin 下一首，切歌只做 clip 切换；
+    /// FLAC 的 decode 完全在后台线程，AudioClip.Create/SetData 按 4ms 预算分帧。
+    /// </summary>
+    internal sealed class MusicClipRequest
+    {
+        private const int UploadChunkFrames = 65536;
+        private const int UploadBudgetMilliseconds = 4;
+
+        internal string Path;
+        internal bool Done;
+        internal AudioClip Clip;
+        internal string Error;
+        internal string Source;
+
+        internal long DownloadMs;
+        internal long DecodeMs;
+        internal long CreateMs;
+        internal long UploadMs;
+        internal long TotalMs;
+        internal long FileBytes;
+
+        private readonly Stopwatch _wall = Stopwatch.StartNew();
+        private readonly bool _debug;
+
+        private AudioLoadRequest _native;
+        private Thread _thread;
+        private volatile bool _flacDone;
+        private volatile bool _cancel;
+        private FlacAudio _flac;
+        private string _flacError;
+
+        private AudioClip _uploadClip;
+        private float[] _uploadSamples;
+        private int _uploadOffsetFrames;
+        private int _uploadTotalFrames;
+        private int _uploadChannels;
+
+        private MusicClipRequest(string path, bool debug)
+        {
+            Path = path;
+            _debug = debug;
+        }
+
+        internal static MusicClipRequest Begin(string filePath, bool debug)
+        {
+            MusicClipRequest request = new MusicClipRequest(filePath, debug);
+            if (IsFlac(filePath))
+            {
+                request.Source = "flac";
+                request.BeginFlac();
+            }
+            else
+            {
+                request.Source = "unity";
+                request._native = AudioLoadRequest.Begin(filePath);
+            }
+            return request;
+        }
+
+        internal static bool IsFlac(string path)
+        {
+            return !string.IsNullOrEmpty(path)
+                && string.Equals(System.IO.Path.GetExtension(path), ".flac", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal void Poll()
+        {
+            if (Done || _cancel) return;
+
+            if (_native != null) PollNative();
+            else PollFlac();
+
+            if (Done)
+            {
+                TotalMs = _wall.ElapsedMilliseconds;
+                if (_debug)
+                {
+                    MiscLog.Info("SoundPlayer timing: " + TimingText());
+                }
+            }
+        }
+
+        private void PollNative()
+        {
+            Stopwatch poll = Stopwatch.StartNew();
+            _native.Poll();
+            long pollMs = poll.ElapsedMilliseconds;
+
+            if (!_native.Done) return;
+
+            Done = true;
+            DecodeMs = pollMs;
+            DownloadMs = Math.Max(0, _wall.ElapsedMilliseconds - pollMs);
+            Clip = _native.Clip;
+            Error = _native.Error;
+            if (Clip == null && string.IsNullOrEmpty(Error)) Error = "GetContent returned null";
+        }
+
+        private void PollFlac()
+        {
+            if (!_flacDone) return;
+
+            if (_flac == null)
+            {
+                Done = true;
+                Error = string.IsNullOrEmpty(_flacError) ? "FLAC decode failed" : _flacError;
+                return;
+            }
+
+            if (_uploadClip == null)
+            {
+                if (_flac.Samples == null || _flac.Samples.Length == 0)
+                {
+                    Done = true;
+                    Error = "FLAC decoded to empty PCM";
+                    return;
+                }
+                if (_flac.SampleCountOk == false)
+                {
+                    Done = true;
+                    Error = "FLAC sample count mismatch: decoded " + _flac.FrameCount;
+                    return;
+                }
+                if (_flac.Md5Present && !_flac.Md5Ok)
+                {
+                    Done = true;
+                    Error = "FLAC MD5 mismatch";
+                    return;
+                }
+
+                _uploadChannels = _flac.Channels;
+                _uploadTotalFrames = _flac.Samples.Length / _uploadChannels;
+                _uploadSamples = _flac.Samples;
+                _uploadOffsetFrames = 0;
+                FileBytes = _flac.FileBytes;
+                DecodeMs = _flac.DecodeMilliseconds;
+
+                Stopwatch create = Stopwatch.StartNew();
+                try
+                {
+                    _uploadClip = AudioClip.Create("LiveMusic", _uploadTotalFrames,
+                        _uploadChannels, _flac.SampleRate, false);
+                }
+                catch (Exception exception)
+                {
+                    Done = true;
+                    Error = "AudioClip.Create: " + exception.Message;
+                    return;
+                }
+                CreateMs = create.ElapsedMilliseconds;
+
+                if (_uploadClip == null)
+                {
+                    Done = true;
+                    Error = "AudioClip.Create returned null";
+                    return;
+                }
+            }
+
+            Stopwatch upload = Stopwatch.StartNew();
+            while (_uploadOffsetFrames < _uploadTotalFrames
+                   && upload.ElapsedMilliseconds < UploadBudgetMilliseconds)
+            {
+                int frames = Math.Min(UploadChunkFrames, _uploadTotalFrames - _uploadOffsetFrames);
+                float[] chunk = new float[frames * _uploadChannels];
+                Array.Copy(_uploadSamples, _uploadOffsetFrames * _uploadChannels, chunk, 0, chunk.Length);
+                try
+                {
+                    if (!_uploadClip.SetData(chunk, _uploadOffsetFrames))
+                    {
+                        Done = true;
+                        Error = "AudioClip.SetData returned false at frame " + _uploadOffsetFrames;
+                        Destroy(_uploadClip);
+                        _uploadClip = null;
+                        return;
+                    }
+                }
+                catch (Exception exception)
+                {
+                    Done = true;
+                    Error = "AudioClip.SetData: " + exception.Message;
+                    Destroy(_uploadClip);
+                    _uploadClip = null;
+                    return;
+                }
+                _uploadOffsetFrames += frames;
+            }
+            UploadMs += upload.ElapsedMilliseconds;
+
+            if (_uploadOffsetFrames >= _uploadTotalFrames)
+            {
+                Clip = _uploadClip;
+                _uploadClip = null;
+                _uploadSamples = null;
+                _flac.Samples = null;
+                Done = true;
+            }
+        }
+
+        private void BeginFlac()
+        {
+            try
+            {
+                _thread = new Thread(RunFlac);
+                _thread.IsBackground = true;
+                _thread.Name = "LiveMusicFlac";
+                _thread.Start();
+            }
+            catch (Exception exception)
+            {
+                Done = true;
+                Error = "FLAC thread: " + exception.Message;
+            }
+        }
+
+        private void RunFlac()
+        {
+            try
+            {
+                _flac = FlacDecoder.DecodeFile(Path, true, true, () => _cancel);
+            }
+            catch (Exception exception)
+            {
+                _flacError = exception.Message;
+            }
+            finally
+            {
+                _flacDone = true;
+            }
+        }
+
+        internal void Cancel()
+        {
+            if (Done && Clip == null) return;
+
+            _cancel = true;
+            if (_native != null) _native.Cancel();
+
+            if (_uploadClip != null)
+            {
+                Destroy(_uploadClip);
+                _uploadClip = null;
+            }
+
+            if (Clip != null)
+            {
+                Destroy(Clip);
+                Clip = null;
+            }
+
+            _uploadSamples = null;
+            Done = true;
+        }
+
+        private static void Destroy(AudioClip clip)
+        {
+            if (clip == null) return;
+            try
+            {
+                UnityEngine.Object.Destroy(clip);
+            }
+            catch (Exception)
+            {
+                // 已经销毁/不是 Unity 对象：无需补救。
+            }
+        }
+
+        internal string TimingText()
+        {
+            return "source=" + Source + " wall=" + TotalMs + "ms download=" + DownloadMs
+                + "ms decode=" + DecodeMs + "ms create=" + CreateMs + "ms upload=" + UploadMs
+                + "ms bytes=" + FileBytes + " path=" + Path;
+        }
+    }
+}

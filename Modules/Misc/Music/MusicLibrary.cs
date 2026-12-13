@@ -14,7 +14,7 @@ namespace Live.Modules.Misc.Music
 
     /// <summary>
     /// 本地音乐库：扫描一个目录（默认 %USERPROFILE%\Music\LiveMusic，可在模块设置里改），
-    /// 只收 .wav / .ogg / .mp3。纯 C#，不引用 UnityEngine，便于离线测试。
+    /// 收 .wav / .ogg / .mp3 / .flac。FLAC 由 FlacDecoder 解码（Unity AudioType 没有 FLAC）。
     ///
     /// 取证依据：游戏自己的 MP3Menu::&lt;LoadAllMusic&gt;d__5::MoveNext 只放行
     /// ".mp3" / ".wav" / ".ogg"，并且逐个用 UnityWebRequestMultimedia.GetAudioClip("file://"+file,
@@ -28,7 +28,7 @@ namespace Live.Modules.Misc.Music
     /// </summary>
     internal sealed class MusicLibrary
     {
-        internal static readonly string[] Extensions = { ".wav", ".ogg", ".mp3" };
+        internal static readonly string[] Extensions = { ".wav", ".ogg", ".mp3", ".flac" };
 
         private const int MaxTracks = 5000;
         private const int MaxDepth = 8;

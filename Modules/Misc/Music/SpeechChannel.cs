@@ -16,7 +16,9 @@ namespace Live.Modules.Misc.Music
         /// <summary>世界生成中 / 剧情过场：Talker.Update 直接 return，文本不会显示。</summary>
         Cutscene,
         /// <summary>调用游戏接口时抛异常（已记一条日志）。</summary>
-        Error
+        Error,
+        /// <summary>用户关掉了「让角色说歌词」：不调用 Talk，只由 HUD 字幕显示。</summary>
+        VoiceDisabled
     }
 
     /// <summary>
@@ -46,10 +48,22 @@ namespace Live.Modules.Misc.Music
 
         internal bool UsingFallback { get { return Status != SpeechStatus.Game; } }
 
-        /// <summary>把一句歌词交给游戏说话通道；返回 false 表示这一句必须由调用方用 HUD 字幕兜底。</summary>
         internal bool Speak(string text)
         {
+            return Speak(text, true);
+        }
+
+        /// <summary>把一句歌词交给游戏说话通道；返回 false 表示这一句必须由调用方用 HUD 字幕兜底。</summary>
+        internal bool Speak(string text, bool allowVoice)
+        {
             if (string.IsNullOrEmpty(text)) return false;
+
+            if (!allowVoice)
+            {
+                Status = SpeechStatus.VoiceDisabled;
+                _lineActive = false;
+                return false;
+            }
 
             try
             {
@@ -146,6 +160,7 @@ namespace Live.Modules.Misc.Music
                 case SpeechStatus.Unconscious: return "music_channel_unconscious";
                 case SpeechStatus.BrainDamaged: return "music_channel_brain";
                 case SpeechStatus.Cutscene: return "music_channel_cutscene";
+                case SpeechStatus.VoiceDisabled: return "music_channel_voice_off";
                 default: return "music_channel_error";
             }
         }

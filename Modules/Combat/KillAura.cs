@@ -56,7 +56,7 @@ namespace Live.Modules.Combat
 
         public KillAura()
         {
-            _range = Add(new SliderSetting("range", L.K("killaura_range_m"), 20.0, 3.0, 40.0, 1));
+            _range = Add(new SliderSetting("range", L.K("killaura_range_m"), 20.0, 10.0, 100.0, 1));
             _interval = Add(new SliderSetting("interval", L.K("killaura_attack_interval"), 0.2, 0.05, 2.0, 2, " s"));
             _targets = Add(new EnumSetting("targets", L.K("killaura_target_type"), new[]
             {

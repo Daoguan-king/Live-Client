@@ -82,7 +82,7 @@ namespace Live.Modules.Combat
 
         public Aim()
         {
-            _range = Add(new SliderSetting("range", L.K("aim_max_range_m"), 20.0, 1.0, 40.0, 1));
+            _range = Add(new SliderSetting("range", L.K("aim_max_range_m"), 20.0, 1.0, 100.0, 1));
             _fov = Add(new SliderSetting("fov", L.K("aim_aim_cone"), 30.0, 1.0, 180.0, 0));
             _priority = Add(new EnumSetting("priority", L.K("aim_target_priority"), new[]
             {
