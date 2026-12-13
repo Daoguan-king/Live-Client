@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using Live.Core;
 using Live.GUI.Hud;
 using UnityEngine;
 // Live.Modules.World 下有个子命名空间 Path（寻路），裸写 Path 会解析到它，所以 System.IO.Path 走别名。
@@ -461,12 +462,50 @@ namespace Live.Modules.World
 
         private readonly Dictionary<string, SaveKind> _shape = new Dictionary<string, SaveKind>(StringComparer.Ordinal);
 
+        /// <summary>
+        /// runSettings 每一项 Item2 的原始 JSON 类型。读档用 ToObject&lt;List&lt;(string,string)&gt;&gt; 后逐项
+        /// bool.Parse / float.Parse / int.Parse（SaveSystem.cs:482-504）——布尔项写成数字会让 bool.Parse 抛，
+        /// 把整段世界状态应用打断。所以「类型不许变」是写回前的硬校验。
+        /// </summary>
+        private readonly List<SaveKind> _runSettingKinds = new List<SaveKind>();
+        private int _recipeCount;
+
         /// <summary>最近一次 Write 被钳制（而不是报错）的字段名。UI 用它告诉用户「改了个越界值，已按游戏范围收紧」。</summary>
         internal List<string> LastClamped { get; private set; } = new List<string>();
 
         /// <summary>数量一律按当前 DOM 现算：增删物品会改变数组长度，缓存的旧值会让两条数组对不上。</summary>
         internal int LimbCount => ArrayLength("limbs");
         internal int ItemCount => ArrayLength("items");
+        internal int RunSettingCount => ArrayLength("runSettings");
+
+        /// <summary>savedRecipeData.saved 的长度（= Recipes.recipes.Count，读档按下标一一对应）。</summary>
+        internal int RecipeCount
+        {
+            get
+            {
+                SaveNode saved = Root == null ? null : Root.Member("savedRecipeData");
+                if (saved != null) saved = saved.Member("saved");
+                return saved != null && saved.Kind == SaveKind.Array ? saved.Items.Count : 0;
+            }
+        }
+
+        /// <summary>runSettings[i] 的键名（如 "unchipped"）；越界返回 null。</summary>
+        internal string RunSettingName(int index)
+        {
+            SaveNode run = Root == null ? null : Root.Member("runSettings");
+            if (run == null || index < 0 || index >= run.Items.Count) return null;
+            SaveNode name = run.Items[index].Member("Item1");
+            return name == null ? null : name.AsDisplay();
+        }
+
+        /// <summary>runSettings[i].Item2 的当前 JSON 类型（Bool / Number）。</summary>
+        internal SaveKind RunSettingValueKind(int index)
+        {
+            SaveNode run = Root == null ? null : Root.Member("runSettings");
+            if (run == null || index < 0 || index >= run.Items.Count) return SaveKind.Null;
+            SaveNode value = run.Items[index].Member("Item2");
+            return value == null ? SaveKind.Null : value.Kind;
+        }
 
         private int ArrayLength(string name)
         {
@@ -633,6 +672,17 @@ namespace Live.Modules.World
 
             for (int i = 0; i < Root.Keys.Count; i++)
                 _shape[Root.Keys[i]] = Root.Values[i].Kind;
+
+            _runSettingKinds.Clear();
+            SaveNode run = Root.Member("runSettings");
+            if (run != null && run.Kind == SaveKind.Array)
+                for (int i = 0; i < run.Items.Count; i++)
+                {
+                    SaveNode value = run.Items[i] == null ? null : run.Items[i].Member("Item2");
+                    _runSettingKinds.Add(value == null ? SaveKind.Null : value.Kind);
+                }
+
+            _recipeCount = RecipeCount;
         }
 
         /// <summary>
@@ -674,18 +724,45 @@ namespace Live.Modules.World
             if (recipes == null || recipes.Kind != SaveKind.Array)
                 throw new SaveFormatException("savedRecipeData.saved missing");
 
+            // 运行设置：条数与每项 Item2 的 JSON 类型都不能变 —— 读档按类型逐项 Parse，
+            // 布尔项变数字会让 bool.Parse 抛异常并打断整段世界状态（含 savedRecipeData / cheatedSave）。
+            SaveNode run = Root.Member("runSettings");
+            if (run.Items.Count != _runSettingKinds.Count)
+                throw new SaveFormatException("runSettings length changed");
+            for (int i = 0; i < run.Items.Count; i++)
+            {
+                SaveNode entry = run.Items[i];
+                if (entry.Kind != SaveKind.Object) throw new SaveFormatException("runSettings[" + i + "] is not an object");
+                RequireMember(entry, "runSettings[" + i + "]", "Item1", SaveKind.String);
+                RequireMember(entry, "runSettings[" + i + "]", "Item2", _runSettingKinds[i]);
+            }
+
+            // 配方：savedRecipeData.saved 与 Recipes.recipes 按下标一一对应（SaveSystem.cs:424-428），
+            // 长度一变就会 IndexOutOfRange，所以只允许改 Item1（已制作）/ Item2（INT）。
+            SaveNode saved = Root.Member("savedRecipeData").Member("saved");
+            if (saved.Items.Count != _recipeCount)
+                throw new SaveFormatException("savedRecipeData.saved length changed");
+            for (int i = 0; i < saved.Items.Count; i++)
+            {
+                SaveNode entry = saved.Items[i];
+                if (entry.Kind != SaveKind.Object) throw new SaveFormatException("saved[" + i + "] is not an object");
+                RequireMember(entry, "saved[" + i + "]", "Item1", SaveKind.Bool);
+                RequireMember(entry, "saved[" + i + "]", "Item2", SaveKind.Number);
+            }
+
             // 每条物品的字段类型：新增物品走本文件的 AddItem，损坏的档案在这里被拦住而不是让读档半途报错。
             SaveNode items = Root.Member("items");
             for (int i = 0; i < items.Items.Count; i++)
             {
                 SaveNode item = items.Items[i];
                 if (item.Kind != SaveKind.Object) throw new SaveFormatException("items[" + i + "] is not an object");
-                RequireMember(item, i, "id", SaveKind.String);
-                RequireMember(item, i, "condition", SaveKind.Number);
-                RequireMember(item, i, "slot", SaveKind.Number);
-                RequireMember(item, i, "favourited", SaveKind.Bool);
-                RequireMember(item, i, "label", SaveKind.String);
-                RequireMember(item, i, "swatch", SaveKind.Number);
+                string where = "items[" + i + "]";
+                RequireMember(item, where, "id", SaveKind.String);
+                RequireMember(item, where, "condition", SaveKind.Number);
+                RequireMember(item, where, "slot", SaveKind.Number);
+                RequireMember(item, where, "favourited", SaveKind.Bool);
+                RequireMember(item, where, "label", SaveKind.String);
+                RequireMember(item, where, "swatch", SaveKind.Number);
             }
         }
 
@@ -696,11 +773,11 @@ namespace Live.Modules.World
                 throw new SaveFormatException("missing or mistyped: " + key);
         }
 
-        private static void RequireMember(SaveNode node, int index, string name, SaveKind kind)
+        private static void RequireMember(SaveNode node, string where, string name, SaveKind kind)
         {
             SaveNode value = node.Member(name);
             if (value == null || value.Kind != kind)
-                throw new SaveFormatException("items[" + index + "]." + name + " missing or mistyped");
+                throw new SaveFormatException(where + "." + name + " missing or mistyped");
         }
 
         /// <summary>
@@ -824,7 +901,17 @@ namespace Live.Modules.World
         internal readonly double Max;
         internal readonly string LabelKey;
 
-        internal SaveField(string section, int index, string name, SaveFieldType type, double min, double max, string labelKey)
+        /// <summary>
+        /// 直接显示名（非 null 时不再查语言表）：运行设置与配方名来自游戏自己的表（Locale / Recipes），
+        /// 不是我们的键，塞进 L.K 只会刷一堆缺键日志。
+        /// </summary>
+        internal readonly string Literal;
+
+        /// <summary>下拉型运行设置的可选值（显示用；写回仍存索引，与游戏一致）。</summary>
+        internal readonly string[] Options;
+
+        internal SaveField(string section, int index, string name, SaveFieldType type, double min, double max,
+            string labelKey, string literal = null, string[] options = null)
         {
             Section = section;
             Index = index;
@@ -833,9 +920,13 @@ namespace Live.Modules.World
             Min = min;
             Max = max;
             LabelKey = labelKey;
+            Literal = literal;
+            Options = options;
         }
 
-        internal SaveField At(int index) => new SaveField(Section, index, Name, Type, Min, Max, LabelKey);
+        internal string LabelText => Literal ?? L.K(LabelKey);
+
+        internal SaveField At(int index) => new SaveField(Section, index, Name, Type, Min, Max, LabelKey, Literal, Options);
 
         internal SaveNode Resolve(SaveNode root)
         {
@@ -854,6 +945,23 @@ namespace Live.Modules.World
                 case "limbs":
                 case "items":
                     node = root.Member(Section);
+                    if (node != null && node.Kind == SaveKind.Array && Index >= 0 && Index < node.Items.Count)
+                        node = node.Items[Index];
+                    else
+                        node = null;
+                    break;
+                case "runsetting":
+                    // runSettings 是 List<(string,string)>：每项 {"Item1":键名,"Item2":值}（SaveSystem.cs:211/417/479）。
+                    node = root.Member("runSettings");
+                    if (node != null && node.Kind == SaveKind.Array && Index >= 0 && Index < node.Items.Count)
+                        node = node.Items[Index];
+                    else
+                        node = null;
+                    break;
+                case "recipe":
+                    // savedRecipeData.saved[i] = (hasMadeBefore, INT)（SaveSystem.cs:179-185/424-428）。
+                    node = root.Member("savedRecipeData");
+                    if (node != null) node = node.Member("saved");
                     if (node != null && node.Kind == SaveKind.Array && Index >= 0 && Index < node.Items.Count)
                         node = node.Items[Index];
                     else
@@ -898,6 +1006,16 @@ namespace Live.Modules.World
 
                 case SaveFieldType.Int:
                     if (node.Kind != SaveKind.Number) return SaveEditError.TypeMismatch;
+                    if (Options != null && Options.Length > 0 && !long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+                    {
+                        // 下拉型：允许直接输入选项文字（大小写不敏感），存回索引。
+                        int match = -1;
+                        for (int i = 0; i < Options.Length; i++)
+                            if (string.Equals(Options[i], raw, StringComparison.OrdinalIgnoreCase)) { match = i; break; }
+                        if (match < 0) return SaveEditError.NotANumber;
+                        node.SetInt(match);
+                        return SaveEditError.None;
+                    }
                     if (!long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out long l))
                         return SaveEditError.NotANumber;
                     long clampedInt = (long)Clamp(l);
@@ -929,12 +1047,21 @@ namespace Live.Modules.World
             if (node == null) return "?";
             if (Type == SaveFieldType.Bool)
                 return string.Equals(node.Raw, "true", StringComparison.Ordinal) ? "true" : "false";
+
+            if (Options != null && Options.Length > 0 && node.TryGetDouble(out double v))
+            {
+                int index = (int)v;
+                return index >= 0 && index < Options.Length ? index + " " + Options[index] : node.AsDisplay();
+            }
+
             return node.AsDisplay();
         }
 
         internal string RangeText()
         {
             if (Type == SaveFieldType.Bool) return "";
+            if (Options != null && Options.Length > 0)
+                return "[0, " + (Options.Length - 1) + "]";
             bool hasMin = !double.IsNaN(Min);
             bool hasMax = !double.IsNaN(Max);
             if (!hasMin && !hasMax) return "";
@@ -1032,14 +1159,24 @@ namespace Live.Modules.World
             F("items", "swatch", SaveFieldType.Int, 0, 7, "saveeditor_f_swatch")
         };
 
+        /// <summary>世界本身的进度（SaveInfo 里的 world 级字段只剩这两条；其余都是本局运行状态）。</summary>
         internal static readonly SaveField[] World =
         {
             // biome 的真实值域是任意 int：TryLoadGame 直接 biomeDepth = (int)jObject["biome"]（无钳制），
             // 游戏内 console 的 layer 命令是 biomeDepth = ParseInt(arg) - 1（ConsoleScript b__51_7 IL），
             // layer 0 / 负数都会原样存进存档。原先限制 >=1 是我按 SaveGame 的 +1 推的，已被实机存档推翻。
             F("world", "biome", SaveFieldType.Int, double.NaN, double.NaN, "saveeditor_f_biome"),
+            F("world", "totalTraveled", SaveFieldType.Int, 0, double.NaN, "saveeditor_f_totaltraveled")
+        };
+
+        /// <summary>
+        /// 存档级的「本局运行状态」：SaveInfo 里除 body/limbs/items/*Components/savedRecipeData/lastHappiness
+        /// 与 biome/totalTraveled 之外的字段（AsmScan members SaveInfo 的 23 项逐个判断）。
+        /// 真正的难度/规则开关在 runSettings 里（51 项，含 unchipped），这里放的是局级标量。
+        /// </summary>
+        internal static readonly SaveField[] Run =
+        {
             F("world", "endlessLoops", SaveFieldType.Int, 0, double.NaN, "saveeditor_f_endlessloops"),
-            F("world", "totalTraveled", SaveFieldType.Int, 0, double.NaN, "saveeditor_f_totaltraveled"),
             F("world", "runTime", SaveFieldType.Float, 0, double.NaN, "saveeditor_f_runtime"),
             F("world", "lootRarity", SaveFieldType.Float, 0, double.NaN, "saveeditor_f_lootrarity"),
             F("world", "trapRarity", SaveFieldType.Float, 0, double.NaN, "saveeditor_f_traprarity"),
@@ -1076,6 +1213,7 @@ namespace Live.Modules.World
             for (int i = 0; i < items; i++) ClampAll(root, Item, i, changed);
 
             ClampAll(root, World, -1, changed);
+            ClampAll(root, Run, -1, changed);
             return changed;
         }
 

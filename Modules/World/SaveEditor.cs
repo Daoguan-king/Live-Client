@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text;
 using Live.Core;
 using Live.GUI;
 using Live.GUI.Hud;
@@ -86,7 +87,9 @@ namespace Live.Modules.World
             Limbs = 1,
             Items = 2,
             World = 3,
-            Add = 4
+            Add = 4,
+            Run = 5,
+            Recipes = 6
         }
 
         private enum Pending
@@ -161,7 +164,14 @@ namespace Live.Modules.World
         private int _addCount = 1;
         private float _addDurability = 1f;
         private int _targetIndex;
+        private int _recipeFilter;   // 0 全部 / 1 未制作 / 2 已制作
+        private int _madeCount;
+        private int _totalRecipes;
         private static bool _catalogReady;
+        private static bool _recipeReady;
+        private static bool _runMetaBuilt;
+        private static readonly Dictionary<string, RunSetting> RunMetaMap = new Dictionary<string, RunSetting>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, string> ItemNames = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly Dictionary<string, bool> ContainerCache = new Dictionary<string, bool>(StringComparer.Ordinal);
 
         internal bool IsOpen => _open;
@@ -436,7 +446,8 @@ namespace Live.Modules.World
         {
             float row = Theme.OptionRowHeight;
             float listHeight = row * ListRows;
-            int actionRows = _page == Page.Add ? 2 : (_page == Page.Items ? 1 : 0);
+            int actionRows = _page == Page.Add ? 2
+                : (_page == Page.Items || _page == Page.Recipes ? 1 : 0);
 
             float width = WidthBase * Theme.Scale;
             float height = Theme.TitleBarHeight + Theme.Padding
@@ -473,11 +484,13 @@ namespace Live.Modules.World
                 "SaveEditor.state", new Rect(left, cursor + row, inner, row).Contains(_mouse));
             cursor += row * 2f + Theme.Padding * 2f;
 
-            float tabWidth = Mathf.Max(1f, (inner - Theme.Padding * 3f) / 4f);
+            float tabWidth = Mathf.Max(1f, (inner - Theme.Padding * 5f) / 6f);
             Tab(new Rect(left, cursor, tabWidth, Theme.ButtonHeight), Page.Body, L.K("saveeditor_tab_body"));
             Tab(new Rect(left + (tabWidth + Theme.Padding), cursor, tabWidth, Theme.ButtonHeight), Page.Limbs, L.K("saveeditor_tab_limbs"));
             Tab(new Rect(left + (tabWidth + Theme.Padding) * 2f, cursor, tabWidth, Theme.ButtonHeight), Page.Items, L.K("saveeditor_tab_items"));
             Tab(new Rect(left + (tabWidth + Theme.Padding) * 3f, cursor, tabWidth, Theme.ButtonHeight), Page.World, L.K("saveeditor_tab_world"));
+            Tab(new Rect(left + (tabWidth + Theme.Padding) * 4f, cursor, tabWidth, Theme.ButtonHeight), Page.Run, L.K("saveeditor_tab_run"));
+            Tab(new Rect(left + (tabWidth + Theme.Padding) * 5f, cursor, tabWidth, Theme.ButtonHeight), Page.Recipes, L.K("saveeditor_tab_recipes"));
             cursor += Theme.ButtonHeight + Theme.Padding;
 
             if (_page == Page.Add)
@@ -647,6 +660,12 @@ namespace Live.Modules.World
                     break;
                 case Page.Add:
                     break;
+                case Page.Run:
+                    BuildRunRows(root);
+                    break;
+                case Page.Recipes:
+                    BuildRecipeRows();
+                    break;
                 default:
                     AddRows(root, SaveSchema.World, -1);
                     break;
@@ -704,10 +723,27 @@ namespace Live.Modules.World
                 if (Item.GlobalItems == null || Item.GlobalItems.Count == 0) Item.SetupItems();
                 ItemDatabase.Ensure();
                 _catalogReady = ItemDatabase.CategoryCount > 0;
+                if (_catalogReady && ItemNames.Count == 0) BuildItemNames();
             }
             catch (Exception e)
             {
                 WorldLog.Once("SaveEditor.Catalog", e);
+            }
+        }
+
+        /// <summary>id → 显示名（配方名要用；ItemDatabase 已经把富文本剥掉了）。</summary>
+        private static void BuildItemNames()
+        {
+            for (int c = 0; c < ItemDatabase.CategoryCount; c++)
+            {
+                List<ItemDatabase.Entry> entries = ItemDatabase.Items(ItemDatabase.CategoryAt(c));
+                if (entries == null) continue;
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    ItemDatabase.Entry entry = entries[i];
+                    if (entry == null || string.IsNullOrEmpty(entry.Id) || ItemNames.ContainsKey(entry.Id)) continue;
+                    ItemNames[entry.Id] = entry.Display;
+                }
             }
         }
 
@@ -828,6 +864,18 @@ namespace Live.Modules.World
                         _pending == Pending.DeleteItem ? L.K("saveeditor_delete_confirm") : L.K("saveeditor_delete_item"),
                         _file != null && _file.ItemCount > 0))
                     OnDeleteClick();
+                cursor += Theme.ButtonHeight + gap;
+                return;
+            }
+
+            if (_page == Page.Recipes)
+            {
+                if (Button(new Rect(left, cursor, inner, Theme.ButtonHeight),
+                        L.K("saveeditor_recipe_filter") + " " + FilterLabel()))
+                {
+                    _recipeFilter = (_recipeFilter + 1) % 3;
+                    BuildRows();
+                }
                 cursor += Theme.ButtonHeight + gap;
                 return;
             }
@@ -999,6 +1047,229 @@ namespace Live.Modules.World
             _hintBad = false;
         }
 
+        // ───────────────────────────── 运行设置 / 配方 ─────────────────────────────
+
+        /// <summary>
+        /// 运行设置表：RunSettings.settingTypes（public static List&lt;RunSetting&gt;）由 .cctor 建好，
+        /// 主菜单 PreRunScript::Start 就是遍历它来铺设置 UI 的，所以菜单里一定可用。
+        /// 只读一次；某项拿不到元数据时，类型退回「存档里这个值的 JSON 类型」，绝不改类型。
+        /// </summary>
+        internal static void EnsureRunMeta()
+        {
+            if (_runMetaBuilt) return;
+            _runMetaBuilt = true;
+            try
+            {
+                List<RunSetting> settings = RunSettings.settingTypes;
+                if (settings == null) return;
+                for (int i = 0; i < settings.Count; i++)
+                {
+                    RunSetting setting = settings[i];
+                    if (setting == null || string.IsNullOrEmpty(setting.name) || RunMetaMap.ContainsKey(setting.name)) continue;
+                    RunMetaMap[setting.name] = setting;
+                }
+            }
+            catch (Exception e)
+            {
+                WorldLog.Once("SaveEditor.RunMeta", e);
+            }
+        }
+
+        private static RunSetting RunMeta(string name)
+        {
+            RunSetting setting;
+            return RunMetaMap.TryGetValue(name, out setting) ? setting : null;
+        }
+
+        /// <summary>运行设置的显示名 = Locale.GetOther("runset" + name)，与游戏设置界面同一条键（RunSettingDisplay::SetAssociated IL_0024-0034）。</summary>
+        private static string RunLabel(string name, RunSetting meta)
+        {
+            string text = name;
+            try
+            {
+                string key = "runset" + name;
+                string local = Locale.GetOther(key);
+                if (!string.IsNullOrEmpty(local) && !string.Equals(local, key, StringComparison.Ordinal)) text = Strip(local);
+            }
+            catch (Exception)
+            {
+                // Locale 没准备好就退回键名，绝不让一次取词失败把整页关掉
+            }
+
+            RunSettingFloat number = meta as RunSettingFloat;
+            if (number != null && !string.IsNullOrEmpty(number.postfix)) text += " (" + number.postfix + ")";
+            return text;
+        }
+
+        /// <summary>下拉选项同样走 "runset" + name + choice（RunSettingDisplay::UpdateSettingDisplay IL_0136-014d）。</summary>
+        private static string[] ChoiceLabels(RunSettingDropdown dropdown)
+        {
+            string[] choices = dropdown.choices ?? new string[0];
+            string[] labels = new string[choices.Length];
+            for (int i = 0; i < choices.Length; i++)
+            {
+                string key = "runset" + dropdown.name + choices[i];
+                string local = null;
+                try { local = Locale.GetOther(key); }
+                catch (Exception) { }
+                labels[i] = !string.IsNullOrEmpty(local) && !string.Equals(local, key, StringComparison.Ordinal)
+                    ? Strip(local)
+                    : choices[i];
+            }
+            return labels;
+        }
+
+        private void BuildRunRows(SaveNode root)
+        {
+            EnsureRunMeta();
+            for (int i = 0; i < _file.RunSettingCount; i++)
+            {
+                string name = _file.RunSettingName(i);
+                if (string.IsNullOrEmpty(name)) continue;
+
+                RunSetting meta = RunMeta(name);
+                SaveKind actual = _file.RunSettingValueKind(i);
+
+                // 类型永远跟存档里的 JSON 类型走：布尔项写成数字会让读档的 bool.Parse 抛异常（SaveSystem.cs:496）。
+                SaveFieldType type;
+                double min = double.NaN;
+                double max = double.NaN;
+                string[] options = null;
+
+                if (actual == SaveKind.Bool)
+                {
+                    type = SaveFieldType.Bool;
+                }
+                else
+                {
+                    RunSettingFloat number = meta as RunSettingFloat;
+                    RunSettingDropdown dropdown = meta as RunSettingDropdown;
+                    if (dropdown != null)
+                    {
+                        type = SaveFieldType.Int;
+                        options = ChoiceLabels(dropdown);
+                        min = 0;
+                        max = Math.Max(0, options.Length - 1);
+                    }
+                    else if (number != null && number.wholeNum)
+                    {
+                        type = SaveFieldType.Int;
+                        min = number.limits.min;
+                        max = number.limits.max;
+                    }
+                    else
+                    {
+                        type = SaveFieldType.Float;
+                        if (number != null)
+                        {
+                            min = number.limits.min;
+                            max = number.limits.max;
+                        }
+                    }
+                }
+
+                SaveField field = new SaveField("runsetting", i, "Item2", type, min, max, null, RunLabel(name, meta), options);
+                if (field.Resolve(root) != null) _rows.Add(field);
+            }
+
+            // 存档级的局级标量（cheatedSave / isMercRun / runTime / character …）
+            AddRows(root, SaveSchema.Run, -1);
+        }
+
+        private void BuildRecipeRows()
+        {
+            if (_file == null) return;
+            _rows.Clear();
+            EnsureRecipeTable();
+
+            _madeCount = 0;
+            _totalRecipes = _file.RecipeCount;
+
+            for (int i = 0; i < _file.RecipeCount; i++)
+            {
+                SaveField field = new SaveField("recipe", i, "Item1", SaveFieldType.Bool, double.NaN, double.NaN, null, RecipeLabel(i));
+                SaveNode node = field.Resolve(_file.Root);
+                if (node == null) continue;
+
+                bool made = string.Equals(node.Raw, "true", StringComparison.Ordinal);
+                if (made) _madeCount++;
+                if (_recipeFilter == 1 && made) continue;
+                if (_recipeFilter == 2 && !made) continue;
+                _rows.Add(field);
+            }
+        }
+
+        /// <summary>配方名：Recipes.recipes[i].result.id → 物品表里的显示名（ItemDatabase 已剥富文本）。</summary>
+        private string RecipeLabel(int index)
+        {
+            try
+            {
+                List<Recipe> list = Recipes.recipes;
+                if (list == null || index < 0 || index >= list.Count) return "#" + index;
+
+                Recipe recipe = list[index];
+                string id = recipe != null && recipe.result != null ? recipe.result.id : null;
+                if (string.IsNullOrEmpty(id)) return "#" + index;
+
+                string name;
+                if (ItemNames.TryGetValue(id, out name) && !string.IsNullOrEmpty(name)) return name;
+
+                string local = Locale.GetItem(id);
+                return string.IsNullOrEmpty(local) || string.Equals(local, id, StringComparison.Ordinal) ? id : Strip(local);
+            }
+            catch (Exception)
+            {
+                return "#" + index;
+            }
+        }
+
+        /// <summary>去掉 TMP 富文本标签（物品/设置名里带 &lt;color&gt;/&lt;sprite&gt;）。</summary>
+        private static string Strip(string text)
+        {
+            if (string.IsNullOrEmpty(text) || text.IndexOf('<') < 0) return text;
+            StringBuilder sb = new StringBuilder(text.Length);
+            bool tag = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (c == '<') { tag = true; continue; }
+                if (c == '>') { tag = false; continue; }
+                if (!tag) sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        private string FilterLabel()
+        {
+            if (_recipeFilter == 1) return L.K("saveeditor_recipe_unmade");
+            if (_recipeFilter == 2) return L.K("saveeditor_recipe_made");
+            return L.K("saveeditor_recipe_all");
+        }
+
+        /// <summary>
+        /// 配方表按需初始化：主菜单没有 WorldGeneration::Awake，所以 Recipes.recipes 是空的。
+        /// SetUpRecipes 第一条 IL 就是 new List 覆盖静态字段（IL_0000-0005），重复调用幂等；
+        /// 进档后 Awake 会再整份重建，不会冲突。
+        /// </summary>
+        internal static void EnsureRecipeTable()
+        {
+            if (_recipeReady) return;
+            EnsureItemCatalog();
+            try
+            {
+                if (Recipes.recipes == null || Recipes.recipes.Count == 0)
+                {
+                    Recipes.SetUpRecipes();
+                    WorldLog.Info("配方表已按需初始化（主菜单除了 Item::SetupItems 没有别处建表；一次性，进档后 WorldGeneration::Awake 会整份重建）");
+                }
+                _recipeReady = Recipes.recipes != null && Recipes.recipes.Count > 0;
+            }
+            catch (Exception e)
+            {
+                WorldLog.Once("SaveEditor.Recipes", e);
+            }
+        }
+
         /// <summary>左列：肢体 / 物品对象列表。返回被点的序号（-1 = 没点）。</summary>
         private int DrawLabelList(Rect area, List<string> labels, int selected, ref int scroll)
         {
@@ -1080,7 +1351,7 @@ namespace Live.Modules.World
 
                 GD.TextScrolled(new Rect(rect.x + Theme.Padding, rect.y,
                         Mathf.Max(0f, rect.width - valueWidth - Theme.Padding * 2f), rect.height),
-                    L.K(field.LabelKey), GuiStyles.Left, selected ? Theme.Enabled : Theme.Text,
+                    field.LabelText, GuiStyles.Left, selected ? Theme.Enabled : Theme.Text,
                     "SaveEditor.row/" + field.Section + "/" + field.Index + "/" + field.Name, hot);
 
                 GD.Text(new Rect(rect.xMax - valueWidth - Theme.Padding, rect.y, valueWidth, rect.height),
@@ -1132,7 +1403,7 @@ namespace Live.Modules.World
             SaveNode node = field.Resolve(_file.Root);
             float labelWidth = Mathf.Max(70f * Theme.Scale, area.width * 0.36f);
 
-            string label = L.K(field.LabelKey);
+            string label = field.LabelText;
             string range = field.RangeText();
             if (range.Length > 0) label += "  " + range;
             GD.Text(new Rect(area.x, area.y, Mathf.Max(1f, labelWidth - Theme.Padding), area.height),
@@ -1211,6 +1482,9 @@ namespace Live.Modules.World
             _selected = field;
             _hint = L.K("saveeditor_dirty");
             _hintBad = false;
+
+            // 配方页有筛选：勾/取消后要按新状态重建，否则「只看未制作」里会留着一行已经做过的。
+            if (_page == Page.Recipes) BuildRows();
         }
 
         private void ApplySelected()
@@ -1257,9 +1531,8 @@ namespace Live.Modules.World
             string text = _hint;
             if (string.IsNullOrEmpty(text))
             {
-                text = _selected == null
-                    ? L.K("saveeditor_hint_select")
-                    : L.K("saveeditor_hint_edit");
+                if (_page == Page.Recipes) text = L.K("saveeditor_recipe_made") + " " + _madeCount + " / " + _totalRecipes;
+                else text = _selected == null ? L.K("saveeditor_hint_select") : L.K("saveeditor_hint_edit");
             }
 
             GD.TextScrolled(new Rect(area.x, area.y, area.width, Theme.OptionRowHeight), text, GuiStyles.Left,

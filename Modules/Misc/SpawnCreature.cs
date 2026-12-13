@@ -38,7 +38,9 @@ namespace Live.Modules.Misc
 
         public SpawnCreature()
         {
+            // 数量已进选择器面板（耐久位上方那一行）：设置弹层里只隐藏，键 count 与默认值照旧作为面板默认值。
             _count = Add(new SliderSetting("count", L.K("spawncreature_amount"), 1, 1, 10, 0));
+            _count.Visible = () => false;
             Add(new ActionSetting("panel", PanelText, OpenPanel));
             _window = new PickerWindow("SpawnCreature", new CreatureSource(this));
         }
@@ -184,6 +186,10 @@ namespace Live.Modules.Misc
             {
                 if (!_owner.Enabled) return L.K("spawnitem_disabled");
                 if (string.IsNullOrEmpty(id)) return L.K("picker_no_selection");
+
+                // 面板是数量的唯一入口：把窗口里的值写回 count（setter 自带「未变则早退 + 钳到 1..10」，
+                // 所以只有真的改了才落盘并触发自动保存，面板下次打开就沿用这个值）。
+                _owner._count.Value = count;
 
                 _owner._picks.Add(new PickerPick
                 {

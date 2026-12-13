@@ -8,7 +8,7 @@ namespace Live.Modules.Player
 {
     /// <summary>
     /// 忍者（Ninja）：陷阱「看不见」玩家。默认关闭。
-    /// AsmScan 复核（Assembly-CSharp.dll）出六个触发入口：
+    /// AsmScan 复核（Assembly-CSharp.dll）出九个触发入口：
     ///   · TurretScript::Update —— IL_01cb-0203 先拿 PlayerCamera.main.body 的距离平方当门禁（&lt; 10000，即 100 单位）；
     ///     IL_0203-0260 从 barrel 沿 transform.right * localScale.x 做 200 单位的 RaycastAll（Ground/Body/Limb）；
     ///     IL_026d-0341 逐条命中：跳过自己 → 命中层 6（地形）就 break → Utils::GetBody → temperature &lt;= 32℃ 跳过
@@ -27,17 +27,33 @@ namespace Live.Modules.Player
     ///     命中且 !counting → counting = true（IL_003b-004d）；IL_0071-00a1 在 counting 时 countTime -= dt，
     ///     归零且 !dropped → Drop() 把刚体放成动态（Drop IL_0000-0059）。Start IL_0018-0056 把 countTime 随机成 0–3 秒
     ///     （behaviour 2 再 ×0.2，即「先追着你的横向速度再砸」的那一种）。
+    ///   · SoundCannon::Update —— IL_0038-00a5：checkTime/charging/spent/世界就绪之后取 PlayerCamera.main.body 的位置，
+    ///     Distance &lt; maxDistance（IL_008c-009c）且 CanSeePos（LinecastAll 只打 Ground，IL_0000-005e）→ charging = true、
+    ///     播 "sonarcharge"、PlayerCamera.WarnSoundCannon；chargeTime &gt; 5（IL_0197-01a2）→ spent = true，
+    ///     loc.3 = PlayerCamera.main.body（IL_01b5-01bf），再看一次 CanSeePos → 一口气扣 hearingLoss / internalBleeding /
+    ///     shock / brainHealth / globalMuteTime / consciousness / 全肢体 muscleHealth（IL_0204-0466）。
+    ///     结算对象永远是玩家本体，没有别的生物分支 —— 所以对它「静音」就等于整台停摆。
+    ///   · LaserDroneScript::FireShot（冷冻无人机）—— Update IL_0102-0118 把 shootTarget 设成 PlayerCamera.main.body 的
+    ///     位置、IL_01b5-01d8 每 0.01–2.3 秒调一次 FireShot；FireShot IL_0014-005c 从 barrel 沿 barrel.up 做 64 单位
+    ///     RaycastAll（Ground/Body/Limb），IL_008c-00a9 取 Random(0.85,1.15)，建筑扣 r*50、肢体扣 r*15；
+    ///     IL_025b-02ec 对命中的 Body 加 pain/adrenaline、扣 skin/muscle、DamageWearables(0.015)、stamina +35、
+    ///     **temperature −0.5**（「冷冻」就是这一行）。命中顺序：跳过自己 → 建筑（cantHit 为假就扣血并继续）
+    ///     → 层 6 地形则停 → 第一个 Body/Limb 结算后停（IL_0160 / IL_01bf / IL_02f9 的跳转）。
+    ///   · CeilingTurret::OnWillRenderObject —— IL_035b-0366 只有 timeSawMovement &gt; 0.7 才进开火段；
+    ///     IL_036b-0408 再看 body.conscious（get_body IL_0000-000a 直接返回 PlayerCamera.main.body）→ 播 "rifleshot"、
+    ///     new FireInfo{pos = lowerGun, dir = −lowerGun.up, ignoreTrans = 自身} → TurretScript::Shoot。
+    ///     它同样没有「是否玩家」的分支，只打玩家，所以对它静音 = 完全静音。
     /// 做法：Turret 在扫描之前把 didBeep 置真、beepTime 压到 -999 —— Update 于是走「已发现」分支（跳过视线扫描），
     /// 又够不到 0.5 秒开火线；Postfix 原样还原两个字段。钟乳石只拦「倒数开始」：counting 为假且射线第一命中是玩家时
-    /// 整段跳过（连 lastVel 也不记），已经开始倒数的（别的东西触发的）不干预。其余四个在触发器入口判定
-    /// 「这个碰撞体属于玩家」再吞掉。全部判定只对 PlayerCamera.main.body 生效，其它生物照旧 ——
-    /// 同一帧里如果第一个被看到的是生物，Turret 照常开火、钟乳石照常砸生物。
-    /// 例外（已核实，故意不做）：CeilingTurret 的 get_body IL_0000-000a 直接返回 PlayerCamera.main.body、
-    /// OnWillRenderObject IL_0044-01a3 拿它做 Linecast 追踪并开火 —— 整段没有「是否玩家」的分支，
-    /// 要静音它只能整段跳过（连瞄准/警示音一起停），故留作已知例外。
+    /// 整段跳过（连 lastVel 也不记），已经开始倒数的（别的东西触发的）不干预。地雷/电圈/捕兽夹/枪雷在触发器入口判定
+    /// 「这个碰撞体属于玩家」再吞掉。音波炮整段跳过 Update（它只结算玩家，等于整台停摆）；
+    /// 冷冻无人机复刻 FireShot 的命中顺序，第一个结算对象是玩家才跳过这一次射击（生物挡在前面时照常打生物）；
+    /// 顶置炮塔每帧把 timeSawMovement 归零，本帧最多只能长到 dt，永远到不了 0.7 —— 不开火也不播枪声，
+    /// 瞄准、警示灯、嗡鸣照旧。全部判定只对 PlayerCamera.main.body 生效，其它生物照旧 ——
+    /// 同一帧里如果第一个被看到的是生物，Turret 照常开火、钟乳石照常砸生物、无人机照常打生物。
     /// 纯物理接触/触发，不做：DamagingCrate（落石/箱子砸中，OnCollisionEnter2D IL_0000-0010 先看 prevFrameSpeed
     /// 的模 &gt; 6 再按 type 分支扣血）、StalactiteDropper::OnCollisionEnter2D 的「物品高速砸中 → 50% 掉落」
-    /// （IL_0061-00d7，那是物理触发不是检测玩家）、LaserDrone/Sawblade/SpikeStabber/FanTrap 的接触伤害、
+    /// （IL_0061-00d7，那是物理触发不是检测玩家）、Sawblade/SpikeStabber/FanTrap 的接触伤害、
     /// 辐射区走 Body 的辐射累加。
     /// </summary>
     public sealed class Ninja : ModuleBase
@@ -46,23 +62,32 @@ namespace Live.Modules.Player
         internal static bool Turrets = true;
         internal static bool Contact = true;
         internal static bool Droppers = true;
+        internal static bool SoundCannons = true;
+        internal static bool Drones = true;
+        internal static bool Ceilings = true;
 
         private readonly BoolSetting _turrets = new BoolSetting("turrets", L.K("ninja_turrets"), true);
         private readonly BoolSetting _contact = new BoolSetting("contact", L.K("ninja_contact"), true);
         private readonly BoolSetting _droppers = new BoolSetting("droppers", L.K("ninja_droppers"), true);
+        private readonly BoolSetting _soundCannon = new BoolSetting("soundcannon", L.K("ninja_soundcannon"), true);
+        private readonly BoolSetting _drone = new BoolSetting("drone", L.K("ninja_drone"), true);
+        private readonly BoolSetting _ceiling = new BoolSetting("ceiling", L.K("ninja_ceiling"), true);
 
         public Ninja()
         {
             Add(_turrets);
             Add(_contact);
             Add(_droppers);
+            Add(_soundCannon);
+            Add(_drone);
+            Add(_ceiling);
         }
 
         public override string Name => "Ninja";
 
         public override string DisplayName => L.K("ninja");
 
-        public override string Description => L.K("ninja_des");
+        public override string Description => L.K("tooltip_ninja");
 
         public override ModuleCategory Category => ModuleCategory.Player;
 
@@ -71,6 +96,9 @@ namespace Live.Modules.Player
             Turrets = _turrets.Value;
             Contact = _contact.Value;
             Droppers = _droppers.Value;
+            SoundCannons = _soundCannon.Value;
+            Drones = _drone.Value;
+            Ceilings = _ceiling.Value;
             Active = true;
         }
 
@@ -79,6 +107,9 @@ namespace Live.Modules.Player
             Turrets = _turrets.Value;
             Contact = _contact.Value;
             Droppers = _droppers.Value;
+            SoundCannons = _soundCannon.Value;
+            Drones = _drone.Value;
+            Ceilings = _ceiling.Value;
         }
 
         public override void OnDisable()
@@ -324,6 +355,92 @@ namespace Live.Modules.Player
                 PlayerLog.Once("Ninja.Dropper", e);
                 return true;
             }
+        }
+    }
+
+    /// <summary>
+    /// 音波炮：整段跳过 Update。它的结算对象永远是 PlayerCamera.main.body（IL_01b5-01bf），没有别的生物分支，
+    /// 所以「对玩家静音」就等于整台停摆 —— 不蓄力、不播 "sonarcharge"、不 WarnSoundCannon、不扣任何数值。
+    /// </summary>
+    [HarmonyPatch(typeof(SoundCannon), "Update")]
+    internal static class NinjaSoundCannonPatch
+    {
+        [HarmonyPrefix]
+        private static bool Prefix()
+        {
+            if (!Ninja.Active) return true;
+            return !Ninja.SoundCannons;
+        }
+    }
+
+    /// <summary>
+    /// 冷冻无人机：复刻 LaserDroneScript::FireShot 的命中顺序，第一个结算对象是玩家才跳过这一次射击。
+    /// 生物挡在枪口前时第一个命中是生物 → 照常开火（玩家在它背后反而安全）；建筑与地形照原样处理。
+    /// </summary>
+    [HarmonyPatch(typeof(LaserDroneScript), "FireShot")]
+    internal static class NinjaDronePatch
+    {
+        private static int _beamMask;
+
+        [HarmonyPrefix]
+        private static bool Prefix(LaserDroneScript __instance)
+        {
+            if (!Ninja.Active) return true;
+            if (!Ninja.Drones || __instance == null || __instance.barrel == null) return true;
+            try
+            {
+                Body player = NinjaTargets.PlayerBody;
+                if (player == null) return true;
+                if (_beamMask == 0) _beamMask = LayerMask.GetMask("Ground", "Body", "Limb");
+                if (_beamMask == 0) return true;
+                Transform tr = __instance.transform;
+                RaycastHit2D[] hits = Physics2D.RaycastAll(__instance.barrel.position, __instance.barrel.up, 64f, _beamMask);
+                for (int i = 0; i < hits.Length; i++)
+                {
+                    RaycastHit2D hit = hits[i];
+                    if (hit.transform == tr) continue;
+                    if (hit.collider == null) continue;
+                    BuildingEntity build;
+                    if (hit.collider.TryGetComponent(out build) && build != null && !build.cantHit) continue;
+                    if (hit.collider.gameObject.layer == 6) break;
+                    Body body = NinjaTargets.BodyOf(hit.collider.gameObject);
+                    if (body == null) continue;
+                    return body != player;
+                }
+                return true;
+            }
+            catch (Exception e)
+            {
+                PlayerLog.Once("Ninja.Drone", e);
+                return true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 顶置炮塔：每帧把 timeSawMovement 归零。开火判据是「timeSawMovement &gt; 0.7」（IL_035b-0366），
+    /// 归零后本帧最多只能长到 dt，永远进不了开火段 —— 连 "rifleshot" 都不会播；
+    /// 瞄准（desiredAngle/gunAngle）、警示灯与 audio 音量/音调照旧，视觉上看不出被停用。
+    /// </summary>
+    [HarmonyPatch(typeof(CeilingTurret), "OnWillRenderObject")]
+    internal static class NinjaCeilingPatch
+    {
+        private static readonly FieldInfo SawMovement = AccessTools.Field(typeof(CeilingTurret), "timeSawMovement");
+
+        [HarmonyPrefix]
+        private static bool Prefix(CeilingTurret __instance)
+        {
+            if (!Ninja.Active) return true;
+            if (!Ninja.Ceilings || __instance == null || SawMovement == null) return true;
+            try
+            {
+                SawMovement.SetValue(__instance, 0f);
+            }
+            catch (Exception e)
+            {
+                PlayerLog.Once("Ninja.Ceiling", e);
+            }
+            return true;
         }
     }
 }

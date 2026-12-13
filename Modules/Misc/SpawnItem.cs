@@ -49,9 +49,12 @@ namespace Live.Modules.Misc
         public SpawnItem()
         {
             // 键名 / 显示名不变：category / item；两级下拉走 CategoryPicker（与 Search/Xray/IdPicker 同一份）。
+            // 分类、条目、数量三样都已经搬进选择器面板（分类行 / 列表 / 数量行），设置弹层里只隐藏显示：
+            // category/item 仍是面板打开时的初始选中，count 仍是面板数量行的默认值，键与默认值一个没动。
             _picker = new CategoryPicker("SpawnItem", "category", L.K("spawnitem_category"),
-                "item", L.K("spawnitem_item"), s => Add(s), PickerSignature, BuildItemGroups);
+                "item", L.K("spawnitem_item"), s => Hidden(Add(s)), PickerSignature, BuildItemGroups);
             _count = Add(new SliderSetting("count", L.K("spawnitem_amount"), 1, 1, 10, 0));
+            _count.Visible = () => false;
             Add(new ActionSetting("panel", PanelText, OpenPanel));
             _window = new PickerWindow("SpawnItem", new ItemSource(this));
             SyncDatabase();
@@ -85,6 +88,13 @@ namespace Live.Modules.Misc
         /// 是复制时的漂移：语言切换会把玩家选的分类重置），条目序号回 0（组变了，旧序号没有意义）。
         /// </summary>
         private void SyncDatabase() => _picker.Sync();
+
+        /// <summary>设置弹层里不画（不占行高、点不到），值与配置键照旧 —— 面板从这些设置项读默认值。</summary>
+        private static Live.Core.Setting Hidden(Live.Core.Setting setting)
+        {
+            if (setting != null) setting.Visible = () => false;
+            return setting;
+        }
 
         private static int PickerSignature()
         {
@@ -324,7 +334,11 @@ namespace Live.Modules.Misc
 
             public IReadOnlyList<PickerPick> Picks => _owner._picks;
 
-            /// <summary>添加一行：数量取窗口里的数量行（打开时默认 = 模块设置里的 count）。</summary>
+            /// <summary>
+            /// 添加一行：数量取窗口里的数量行（打开时默认 = 模块设置里的 count）。
+            /// 面板是数量的唯一入口，所以这里把窗口里的值写回 count 设置项：SliderSetting.Value 的 setter
+            /// 自身会在值未变时早退、越界钳到 [1,10]，因此只有真的改了才落盘（并触发自动保存）。
+            /// </summary>
             public string Add(string id, int durability, int count)
             {
                 if (!_owner.Enabled) return L.K("spawnitem_disabled");
@@ -332,6 +346,8 @@ namespace Live.Modules.Misc
 
                 PickerEntry entry = _owner.FindEntry(id);
                 if (entry == null) return L.K("picker_no_selection");
+
+                _owner._count.Value = count;
 
                 _owner._picks.Add(new PickerPick
                 {

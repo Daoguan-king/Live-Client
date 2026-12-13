@@ -32,7 +32,7 @@ namespace Live.Modules.Player
 
         public override string DisplayName => L.K("conjure");
 
-        public override string Description => L.K("conjure_des");
+        public override string Description => L.K("tooltip_conjure");
 
         public override ModuleCategory Category => ModuleCategory.Player;
 
