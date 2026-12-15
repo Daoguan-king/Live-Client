@@ -112,7 +112,7 @@
 | `ForceSave` | 强制保存 | 不让保存？我偏要——立刻存档并返回主菜单 | Force save. Save and bail to the main menu whenever you like — console style. |
 | `NoPlaceLimit` | 无视距离放置 | 看我超级大~陆~——用废料 / 脚手架 / 攀爬绳放置时不再受 5 单位距离限制 | Behold my super-sized ~continent~ — scrap, scaffolding and climbing rope place with no 5-unit range limit |
 | `QuickLockpick` | 秒撬锁 | 最强小偷——跳过撬锁小游戏，直接执行开锁判定 | Instant lockpick. Skip the minigame — the game's own instantOpen does the rest. |
-| `SaveEditor` | 存档修改器 | 只在主菜单可用：逐项读取/修改/写回 save.sv（gzip+JSON），写回前自动备份 save.sv.bak，写完回读校验，不一致自动回滚 | Main menu only: read, edit and write back save.sv (gzip + JSON). Backs up to save.sv.bak before writing, verifies by re-reading, and rolls back on mismatch |
+| `SaveEditor` | 存档修改器 | 只在主菜单可用：逐项读取/修改/写回 save.sv，支持备份与恢复 | Main menu only: read, edit and write back save.sv (gzip + JSON). Backs up to save.sv.bak before writing, verifies by re-reading, and rolls back on mismatch |
 | `SkipLayer` | 跳层 | 我在大气层——直接重生成到指定层，需二次确认 | Layer skip. Regenerate straight to the layer you want — double-tap to commit. |
 | `SuperMiner` | 超级矿工 | 想必能挖到黄金吧？——结构伤害放大，徒手也能破方块 | Super miner. Structural damage cranked — even bare hands mine ore now. |
 

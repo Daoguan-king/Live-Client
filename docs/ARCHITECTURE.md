@@ -60,6 +60,7 @@ EntityCache 是门面（约 85 行，只转发）。每层一个扫描器，各�
 - Patches/：输入阻断（PlayerCamera.Update/LateUpdate、EventSystem、KeyBinds.GetBind、MinigameBase.Update、AdaptiveButton.Update）。
 - 模块内嵌补丁类命名 = 模块名 + Patch，全部 internal static，靠反射挂载；每类第一个判断必须是 if (!Active) return;。
 - 共享方法的归属判定：Body::Attack、Body::DoPickupCheck 这类玩家与 NPC 共用的方法，改数值前必须引用相等判 PlayerCamera.main.body，否则等于给敌人加成（MeleeSpeed / MeleeRange 已踩过）。
+- 1.3.1 对 2026-12-15 更新做过全量补丁目标核对：98 个 HarmonyPatch 特性 → 65 个唯一目标（64 个游戏方法 + 自家 PathService.Tick），**65/65 存在**，缺失 0、签名不兼容 0、AccessTools/反射字段全部存在。
 
 ## 6. 新增一个模块
 
