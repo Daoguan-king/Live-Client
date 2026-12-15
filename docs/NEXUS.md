@@ -1,4 +1,4 @@
-# Live — Casualties Unknown mod menu (v1.3.0)
+# Live — Casualties Unknown mod menu (v1.3.1)
 
 > A BepInEx 5 plugin for **Casualties Unknown**: 78 modules in 8 categories, a Wurst-style ClickGUI
 > (open with `R-SHIFT`), full English / 简体中文 UI, and a live status HUD.
@@ -40,6 +40,13 @@ Config lives in `BepInEx/config/com.live.casualties.cfg`; language tables can be
 - **Save Editor**: six tabs (body / limbs / items / world / run settings / recipes), verified write-back with automatic `.bak` and rollback.
 - **Status HUD**: 24 rows — brain integrity, consciousness, pain, health, bleeding, immunity, temperature, hunger, thirst, nausea, weight, happiness, energy, breathing, radiation, heart rate, blood pressure, blood oxygen, STR/RES/INT, time left, stamina, depth.
 - Full bilingual UI (English / 简体中文) with JSON language tables.
+
+## 1.3.1 (game update 2026-12-15)
+
+- **Compatible with the Dec-15 game update**: full audit of every patch target against the new Assembly-CSharp (98 HarmonyPatch attributes → 65 unique targets, 0 missing, 0 signature breaks).
+- **Skip-layer depth fixed**: the mod was landing one layer too deep (jump to 1 landed on 2). Layer numbers are 1-based (biomeDepth + 1) and RegenerateWorld adds +1 after the fade - the layer jump now compensates and also fixes the layer-10 edge (no longer triggers the ending). The Status HUD depth row is 1-based too.
+- **Save Editor now understands multiple save slots**: a new first tab 'Saves' lists every *.sv slot (GUID file names) with layer, character, play time and timestamp; each slot gets its own .bak. Run settings went from 51 to 52 entries (Layer 5 major threat count) and the validator is now keyed by setting name instead of count.
+- **Item table**: 302/302 items (new: flare, cooked animal flesh).
 
 ## Notes / known limits
 
