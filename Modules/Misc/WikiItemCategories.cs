@@ -2,11 +2,13 @@ namespace Live.Modules.Misc
 {
     /// <summary>
     /// wiki「未知伤亡物品分类清单」的解析结果（只读数据，供 ItemDatabase 建库用）。
-    /// 源：C:/Users/Administrator/Documents/Obsidian Vault/未知伤亡/未知伤亡物品分类清单.md（329 行，10 类，300 条）。
+    /// 源：C:/Users/Administrator/Documents/Obsidian Vault/未知伤亡/未知伤亡物品分类清单.md（329 行，10 类，300 条）
+    ///     + 2026-12-15 游戏更新后 Assembly-CSharp 新增的 2 条（wiki 页面尚未收录，中文名取自游戏 Lang/zh-CN.json）：
+    ///       flare|应急信号弹（game:utility，实用物品类）、cookedanimalflesh|烤熟的动物肉块（game:custom→按 wiki 归类进 food）。
     /// 解析规则：分类标题行 = 一张图标 + 分类中文名；条目行 = 缩略图链接 + 中文名链接（缩略图文件名形如 thumb/.../Item_<id>.png/32px-Item_<id>.png）。
-    ///   · id = 图片名去掉 Item_ 前缀与 .png 后缀（小写），与 Item::GlobalItems 的 Key 同源：AsmScan 转储 Item::SetupItems 共 300 个 Key，
-    ///     base ItemInfo 243 + LiquidItemInfo 54 + BatteryInfo 3；wiki 300 条全部命中，游戏侧没有 wiki 缺失的 id；
-    ///   · 中文名 = 条目链接文字，仅作 fullName 兜底匹配（游戏 id 若改名，仍能按显示名归类）。
+    ///   · id = 图片名去掉 Item_ 前缀与 .png 后缀（小写），与 Item::GlobalItems 的 Key 同源：AsmScan 转储新版 Item::SetupItems 共 302 个 Key，
+    ///     base ItemInfo 245 + LiquidItemInfo 54 + BatteryInfo 3；本表 302 条全部命中，表内无游戏侧不存在的 id；
+    ///   · 中文名 = 条目链接文字（新增 2 条取游戏 Lang/zh-CN.json），仅作 fullName 兜底匹配（游戏 id 若改名，仍能按显示名归类）。
     /// 数组顺序 = wiki 页面顺序，也就是下拉框里的分类顺序。
     /// Key 取该 wiki 分类在游戏里对应的 ItemInfo::category（10 类与 wiki 一一对应，成员集合逐一相同，
     /// 由解析脚本对 300 条做双向集合比对得出），这样 IdPicker.AddCategory(picker, "food") 这类按 key 取分类的调用无需改动。
@@ -117,6 +119,7 @@ namespace Live.Modules.Misc
                     "cookies|饼干盒",
                     "banana|香蕉",
                     "experimentflesh|黄色肉块",
+                    "cookedanimalflesh|烤熟的动物肉块",
                 },
             },
             new Cat
@@ -254,6 +257,7 @@ namespace Live.Modules.Misc
                     "dustmask|防尘面罩",
                     "liquidpouch|随身水包",
                     "scubadivinggear|高级潜水装备",
+                    "flare|应急信号弹",
                 },
             },
             new Cat

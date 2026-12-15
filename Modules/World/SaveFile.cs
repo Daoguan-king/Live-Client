@@ -13,13 +13,16 @@ namespace Live.Modules.World
 {
     /// <summary>
     /// 存档文件的取证结论（全部来自游戏本体，不是猜的）：
-    ///   · 路径：Application.persistentDataPath + "\save.sv"（SaveSystem::SaveGame / HasSave / TryLoadGame 的 IL 里是同一串
-    ///     ldstr "\save.sv" + String::Concat，见 AsmScan str 'save\.sv' 的 6 处命中；PreRunScript::Start 也读同一个文件）。
+    ///   · 路径：Application.persistentDataPath 目录下的 *.sv 槽文件（新版多存档槽）：
+    ///     SaveSystem::SaveGame 写到 persistentDataPath + "\" + Guid.NewGuid() + ".sv"（IL_07be-07ed）；
+    ///     HasSave() = File.Exists(runToLoad)（IL_0000-000a）；主菜单 PreRunScript::RefreshSaves 用
+    ///     Directory.GetFiles(persistentDataPath, "*.sv") 枚举并按 LastWriteTime 倒序显示；
+    ///     点一份槽 → PreRunScript::LoadRun 把 SaveSystem.runToLoad 设成该文件路径、loadedRun = true（IL_0034-003b）。
     ///   · 格式：gzip(JSON)。SaveSystem::Zip 用 GZipStream(CompressionLevel.Optimal) + StreamWriter(Encoding.ASCII)，
     ///     SaveSystem::Unzip 用 GZipStream(Decompress) + StreamReader(Encoding.ASCII)；正文由 JsonConvert.SerializeObject 产出。
     ///     所以：读写都用游戏自己的 Zip/Unzip，既不引新程序集，也保证与游戏字节级的同一套编码。
-    ///   · 生命周期：TryLoadGame 成功读完后 File.Delete(save.sv)（IL 里在方法尾部），所以游戏内没有可改的档；
-    ///     主菜单 PreRunScript::Start 才会读它（loadButton.interactable = SaveSystem.HasSave()）。
+    ///   · 生命周期：TryLoadGame 成功读完后 File.Delete(runToLoad)（IL_0b98-0b9d）并清空 runToLoad（IL_0ba2-0ba7）；
+    ///     游戏内保存时 SaveGame 会写出新的 Guid 槽，游戏内没有「当前槽」可原地改。
     ///   · 写回风险点：ASCII 编码会把非 ASCII 字符写成 '?'，因此序列化时一律把 >0x7E 的字符转成 \uXXXX。
     /// </summary>
     internal enum SaveKind
@@ -419,17 +422,125 @@ namespace Live.Modules.World
         }
     }
 
-    /// <summary>存档文件：加载、结构校验、备份、写回、回读校验与回滚。</summary>
+    /// <summary>
+    /// 一个存档槽。新版（2026-12-15）把单存档改成了多槽：
+    ///   · SaveSystem::SaveGame 写到 Application.persistentDataPath + "\" + Guid.NewGuid() + ".sv"
+    ///     （IL_07be-07ed：get_persistentDataPath / ldstr "\" / Guid.NewGuid / ToString / ldstr ".sv" / Concat / WriteAllBytes）；
+    ///   · 主菜单 PreRunScript::RefreshSaves 用 Directory.GetFiles(persistentDataPath, "*.sv") 枚举、
+    ///     按 LastWriteTime 倒序（IL_0015-0048），逐份读 biome/character/cId/runTime/totalTraveled/cheatedSave 渲染列表；
+    ///   · 点一份存档 → PreRunScript::LoadRun(filePath, character)：SaveSystem.runToLoad = filePath; loadedRun = true（IL_0034-003b）。
+    /// 所以「槽」= 存档目录下一个 *.sv 文件，没有别的索引文件。
+    /// </summary>
+    internal sealed class SaveSlotInfo
+    {
+        internal string Path;
+        internal string FileName;
+        internal string Key;
+        internal DateTime Modified;
+        internal long Size;
+        internal bool Readable;
+        internal string Error;
+
+        // 摘要（RefreshSaves 同款字段）
+        internal int Biome;
+        internal int Character;
+        internal int CId;
+        internal float RunTime;
+        internal int TotalTraveled;
+        internal bool Cheated;
+    }
+
+    /// <summary>存档文件：加载、结构校验、备份、写回、回读校验与回滚（全部按槽走）。</summary>
     internal sealed class SaveFile
     {
-        internal const string SaveName = "save.sv";
-        internal const string BackupName = "save.sv.bak";
+        internal const string Extension = ".sv";
+        internal const string BackupSuffix = ".bak";
 
-        /// <summary>与 SaveSystem 同一条路径（SaveSystem.cs:218/223/238 都是 Application.persistentDataPath + "\save.sv"）。</summary>
-        internal static string SavePath => IOPath.Combine(Application.persistentDataPath, SaveName);
-        internal static string BackupPath => IOPath.Combine(Application.persistentDataPath, BackupName);
-        internal static bool HasSave => File.Exists(SavePath);
-        internal static bool HasBackup => File.Exists(BackupPath);
+        /// <summary>存档目录：Application.persistentDataPath（RefreshSaves 的 GetFiles 基目录）。</summary>
+        internal static string Folder => Application.persistentDataPath;
+
+        internal string SlotPath { get; private set; }
+        internal string SlotKey { get; private set; }
+        internal string BackupPath => SlotPath + BackupSuffix;
+
+        internal static string BackupPathOf(string slotPath) => slotPath == null ? null : slotPath + BackupSuffix;
+
+        internal static bool HasBackup(string slotPath) => !string.IsNullOrEmpty(slotPath) && File.Exists(BackupPathOf(slotPath));
+
+        /// <summary>
+        /// 枚举全部存档槽：与游戏同一条规则 —— Directory.GetFiles(persistentDataPath, "*.sv")，
+        /// 按 LastWriteTime 倒序（PreRunScript::RefreshSaves IL_0015-0048）。有多少列多少。
+        /// </summary>
+        internal static List<SaveSlotInfo> EnumerateSlots()
+        {
+            List<SaveSlotInfo> result = new List<SaveSlotInfo>();
+            try
+            {
+                string folder = Folder;
+                if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return result;
+
+                string[] files = Directory.GetFiles(folder, "*" + Extension);
+                Array.Sort(files, (a, b) => File.GetLastWriteTime(b).CompareTo(File.GetLastWriteTime(a)));
+                for (int i = 0; i < files.Length; i++) result.Add(Describe(files[i]));
+            }
+            catch (Exception)
+            {
+                // 目录读不了就当作没有槽（面板显示「没有找到存档」），不抛、不刷日志
+            }
+            return result;
+        }
+
+        private static SaveSlotInfo Describe(string path)
+        {
+            SaveSlotInfo info = new SaveSlotInfo();
+            try
+            {
+                info.Path = path;
+                info.FileName = IOPath.GetFileName(path);
+                info.Key = IOPath.GetFileNameWithoutExtension(path);
+                info.Modified = File.GetLastWriteTime(path);
+                info.Size = new FileInfo(path).Length;
+            }
+            catch (Exception)
+            {
+                info.Path = path;
+                info.FileName = IOPath.GetFileName(path);
+                info.Key = IOPath.GetFileNameWithoutExtension(path);
+            }
+
+            SaveFile file;
+            string error;
+            if (!TryLoad(path, out file, out error))
+            {
+                info.Readable = false;
+                info.Error = error;
+                return info;
+            }
+
+            info.Readable = true;
+            try
+            {
+                info.Biome = (int)Number(file.Root, "biome");
+                info.Character = (int)Number(file.Root, "character");
+                info.CId = (int)Number(file.Root, "cId");
+                info.RunTime = (float)Number(file.Root, "runTime");
+                info.TotalTraveled = (int)Number(file.Root, "totalTraveled");
+                SaveNode cheated = file.Root.Member("cheatedSave");
+                info.Cheated = cheated != null && string.Equals(cheated.Raw, "true", StringComparison.Ordinal);
+            }
+            catch (Exception)
+            {
+                // 摘要读不出不影响它是可读的槽
+            }
+            return info;
+        }
+
+        private static double Number(SaveNode root, string name)
+        {
+            SaveNode node = root == null ? null : root.Member(name);
+            double value;
+            return node != null && node.TryGetDouble(out value) ? value : 0d;
+        }
 
         /// <summary>
         /// 「是否在主菜单/非游戏界面」的唯一判据：
@@ -463,11 +574,14 @@ namespace Live.Modules.World
         private readonly Dictionary<string, SaveKind> _shape = new Dictionary<string, SaveKind>(StringComparer.Ordinal);
 
         /// <summary>
-        /// runSettings 每一项 Item2 的原始 JSON 类型。读档用 ToObject&lt;List&lt;(string,string)&gt;&gt; 后逐项
+        /// runSettings 的「键名 → Item2 的原始 JSON 类型」。读档用 ToObject&lt;List&lt;(string,string)&gt;&gt; 后逐项
         /// bool.Parse / float.Parse / int.Parse（SaveSystem.cs:482-504）——布尔项写成数字会让 bool.Parse 抛，
-        /// 把整段世界状态应用打断。所以「类型不许变」是写回前的硬校验。
+        /// 把整段世界状态应用打断。所以「已知键的类型不许变」是写回前的硬校验。
+        ///
+        /// 用键名而不是下标：新版给 runSettings 加了一项（Layer 5 major threat count），条数会随版本变
+        /// （51 → 52 …）。按名字查类型，条数增减就不会误报「条数变了」。
         /// </summary>
-        private readonly List<SaveKind> _runSettingKinds = new List<SaveKind>();
+        private readonly Dictionary<string, SaveKind> _runSettingKinds = new Dictionary<string, SaveKind>(StringComparer.Ordinal);
         private int _recipeCount;
 
         /// <summary>最近一次 Write 被钳制（而不是报错）的字段名。UI 用它告诉用户「改了个越界值，已按游戏范围收紧」。</summary>
@@ -513,24 +627,22 @@ namespace Live.Modules.World
             return node != null && node.Kind == SaveKind.Array ? node.Items.Count : 0;
         }
 
-        internal static SaveFile Load()
+        internal static SaveFile Load(string slotPath)
         {
-            string path = SavePath;
-            if (!File.Exists(path))
-                throw new SaveFormatException("save.sv not found at " + path);
-            return FromBytes(File.ReadAllBytes(path), path);
+            if (string.IsNullOrEmpty(slotPath) || !File.Exists(slotPath))
+                throw new SaveFormatException("save slot not found: " + slotPath);
+            return FromBytes(File.ReadAllBytes(slotPath), slotPath);
         }
 
         /// <summary>
         /// 不抛的加载：主菜单没有存档（游戏进档后 File.Delete，只有游戏内保存才重新写出）是常态，
         /// 不应该变成一条异常 + 一条日志。file 为 null 时 error 是一句可直接给玩家看的原因（仍是英文短句）。
         /// </summary>
-        internal static bool TryLoad(out SaveFile file, out string error)
+        internal static bool TryLoad(string slotPath, out SaveFile file, out string error)
         {
             file = null;
             error = null;
-            string path = SavePath;
-            if (!File.Exists(path))
+            if (string.IsNullOrEmpty(slotPath) || !File.Exists(slotPath))
             {
                 error = "missing";
                 return false;
@@ -538,7 +650,7 @@ namespace Live.Modules.World
 
             try
             {
-                file = FromBytes(File.ReadAllBytes(path), path);
+                file = FromBytes(File.ReadAllBytes(slotPath), slotPath);
                 return true;
             }
             catch (Exception e)
@@ -562,7 +674,7 @@ namespace Live.Modules.World
                 throw new SaveFormatException("gzip(" + source + "): " + e.Message);
             }
 
-            SaveFile file = new SaveFile { Bytes = bytes.Length };
+            SaveFile file = new SaveFile { Bytes = bytes.Length, SlotPath = source, SlotKey = IOPath.GetFileNameWithoutExtension(source) };
             file.Root = SaveJson.Parse(text);
             file.CaptureShape();
             file.Validate();
@@ -678,8 +790,14 @@ namespace Live.Modules.World
             if (run != null && run.Kind == SaveKind.Array)
                 for (int i = 0; i < run.Items.Count; i++)
                 {
-                    SaveNode value = run.Items[i] == null ? null : run.Items[i].Member("Item2");
-                    _runSettingKinds.Add(value == null ? SaveKind.Null : value.Kind);
+                    SaveNode entry = run.Items[i];
+                    if (entry == null || entry.Kind != SaveKind.Object) continue;
+                    SaveNode name = entry.Member("Item1");
+                    SaveNode value = entry.Member("Item2");
+                    if (name == null || value == null) continue;
+                    string key = name.AsDisplay();
+                    if (!string.IsNullOrEmpty(key) && !_runSettingKinds.ContainsKey(key))
+                        _runSettingKinds[key] = value.Kind;
                 }
 
             _recipeCount = RecipeCount;
@@ -724,17 +842,23 @@ namespace Live.Modules.World
             if (recipes == null || recipes.Kind != SaveKind.Array)
                 throw new SaveFormatException("savedRecipeData.saved missing");
 
-            // 运行设置：条数与每项 Item2 的 JSON 类型都不能变 —— 读档按类型逐项 Parse，
+            // 运行设置：每项 Item2 必须是布尔或数字；加载时已存在的键，其类型必须保持 —— 读档按类型逐项 Parse，
             // 布尔项变数字会让 bool.Parse 抛异常并打断整段世界状态（含 savedRecipeData / cheatedSave）。
+            // 条数不设限：新版加了一项（Layer 5 major threat count），数组长度本来就随版本变。
             SaveNode run = Root.Member("runSettings");
-            if (run.Items.Count != _runSettingKinds.Count)
-                throw new SaveFormatException("runSettings length changed");
+            if (run.Items.Count == 0) throw new SaveFormatException("runSettings is empty");
             for (int i = 0; i < run.Items.Count; i++)
             {
                 SaveNode entry = run.Items[i];
                 if (entry.Kind != SaveKind.Object) throw new SaveFormatException("runSettings[" + i + "] is not an object");
                 RequireMember(entry, "runSettings[" + i + "]", "Item1", SaveKind.String);
-                RequireMember(entry, "runSettings[" + i + "]", "Item2", _runSettingKinds[i]);
+                SaveNode value = entry.Member("Item2");
+                if (value == null || (value.Kind != SaveKind.Bool && value.Kind != SaveKind.Number))
+                    throw new SaveFormatException("runSettings[" + i + "].Item2 must be a bool or a number");
+
+                SaveKind expected;
+                if (_runSettingKinds.TryGetValue(entry.Member("Item1").AsDisplay(), out expected) && value.Kind != expected)
+                    throw new SaveFormatException("runSettings[" + i + "].Item2 changed type (bool setting must stay bool)");
             }
 
             // 配方：savedRecipeData.saved 与 Recipes.recipes 按下标一一对应（SaveSystem.cs:424-428），
@@ -814,7 +938,8 @@ namespace Live.Modules.World
                 throw new SaveFormatException("gzip: " + e.Message);
             }
 
-            string path = SavePath;
+            string path = SlotPath;
+            if (string.IsNullOrEmpty(path)) throw new SaveFormatException("no slot selected");
             string backup = BackupPath;
             bool hadBackup = false;
             if (File.Exists(path))
@@ -853,19 +978,22 @@ namespace Live.Modules.World
             return backup;
         }
 
-        internal static void RestoreBackup()
+        internal static void RestoreBackup(string slotPath)
         {
             if (!InMainMenu)
                 throw new SaveFormatException("not in main menu");
 
-            string backup = BackupPath;
+            if (string.IsNullOrEmpty(slotPath))
+                throw new SaveFormatException("no slot selected");
+
+            string backup = BackupPathOf(slotPath);
             if (!File.Exists(backup))
                 throw new SaveFormatException("no .bak backup");
 
             // 顺序是有意的：先证明 .bak 自己能解压 + 解析 + 过结构校验，再覆盖存档。
             // 反过来的话，一个坏备份会把唯一的好存档盖掉。
-            FromBytes(File.ReadAllBytes(backup), backup);
-            File.Copy(backup, SavePath, true);
+            FromBytes(File.ReadAllBytes(backup), slotPath);
+            File.Copy(backup, slotPath, true);
         }
     }
 

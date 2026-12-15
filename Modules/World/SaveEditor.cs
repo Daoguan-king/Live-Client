@@ -16,9 +16,9 @@ namespace Live.Modules.World
     /// 存档修改器（World）。
     ///
     /// 取证（AsmScan / 反编译，见 SaveFile.cs 头部）：
-    ///   · 存档 = Application.persistentDataPath + "\save.sv"，gzip(JSON)，ASCII 编码；
-    ///   · SaveSystem::TryLoadGame 读完即 File.Delete，主菜单 PreRunScript::Start 才会读它 ——
-    ///     所以「只能在主菜单改」不是限制而是事实：游戏内有世界时既没有可改的档，改完也不会被读。
+    ///   · 存档 = Application.persistentDataPath 下的 *.sv 槽（Guid 文件名，每局多个槽），gzip(JSON)，ASCII 编码；
+    ///   · SaveSystem::TryLoadGame 读完槽即 File.Delete(runToLoad)，主菜单 PreRunScript::RefreshSaves 才枚举 *.sv ——
+    ///     所以「只能在主菜单改」不是限制而是事实：游戏内有世界时改的槽不会被已加载的局读到。
     ///
     /// 本文件只做两件事：
     ///   1) SaveEditor：ClickGUI 里的模块行（三个动作按钮）；
@@ -70,10 +70,10 @@ namespace Live.Modules.World
     }
 
     /// <summary>
-    /// 条目编辑面板。六页签：身体 / 肢体 / 物品 / 世界 / 运行设置 / 配方
-    /// （runSettings 51 项与局级标量在「运行设置」，savedRecipeData.saved 在「配方」）。
+    /// 条目编辑面板。七页签：存档槽 / 身体 / 肢体 / 物品 / 世界 / 运行设置 / 配方
+    /// （runSettings 按存档 JSON 的动态条数走，与局级标量一起在「运行设置」，savedRecipeData.saved 在「配方」）。
     /// 交互与 PathNav 完全同构：左列选对象、右列选字段，点行选中、布尔行点击即切换、Esc 取消聚焦或关闭。
-    /// 写回与恢复备份都是两步确认；写回前自动备份 save.sv.bak，写完回读比对，不一致自动回滚。
+    /// 写回与恢复备份都是两步确认；写回前自动备份 <槽>.bak（每槽各一份），写完回读比对，不一致自动回滚。
     /// </summary>
     internal sealed class SaveEditorPanel : IHudElement
     {
@@ -90,7 +90,8 @@ namespace Live.Modules.World
             World = 3,
             Add = 4,
             Run = 5,
-            Recipes = 6
+            Recipes = 6,
+            Slots = 7
         }
 
         private enum Pending
@@ -153,6 +154,11 @@ namespace Live.Modules.World
         private string _missing = "";
         private bool _hasBackup;
 
+        // 多存档槽（新版：persistentDataPath 下每个 *.sv 一个槽）
+        private readonly List<SaveSlotInfo> _slots = new List<SaveSlotInfo>();
+        private int _slotIndex;
+        private int _slotScroll;
+
         // 添加物品页
         private readonly List<string> _addCategories = new List<string>();
         private readonly List<string> _addLabels = new List<string>();
@@ -195,12 +201,14 @@ namespace Live.Modules.World
                 return;
             }
 
-            // 没有存档也把面板打开：主菜单没有 save.sv 是常态（TryLoadGame 读完即 File.Delete），
+            // 没有存档也把面板打开：主菜单没有 *.sv 槽是常态（TryLoadGame 读完即 File.Delete），
             // 面板自己说清楚并置灰写回/还原，而不是抛一条 SaveFormatException。
             _open = true;
-            _page = Page.Body;
-            _path = SaveFile.SavePath;
             _pending = Pending.None;
+            _slotIndex = 0;
+            _slotScroll = 0;
+            RefreshSlots();
+            _page = _slots.Count == 1 ? Page.Body : Page.Slots;
             _limbIndex = 0;
             _itemIndex = 0;
             _listScroll = 0;
@@ -226,7 +234,7 @@ namespace Live.Modules.World
 
         /// <summary>
         /// 不抛异常地读一次档，把「有 / 没有 / 读坏」落成面板状态：
-        ///   · 没有文件 → _file = null + 一句人话，不写日志（游戏进档后会删除 save.sv，这是正常状态）；
+        ///   · 没有文件 → _file = null + 一句人话，不写日志（游戏进档后会删除已载入的槽，这是正常状态）；
         ///   · 读坏 → _file = null + 一句人话，日志只记一次；
         ///   · 正常 → _file 就位并重建列表。
         /// </summary>
@@ -236,12 +244,24 @@ namespace Live.Modules.World
             _missing = "";
             ResetSelection();
 
-            SaveFile file;
-            string error;
-            if (!SaveFile.TryLoad(out file, out error))
+            if (_slots.Count == 0 || string.IsNullOrEmpty(_path))
             {
                 _file = null;
-                _hasBackup = SaveFile.HasBackup;
+                _hasBackup = false;
+                _missing = "saveeditor_no_save_explained";
+                _hint = L.K(_missing);
+                _hintBad = false;
+                BuildSideLists();
+                BuildRows();
+                return;
+            }
+
+            SaveFile file;
+            string error;
+            if (!SaveFile.TryLoad(_path, out file, out error))
+            {
+                _file = null;
+                _hasBackup = SaveFile.HasBackup(_path);
                 _missing = error == "missing" ? "saveeditor_no_save_explained" : "saveeditor_save_corrupt";
 
                 if (error == "missing")
@@ -263,8 +283,7 @@ namespace Live.Modules.World
             }
 
             _file = file;
-            _path = SaveFile.SavePath;
-            _hasBackup = SaveFile.HasBackup;
+            _hasBackup = SaveFile.HasBackup(_path);
             _limbIndex = Mathf.Clamp(_limbIndex, 0, Mathf.Max(0, _file.LimbCount - 1));
             _itemIndex = Mathf.Clamp(_itemIndex, 0, Mathf.Max(0, _file.ItemCount - 1));
             BuildSideLists();
@@ -280,6 +299,52 @@ namespace Live.Modules.World
             _selected = null;
             _edit.Focus = false;
             _edit.Text = "";
+        }
+
+        /// <summary>与游戏同一条枚举规则（Directory.GetFiles(persistentDataPath, "*.sv")，按修改时间倒序）。</summary>
+        private void RefreshSlots()
+        {
+            _slots.Clear();
+            _slots.AddRange(SaveFile.EnumerateSlots());
+            _slotIndex = Mathf.Clamp(_slotIndex, 0, Mathf.Max(0, _slots.Count - 1));
+            _slotScroll = Mathf.Clamp(_slotScroll, 0, Mathf.Max(0, _slots.Count - ListRows));
+            _path = _slots.Count > 0 ? _slots[_slotIndex].Path : "";
+        }
+
+        /// <summary>重读槽列表并保持当前选中的槽（写回/还原会改 mtime，顺序会变）。</summary>
+        private void ReloadSlots()
+        {
+            string keep = _path;
+            _slots.Clear();
+            _slots.AddRange(SaveFile.EnumerateSlots());
+
+            int index = -1;
+            for (int i = 0; i < _slots.Count; i++)
+            {
+                if (!string.Equals(_slots[i].Path, keep, StringComparison.OrdinalIgnoreCase)) continue;
+                index = i;
+                break;
+            }
+
+            _slotIndex = index >= 0 ? index : 0;
+            _path = _slots.Count > 0 ? _slots[_slotIndex].Path : "";
+            _slotScroll = Mathf.Clamp(_slotScroll, 0, Mathf.Max(0, _slots.Count - ListRows));
+            LoadFresh(true);
+        }
+
+        private void SelectSlot(int index)
+        {
+            if (index < 0 || index >= _slots.Count) return;
+            _slotIndex = index;
+            _path = _slots[index].Path;
+            _limbIndex = 0;
+            _itemIndex = 0;
+            _listScroll = 0;
+            _fieldScroll = 0;
+            _sideScroll = 0;
+            _pending = Pending.None;
+            LoadFresh(false);
+            if (_file != null) _hint = L.K("saveeditor_slot_selected") + " " + _slots[index].FileName;
         }
 
         internal void Close()
@@ -315,7 +380,7 @@ namespace Live.Modules.World
                 _pending = Pending.None;
             }
 
-            LoadFresh(true);
+            ReloadSlots();
         }
 
         internal void RestoreChecked()
@@ -325,7 +390,8 @@ namespace Live.Modules.World
                 Notifications.Show(L.K("saveeditor_only_in_main_menu"), false);
                 return;
             }
-            if (!SaveFile.HasBackup)
+            if (_slots.Count == 0 || string.IsNullOrEmpty(_path)) RefreshSlots();
+            if (string.IsNullOrEmpty(_path) || !SaveFile.HasBackup(_path))
             {
                 Notifications.Show(L.K("saveeditor_no_backup"), false);
                 return;
@@ -345,7 +411,7 @@ namespace Live.Modules.World
             _pending = Pending.None;
             try
             {
-                SaveFile.RestoreBackup();
+                SaveFile.RestoreBackup(_path);
             }
             catch (Exception e)
             {
@@ -356,7 +422,7 @@ namespace Live.Modules.World
                 return;
             }
 
-            LoadFresh(false);
+            ReloadSlots();
             _hint = L.K("saveeditor_restored");
             _hintBad = false;
             Notifications.Show(_hint, true);
@@ -375,14 +441,14 @@ namespace Live.Modules.World
             try
             {
                 _file.Write();
-                _hasBackup = SaveFile.HasBackup;
+                _hasBackup = SaveFile.HasBackup(_path);
                 BuildSideLists();   // 增删/改名都会改左列文本
                 BuildRows();        // 写回会把 float 规范化，重建一次让显示与文件一致
 
                 string note = _file.LastClamped.Count > 0
                     ? "  " + L.K("saveeditor_clamped") + " " + _file.LastClamped.Count
                     : "";
-                _hint = L.K("saveeditor_written") + note + " " + SaveFile.BackupPath;
+                _hint = L.K("saveeditor_written") + note + " " + _file.BackupPath;
                 _hintBad = false;
                 Notifications.Show(L.K("saveeditor_written") + note, true);
             }
@@ -485,16 +551,21 @@ namespace Live.Modules.World
                 "SaveEditor.state", new Rect(left, cursor + row, inner, row).Contains(_mouse));
             cursor += row * 2f + Theme.Padding * 2f;
 
-            float tabWidth = Mathf.Max(1f, (inner - Theme.Padding * 5f) / 6f);
-            Tab(new Rect(left, cursor, tabWidth, Theme.ButtonHeight), Page.Body, L.K("saveeditor_tab_body"));
-            Tab(new Rect(left + (tabWidth + Theme.Padding), cursor, tabWidth, Theme.ButtonHeight), Page.Limbs, L.K("saveeditor_tab_limbs"));
-            Tab(new Rect(left + (tabWidth + Theme.Padding) * 2f, cursor, tabWidth, Theme.ButtonHeight), Page.Items, L.K("saveeditor_tab_items"));
-            Tab(new Rect(left + (tabWidth + Theme.Padding) * 3f, cursor, tabWidth, Theme.ButtonHeight), Page.World, L.K("saveeditor_tab_world"));
-            Tab(new Rect(left + (tabWidth + Theme.Padding) * 4f, cursor, tabWidth, Theme.ButtonHeight), Page.Run, L.K("saveeditor_tab_run"));
-            Tab(new Rect(left + (tabWidth + Theme.Padding) * 5f, cursor, tabWidth, Theme.ButtonHeight), Page.Recipes, L.K("saveeditor_tab_recipes"));
+            float tabWidth = Mathf.Max(1f, (inner - Theme.Padding * 6f) / 7f);
+            Tab(new Rect(left, cursor, tabWidth, Theme.ButtonHeight), Page.Slots, L.K("saveeditor_tab_slots"));
+            Tab(new Rect(left + (tabWidth + Theme.Padding), cursor, tabWidth, Theme.ButtonHeight), Page.Body, L.K("saveeditor_tab_body"));
+            Tab(new Rect(left + (tabWidth + Theme.Padding) * 2f, cursor, tabWidth, Theme.ButtonHeight), Page.Limbs, L.K("saveeditor_tab_limbs"));
+            Tab(new Rect(left + (tabWidth + Theme.Padding) * 3f, cursor, tabWidth, Theme.ButtonHeight), Page.Items, L.K("saveeditor_tab_items"));
+            Tab(new Rect(left + (tabWidth + Theme.Padding) * 4f, cursor, tabWidth, Theme.ButtonHeight), Page.World, L.K("saveeditor_tab_world"));
+            Tab(new Rect(left + (tabWidth + Theme.Padding) * 5f, cursor, tabWidth, Theme.ButtonHeight), Page.Run, L.K("saveeditor_tab_run"));
+            Tab(new Rect(left + (tabWidth + Theme.Padding) * 6f, cursor, tabWidth, Theme.ButtonHeight), Page.Recipes, L.K("saveeditor_tab_recipes"));
             cursor += Theme.ButtonHeight + Theme.Padding;
 
-            if (_page == Page.Add)
+            if (_page == Page.Slots)
+            {
+                DrawSlotList(new Rect(left, cursor, inner, listHeight));
+            }
+            else if (_page == Page.Add)
             {
                 DrawAddPane(new Rect(left, cursor, inner, listHeight));
             }
@@ -560,7 +631,7 @@ namespace Live.Modules.World
 
         private void OnRestoreClick()
         {
-            if (!SaveFile.HasBackup)
+            if (string.IsNullOrEmpty(_path) || !SaveFile.HasBackup(_path))
             {
                 _hint = L.K("saveeditor_no_backup");
                 _hintBad = true;
@@ -580,11 +651,16 @@ namespace Live.Modules.World
             return _path;
         }
 
+        private string SlotCounter()
+        {
+            return _slots.Count == 0 ? "" : L.K("saveeditor_slot_counter") + " " + (_slotIndex + 1) + " / " + _slots.Count;
+        }
+
         private string StatusState()
         {
             if (_file == null) return "";
             string state = _file.Dirty ? L.K("saveeditor_dirty") : L.K("saveeditor_clean");
-            string text = L.K("saveeditor_size") + " " + _file.Bytes + " B   " + state;
+            string text = SlotCounter() + "   " + L.K("saveeditor_size") + " " + _file.Bytes + " B   " + state;
             if (_hasBackup) text += "   " + L.K("saveeditor_backup_ready");
             return text;
         }
@@ -1271,6 +1347,83 @@ namespace Live.Modules.World
             }
         }
 
+        // ───────────────────────────── 存档槽列表 ─────────────────────────────
+
+        /// <summary>存档槽列表：一行一个槽（名字 / 层数 / 角色 / 时长 / 修改时间），点一行选中并载入该槽。</summary>
+        private void DrawSlotList(Rect area)
+        {
+            GD.Fill(area, Theme.WithAlpha(Color.black, 0.35f));
+            GD.Border(area, Theme.WithAlpha(Theme.TextDim, 0.5f), Theme.OutlineWidth);
+
+            float rowHeight = Theme.OptionRowHeight;
+            if (_slots.Count == 0)
+            {
+                GD.TextScrolled(new Rect(area.x + Theme.Padding, area.y,
+                        Mathf.Max(0f, area.width - Theme.Padding * 2f), rowHeight),
+                    L.K("saveeditor_no_save_explained"), GuiStyles.Left, Theme.TextDim,
+                    "SaveEditor.slots.empty", area.Contains(_mouse));
+                return;
+            }
+
+            int maxScroll = Mathf.Max(0, _slots.Count - ListRows);
+            _slotScroll = Mathf.Clamp(_slotScroll, 0, maxScroll);
+
+            for (int i = 0; i < ListRows; i++)
+            {
+                int index = _slotScroll + i;
+                if (index >= _slots.Count) break;
+
+                SaveSlotInfo slot = _slots[index];
+                Rect rect = new Rect(area.x, area.y + i * rowHeight, area.width, rowHeight);
+                bool hot = rect.Contains(_mouse);
+                bool selected = index == _slotIndex;
+
+                if (selected) GD.Fill(rect, Theme.WithAlpha(Theme.Accent, 0.3f));
+                else if (hot) GD.Fill(rect, Theme.WithAlpha(Color.white, 0.1f));
+
+                GD.TextScrolled(new Rect(rect.x + Theme.Padding, rect.y,
+                        Mathf.Max(0f, rect.width - Theme.Padding * 2f), rect.height),
+                    SlotLine(slot, index), GuiStyles.Left,
+                    selected ? Theme.Enabled : (slot.Readable ? Theme.Text : Theme.Disabled),
+                    "SaveEditor.slot/" + slot.Path, hot);
+
+                if (Clicked(rect)) SelectSlot(index);
+            }
+
+            HandleWheel(area, ref _slotScroll, maxScroll);
+        }
+
+        /// <summary>
+        /// 槽摘要行：与主菜单 PreRunScript::RefreshSaves 渲染的字段同源（biome+1 的层数、character、cId、runTime、
+        /// totalTraveled、cheatedSave），再补上文件名与修改时间（枚举顺序就是按它倒序排的）。
+        /// </summary>
+        private string SlotLine(SaveSlotInfo slot, int index)
+        {
+            string name = string.IsNullOrEmpty(slot.Key) ? slot.FileName : slot.Key;
+            if (name.Length > 8) name = name.Substring(0, 8);
+
+            string head = (index + 1) + ". " + name;
+            if (!slot.Readable) return head + "  " + L.K("saveeditor_slot_corrupt");
+
+            string line = head
+                + "  " + L.K("saveeditor_slot_layer") + " " + (slot.Biome + 1)
+                + "  " + L.K("saveeditor_slot_character") + " " + slot.Character
+                + "  " + L.K("saveeditor_slot_time") + " " + FormatTime(slot.RunTime)
+                + "  " + slot.Modified.ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+            if (slot.Cheated) line += "  " + L.K("saveeditor_slot_cheated");
+            return line;
+        }
+
+        private static string FormatTime(float seconds)
+        {
+            if (seconds < 0f || float.IsNaN(seconds) || float.IsInfinity(seconds)) seconds = 0f;
+            int total = (int)seconds;
+            return (total / 3600).ToString("00", CultureInfo.InvariantCulture) + ":"
+                + ((total / 60) % 60).ToString("00", CultureInfo.InvariantCulture) + ":"
+                + (total % 60).ToString("00", CultureInfo.InvariantCulture);
+        }
+
         /// <summary>左列：肢体 / 物品对象列表。返回被点的序号（-1 = 没点）。</summary>
         private int DrawLabelList(Rect area, List<string> labels, int selected, ref int scroll)
         {
@@ -1381,6 +1534,17 @@ namespace Live.Modules.World
 
         private void DrawEditor(Rect area)
         {
+            if (_page == Page.Slots)
+            {
+                GD.Fill(area, Theme.WithAlpha(Color.black, 0.3f));
+                GD.TextScrolled(new Rect(area.x + Theme.Padding, area.y,
+                        Mathf.Max(0f, area.width - Theme.Padding * 2f), area.height),
+                    _slots.Count == 0 ? L.K("saveeditor_no_save_explained")
+                        : SlotCounter() + (string.IsNullOrEmpty(_path) ? "" : "   " + _path),
+                    GuiStyles.Left, Theme.Text, "SaveEditor.slot.detail", area.Contains(_mouse));
+                return;
+            }
+
             if (_page == Page.Add)
             {
                 GD.Fill(area, Theme.WithAlpha(Color.black, 0.3f));

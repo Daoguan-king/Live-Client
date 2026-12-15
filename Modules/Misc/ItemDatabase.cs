@@ -12,8 +12,9 @@ namespace Live.Modules.Misc
     /// AsmScan 复核（见 docs/MISC.md §1）：
     ///   · Item::GlobalItems（public static Dictionary&lt;string, ItemInfo&gt;）的 Key 就是 Utils::Create 需要的
     ///     Resources 路径（Utils::Create 的 IL：Resources.Load(id) → Instantiate），也等于 wiki 缩略图名去掉 Item_ 前缀；
-    ///   · Item::SetupItems 一次塞 300 个 Key（base ItemInfo 243 + LiquidItemInfo 54 + BatteryInfo 3），wiki 300 条全部命中；
-    ///   · ItemInfo::fullName 是游戏本地化显示名，末尾由 fullName = Locale::GetItem(key) 统一赋值（IL_bd4d），
+    ///   · Item::SetupItems 一次塞 302 个 Key（base ItemInfo 245 + LiquidItemInfo 54 + BatteryInfo 3，2026-12-15 版），
+    ///     WikiItemCategories 表 302 条全部命中（wiki 页面 300 条 + 新版新增 flare / cookedanimalflesh）；
+    ///   · ItemInfo::fullName 是游戏本地化显示名，末尾由 fullName = Locale::GetItem(key) 统一赋值（新版 IL_be9d → IL_bea2），
     ///     可能带 &lt;color&gt;/&lt;sprite&gt; 富文本，下拉框里必须剥掉标签；
     ///   · Item::id / Item::label 是实例字段，建库时没有 Item 实例（只枚举 GlobalItems），所以静态匹配用
     ///     GlobalItems 的 Key 加 fullName；label 是玩家改名，不参与建库。

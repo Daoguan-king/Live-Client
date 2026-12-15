@@ -1022,7 +1022,7 @@
   "le_exp_str": "力量经验",
   "le_exp_res": "韧性经验",
   "le_exp_int": "智力经验",
-  "tooltip_ninja": "I'm 令甲，I like 应身——一般的坠落类，枪械类，辐射类陷阱不会发现你。冷冻无人机用了更高的科技，能看穿忍者——所以它照样会发现你、照样能打到你。",
+  "tooltip_ninja": "I'm 令甲，I like 应身——一般的坠落类，枪械类，辐射类陷阱不会发现你。冷冻无人机用了更高的科技，能看穿忍者——所以它照样会发现你、照样能打到你。（纯Bug，暂时修不了）",
   "tooltip_conjure": "你哪儿来的材料？——制作时缺啥补啥，身上已有的材料照常扣除",
   "tooltip_lifeeditor": "把全身可调数值与器官做成一个可编辑窗口：躯干 21 项、每个肢体、负面状态、技能与经验（只在游戏中生效）",
   "saveeditor_no_save_explained": "没有找到存档：尚未创建，或上次意外退出导致存档丢失（游戏读档后会删除 save.sv，只有在游戏内保存才会重新写出）",
@@ -1059,5 +1059,13 @@
   "saveeditor_recipe_filter": "筛选",
   "saveeditor_recipe_all": "全部",
   "saveeditor_recipe_made": "已制作",
-  "saveeditor_recipe_unmade": "未制作"
+  "saveeditor_recipe_unmade": "未制作",
+  "saveeditor_tab_slots": "存档槽",
+  "saveeditor_slot_layer": "层",
+  "saveeditor_slot_character": "角色",
+  "saveeditor_slot_time": "时长",
+  "saveeditor_slot_cheated": "作弊端",
+  "saveeditor_slot_corrupt": "无法解析",
+  "saveeditor_slot_counter": "槽",
+  "saveeditor_slot_selected": "已选中槽"
 }

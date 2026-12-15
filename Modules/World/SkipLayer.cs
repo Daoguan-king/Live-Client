@@ -11,11 +11,15 @@ namespace Live.Modules.World
     /// 跳级（跳到第 N 层）。状态判据、反射、超时兜底、完成后清理（EntityCache + 旧世界残留物品）全在 WorldGenState
     /// （逐条 IL 出处也在那边）；本类只保留设置项、两步确认、生命周期、preflight、触发 RegenerateWorld 与提示/日志。
     ///
-    /// 入口与游戏控制台命令 &lt;RegisterAllCommands&gt;b__51_7 一致：
-    ///   world.biomeDepth = n - 1; world.StartCoroutine(world.RegenerateWorld(false));
-    /// n-1 是对的：&lt;RegenerateWorld&gt;d__169 IL_0093-00c1 在 &lt;WaitUntil&gt; 之后才 biomeDepth++，而
-    /// IncreaseDepthByLayer IL_001c-0032 只加 totalTraveled 与经验、不碰 biomeDepth ⇒ 落点正好是 n；
-    /// RegenerateWorld 自己会把 n &gt;= amountOfLayers 折回第 2 层（IL_009f-00c0），所以仍按 amountOfLayers - 1 夹住。
+    /// 入口是游戏自己的 RegenerateWorld(false)（控制台 &lt;RegisterAllCommands&gt;b__51_7 走的同一条路）。层号口径（2026-12 IL 复核）：
+    ///   · 游戏显示 / 存档的层号是 1 基：FinishWorldGeneration d__216 IL_0209-022f 用 "layer" + (biomeDepth + 1) 拼层名，
+    ///     biomeTitles[i] = layertitle(i+1)；SaveInfo.biome = biomeDepth + 1。
+    ///   · RegenerateWorld d__170 在 WaitUntil(darkening) 之后才 biomeDepth += 1（IL_00a3-00b7；biomeDepth &gt;=
+    ///     amountOfLayers - 1 时折回 1，IL_00be-00c0）。IncreaseDepthByLayer IL_0000-0032 只加 totalTraveled 与
+    ///     Skills::AddExp(2,80)，不碰 biomeDepth；InstantiateWorld d__223 IL_0041-0057 只做上界夹紧，不加深度。
+    ///   · 所以启动前写 biomeDepth = target - 2（WorldGenState.BiomeDepthForTarget）：+1 之后 = target - 1，HUD 显示
+    ///     Layer target。旧写法 target - 1 会落到 target + 1 层（用户报的「跳 1 到 2」）。
+    ///   · 上界取 amountOfLayers - 2 的初值：target ≤ min(MaxLayer, amountOfLayers) 时初值 ≤ amountOfLayers - 2，不会折回。
     /// 为什么要自己做看门狗：doingRegen / generatingWorld 这两个一次性闩只能由游戏复位，协程在 yield 之后中断时界面不报错、
     /// 游戏不崩，只会永远停在那里（上一轮「跳层卡死」实为 IncreaseDepthByLayer 喂 Skills::AddExp(2,80) 把 INT 钉到 100 后
     /// Skills::CheckForLevelUp 无限自增，见 IgnoreIntelligence；故进入前先落日志并暂停该模块写状态）。
@@ -152,7 +156,7 @@ namespace Live.Modules.World
             catch (Exception e) { WorldLog.Once("SkipLayer.ResetDescentState", e); }
 
             int target = (int)_layer.Value;
-            int max = Math.Max(1, Math.Min(MaxLayer, world.amountOfLayers - 1));
+            int max = Math.Max(1, Math.Min(MaxLayer, world.amountOfLayers));
             if (target > max) target = max;
             if (target < 1) target = 1;
 
@@ -167,7 +171,7 @@ namespace Live.Modules.World
                 "); IgnoreIntelligence writes suspended for generation");
             if (_cleanItems.Value) _gen.CaptureItems();
 
-            world.biomeDepth = target - 1;
+            world.biomeDepth = WorldGenState.BiomeDepthForTarget(target);
             try
             {
                 world.StartCoroutine(world.RegenerateWorld(false));

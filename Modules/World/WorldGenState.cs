@@ -45,11 +45,11 @@ namespace Live.Modules.World
     /// 世界生成状态的唯一入口：反射、判据、超时兜底、完成清理都在这里，别处不再碰私有字段。
     ///
     /// 反射字段（AsmScan members）：
-    ///   · doingRegen：&lt;RegenerateWorld&gt;d__169 IL_002f 置 true，IL_013f 在 InstantiateWorld **之前**清 false
+    ///   · doingRegen：&lt;RegenerateWorld&gt;d__170 IL_002f 置 true，IL_013f 在 InstantiateWorld **之前**清 false
     ///     ⇒ 它只说明协程走到了哪一步，不能单独当完成判据（会造成「生成中」被判成「已完成」）。
-    ///   · instantiatingWorld：&lt;InstantiateWorld&gt;d__222 IL_0065 置 true、IL_03a2 复位，配合 get_worldExists 用。
+    ///   · instantiatingWorld：&lt;InstantiateWorld&gt;d__223 IL_0065 置 true、IL_03ab 复位，配合 get_worldExists 用。
     ///   · 完成判据取 generatingWorld + doingRegen + instantiatingWorld + loadingObject 四者：loadingObject 由
-    ///     &lt;Clear&gt; IL_0029 打开、&lt;InstantiateWorld&gt; IL_03b0 或 &lt;FinishWorldGeneration&gt; IL_01ea 关闭，
+    ///     &lt;Clear&gt;d__172 IL_002a 打开、&lt;InstantiateWorld&gt; IL_03b1 或 &lt;FinishWorldGeneration&gt;d__216 IL_01eb 关闭，
     ///     正好盖住「Clear 结束、InstantiateWorld 未开始」那段 doingRegen 已为 false 的空档。
     /// 保守性：任何一处读不到（字段改名/类型变化/反射异常）都返回 Unknown —— 不判完成、不释放闩、不启动新的跳层；
     /// 只在首次失败时记一条日志，等 90s 超时给用户明确提示。把 Unknown 当 false 正是之前那次事故的形状。
@@ -139,6 +139,18 @@ namespace Live.Modules.World
         }
 
         /// <summary>
+        /// 目标层（1 基：层号 = biomeDepth + 1，见 FinishWorldGeneration d__216 IL_0209-022f 与 SaveInfo.biome）→
+        /// 启动 RegenerateWorld 前要写的 biomeDepth 初值。RegenerateWorld d__170 在 WaitUntil(darkening) 之后还会
+        /// biomeDepth += 1（IL_00a3-00b7；IL_00be-00c0 在 &gt;= amountOfLayers - 1 时折回 1）⇒ 先写 target - 2，
+        /// +1 后 = target - 1。等价于控制台 b__51_7 的「layer n → biomeDepth = n - 1」（它的 n 是 0 基索引）；
+        /// target == 1 时初值 -1 与 console 的 layer 0 相同，暗屏等待期间短暂存在，+1 后回到 0。
+        /// </summary>
+        internal static int BiomeDepthForTarget(int targetLayer)
+        {
+            return targetLayer - 2;
+        }
+
+        /// <summary>
         /// 等待完成：观察期内一律 None；四闩全灭 ⇒ Finished；否则到 90s 才 TimedOut。
         /// Unknown 只会以 TimedOut 收场，永远不会被当成完成。
         /// </summary>
@@ -181,10 +193,7 @@ namespace Live.Modules.World
             }
         }
 
-        /// <summary>
-        /// 生成结束（完成或失败兜底）必须走这里：世界块/chunks 全换过 ⇒ 渲染缓存一律失效。
-        /// 「世界仍在生成」时不调用（此时还没换完）。返回本次等待时长（秒）。
-        /// </summary>
+        /// <summary>生成结束（完成或失败兜底）必须走这里：世界块/chunks 全换过 ⇒ 渲染缓存一律失效；仍生成时不调用。返回等待秒数。</summary>
         internal float OnFinished()
         {
             Live.Modules.Render.EntityCache.Invalidate();
@@ -192,8 +201,7 @@ namespace Live.Modules.World
         }
 
         /// <summary>
-        /// 跳层前的物品实例 id 快照：完成后核对「同一实例是否还活着」，还活着的就是游戏 Clear 漏掉的旧世界物品。
-        /// 用实例 id 而不是 id/坐标：新世界铺的物品必然是新的实例，绝不误伤（坐标与 id 每层都会重复）。
+        /// 跳层前的物品实例 id 快照：完成后核对「同一实例是否还活着」（新世界物品必是新实例，绝不误伤；坐标与 id 每层都会重复）。
         /// </summary>
         internal void CaptureItems()
         {
@@ -210,9 +218,7 @@ namespace Live.Modules.World
         }
 
         /// <summary>
-        /// 补偿清理：只销毁「跳层前存在 + 跳层后仍存在 + 不在玩家身上」的物品（Clear 漏掉的那批），新世界的物品实例 id
-        /// 不在快照里，一概不动。销毁用游戏自己的路径 Object.Destroy(item.gameObject)（Item::Update IL_0175 与
-        /// &lt;Clear&gt; IL_00ce 都是这一句，Item::OnDestroy 负责摘出 allItems）。
+        /// 补偿清理：只销毁「跳层前存在 + 跳层后仍存在 + 不在玩家身上」的物品（Clear 漏掉的那批）；销毁走 Object.Destroy。
         /// </summary>
         internal int CleanLeftovers()
         {

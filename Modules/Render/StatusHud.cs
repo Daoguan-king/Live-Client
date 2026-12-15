@@ -281,8 +281,10 @@ namespace Live.Modules.Render
             if (_stamina.Value)
                 Gauge(L.K("statushud_stamina"), body.stamina, body.stamina * 0.01f, body.stamina <= LowMark * 100f);
 
+            // 层号是 1 基：游戏自己的显示/存档都是 biomeDepth + 1（如 FinishWorldGeneration IL_021f-0225），
+            // 直接写 biomeDepth 会在第 1 层显示 0、整体少 1。
             if (world != null && _depth.Value)
-                Plain(L.K("statushud_depth"), world.biomeDepth.ToString(CultureInfo.InvariantCulture), false);
+                Plain(L.K("statushud_depth"), (world.biomeDepth + 1).ToString(CultureInfo.InvariantCulture), false);
         }
 
         /// <summary>带进度条的行；bar &lt; 0 表示不画条（体温/体重/心情/血压这类没有天然 0–100 区间的项）。</summary>

@@ -1059,5 +1059,13 @@
   "saveeditor_recipe_filter": "Filter",
   "saveeditor_recipe_all": "All",
   "saveeditor_recipe_made": "Made",
-  "saveeditor_recipe_unmade": "Not made"
+  "saveeditor_recipe_unmade": "Not made",
+  "saveeditor_tab_slots": "Saves",
+  "saveeditor_slot_layer": "Layer",
+  "saveeditor_slot_character": "Character",
+  "saveeditor_slot_time": "Time",
+  "saveeditor_slot_cheated": "cheated",
+  "saveeditor_slot_corrupt": "unreadable",
+  "saveeditor_slot_counter": "Slot",
+  "saveeditor_slot_selected": "Selected slot"
 }
