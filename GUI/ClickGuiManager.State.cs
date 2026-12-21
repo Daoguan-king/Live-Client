@@ -20,7 +20,12 @@ namespace Live.GUI
                 _scrollInvertEntry = _config.Bind(Section, "ScrollInvert", false, "滚轮反转（勾选后滚轮方向与列表滚动方向相反）");
                 _hideHudEntry = _config.Bind(Section, "HideHudOutsideGame", true,
                     "非游戏界面隐藏 HUD（暂停/主菜单/世界生成时不画，默认开）");
+                // 首次启动提示：默认 false；老版本升级（配置文件里没有这个键）同样取到默认 false → 弹窗。
+                _firstRunNoticeEntry = _config.Bind(Section, "FirstRunNotice", false,
+                    "初次启动的开源免费声明提示是否已确认（false 时显示弹窗；确认后写入 true）");
             }
+
+            _firstRunNoticePending = _firstRunNoticeEntry != null && !_firstRunNoticeEntry.Value;
 
             CreateAppearanceSettings();
 
@@ -53,7 +58,8 @@ namespace Live.GUI
 
                 _scaleSetting.Value = Theme.Scale;
                 _opacitySetting.Value = Theme.Opacity;
-                _accentSetting.Value = Theme.Accent;
+                // 配置读写只用用户色：彩虹/节日叠加层不改写 Theme.UserAccent。
+                _accentSetting.Value = Theme.UserAccent;
             }
             finally
             {
@@ -71,7 +77,7 @@ namespace Live.GUI
             {
                 if (_scaleEntry != null) _scaleEntry.Value = Theme.Scale;
                 if (_opacityEntry != null) _opacityEntry.Value = Theme.Opacity;
-                if (_accentEntry != null) _accentEntry.Value = "#" + ColorUtility.ToHtmlStringRGB(Theme.Accent);
+                if (_accentEntry != null) _accentEntry.Value = "#" + ColorUtility.ToHtmlStringRGB(Theme.UserAccent);
                 if (_scrollInvertEntry != null) _scrollInvertEntry.Value = _scrollInvertSetting.Value;
                 if (_hideHudEntry != null) _hideHudEntry.Value = _hideHudSetting.Value;
                 _config.Save();

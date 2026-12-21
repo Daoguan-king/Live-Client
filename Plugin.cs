@@ -18,7 +18,7 @@ namespace Live
     public sealed class LivePlugin : BaseUnityPlugin
     {
         public const string Guid = "com.live.casualties";
-        public const string Version = "1.3.1";
+        public const string Version = "1.4.0";
 
         internal static LivePlugin Instance { get; private set; }
 

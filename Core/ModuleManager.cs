@@ -27,7 +27,36 @@ namespace Live.Core
                 return;
             }
             _modules.Add(module);
+            MarkDebugSettings(module);
             Registered?.Invoke(module);
+        }
+
+        /// <summary>
+        /// 把模块的调试类设置项（key 为 debug_timing / diag，或含 debug、verbose、trace、diag_ 前缀/后缀）
+        /// 标为 IsDebug：这些项从普通设置弹层移入「模块调试」窗口。
+        /// 注意 allowDiagonal 这类普通项不算（diag 只在作为独立词时匹配）。
+        /// </summary>
+        private static void MarkDebugSettings(ModuleBase module)
+        {
+            IReadOnlyList<Setting> settings = module == null ? null : module.Settings;
+            if (settings == null) return;
+            for (int i = 0; i < settings.Count; i++)
+            {
+                Setting setting = settings[i];
+                if (setting != null && IsDebugSettingKey(setting.Key)) setting.IsDebug = true;
+            }
+        }
+
+        private static bool IsDebugSettingKey(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return false;
+            if (key.IndexOf("debug", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (key.IndexOf("verbose", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (key.IndexOf("trace", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (string.Equals(key, "diag", StringComparison.OrdinalIgnoreCase)) return true;
+            if (key.StartsWith("diag_", StringComparison.OrdinalIgnoreCase)) return true;
+            if (key.EndsWith("_diag", StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
         }
 
         public ModuleBase Get(string name)

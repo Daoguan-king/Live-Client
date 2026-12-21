@@ -523,23 +523,49 @@ namespace Live.GUI
                 text, GuiStyles.Left, Theme.TextDim);
         }
 
+        /// <summary>
+        /// 模块选择：显示名取 ModuleBase.DisplayName（与主界面 ModuleRow 完全同一来源/L.K 键，
+        /// 空则退回 internal Name）；按显示名不分大小写升序，同名的按 internal Name 稳定兜底。
+        /// 写回 custom.json 的始终是 internal Name（如 "SoundPlayer"），旧规则文件不受影响。
+        /// </summary>
         private void ModuleDropdown(CustomRule rule, Rect area)
         {
             Live.Core.ModuleManager manager = LivePlugin.Instance == null ? null : LivePlugin.Instance.Modules;
             IReadOnlyList<Live.Core.ModuleBase> modules = manager == null ? null : manager.Modules;
             if (modules == null || modules.Count == 0) return;
 
-            string[] options = new string[modules.Count];
-            int index = 0;
+            List<KeyValuePair<string, Live.Core.ModuleBase>> entries =
+                new List<KeyValuePair<string, Live.Core.ModuleBase>>(modules.Count);
             for (int i = 0; i < modules.Count; i++)
             {
-                options[i] = modules[i].Name;
-                if (string.Equals(options[i], rule.ActionArg, StringComparison.OrdinalIgnoreCase)) index = i;
+                Live.Core.ModuleBase module = modules[i];
+                if (module == null) continue;
+                string display = module.DisplayName;
+                string label = string.IsNullOrEmpty(display) ? module.Name : display;
+                entries.Add(new KeyValuePair<string, Live.Core.ModuleBase>(label, module));
+            }
+            if (entries.Count == 0) return;
+
+            entries.Sort((a, b) =>
+            {
+                int compare = StringComparer.CurrentCultureIgnoreCase.Compare(a.Key, b.Key);
+                if (compare != 0) return compare;
+                return string.CompareOrdinal(a.Value.Name, b.Value.Name);
+            });
+
+            string[] labels = new string[entries.Count];
+            string[] names = new string[entries.Count];
+            int index = 0;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                labels[i] = entries[i].Key;
+                names[i] = entries[i].Value.Name;
+                if (string.Equals(names[i], rule.ActionArg, StringComparison.OrdinalIgnoreCase)) index = i;
             }
 
-            Dropdown(area, "module", options, index, pick =>
+            Dropdown(area, "module", labels, index, pick =>
             {
-                rule.ActionArg = options[pick];
+                rule.ActionArg = names[pick];
                 Save();
             });
         }

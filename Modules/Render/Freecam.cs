@@ -88,7 +88,9 @@ namespace Live.Modules.Render
             _trailColor = Add(new ColorSetting("trailColor", L.K("freecam_trail_color"), Theme.Hex("#00D9FF")));
             _trailLife = Add(new SliderSetting("trailLife", L.K("freecam_trail_fade"), 1.5, 0.2, 5.0, 1, " s"));
             _link = Add(new BoolSetting("link", L.K("freecam_line_to_body"), true));
-            _linkColor = Add(new ColorSetting("linkColor", L.K("freecam_line_color"), Theme.Accent));
+            // 默认色取用户自定义色（Theme.UserAccent），不能用 Theme.Accent：后者在节日/彩虹时是叠加显示层，
+            // 拿它当默认值会把当天的节日色写进配置。
+            _linkColor = Add(new ColorSetting("linkColor", L.K("freecam_line_color"), Theme.UserAccent));
         }
 
         public override string Name => "Freecam";

@@ -33,7 +33,9 @@ namespace Live.Modules.Misc
         private readonly TextSetting _folder;
         private readonly SliderSetting _volume;
         private readonly BoolSetting _loop;
+        private readonly BoolSetting _shuffle;
         private readonly BoolSetting _speak;
+        private readonly SliderSetting _gameBgm;
         private readonly BoolSetting _debug;
         private readonly BoolSetting _flacGate;
         private readonly SliderSetting _flacMemory;
@@ -41,10 +43,14 @@ namespace Live.Modules.Misc
 
         private readonly MusicLibrary _library = new MusicLibrary();
         private readonly SpeechChannel _speech = new SpeechChannel();
+        private readonly GameBgmDucker _bgmDuck = new GameBgmDucker();
+        private readonly List<int> _shuffleOrder = new List<int>();
+        private readonly System.Random _random = new System.Random();
 
         private MusicWindow _window;
         private GameObject _host;
         private AudioSource _source;
+        private BgmDuckLateUpdate _bgmDuckHost;
         private AudioClip _clip;
         private AudioLoadRequest _clipOwner;
         private MusicClipRequest _request;
@@ -65,6 +71,15 @@ namespace Live.Modules.Misc
         private int _lastResumeFrame = -1000;
         private float _lastPosition;
         private float _duration;
+        private float _clipOffset;
+        private int _shufflePos = -1;
+        private bool _seekInProgress;
+        private bool _seekPaused;
+        private float _seekTargetSeconds;
+        private bool _seekBlocked;
+        private int _seekVerifyFrame = -1;
+        private float _seekVerifyTarget;
+        private bool _seekVerifyPaused;
 
         private LyricSheet _sheet = new LyricSheet();
         private int _lineIndex = -1;
@@ -77,7 +92,10 @@ namespace Live.Modules.Misc
             _folder = Add(new TextSetting("folder", L.K("music_folder"), MusicLibrary.DefaultFolder));
             _volume = Add(new SliderSetting("volume", L.K("music_volume"), 0.8, 0, 1, 2));
             _loop = Add(new BoolSetting("loop", L.K("music_loop"), false));
+            _shuffle = Add(new BoolSetting("shuffle", L.K("music_shuffle"), false));
             _speak = Add(new BoolSetting("speak", L.K("music_speak"), true));
+            _gameBgm = Add(new SliderSetting("game_bgm_volume", L.K("music_game_bgm_volume"),
+                100, 0, 100, 0, "%"));
             _debug = Add(new BoolSetting("debug_timing", L.K("music_debug_timing"), false));
             _flacGate = Add(new BoolSetting("flac_memory_gate", L.K("music_flac_gate"), true));
             _flacMemory = Add(new SliderSetting("flac_memory_mb", L.K("music_flac_memory"),
@@ -88,7 +106,9 @@ namespace Live.Modules.Misc
             _folder.Changed += OnFolderChanged;
             _volume.Changed += OnVolumeChanged;
             _loop.Changed += OnLoopChanged;
+            _shuffle.Changed += OnShuffleChanged;
             _speak.Changed += OnSpeakChanged;
+            _gameBgm.Changed += OnGameBgmChanged;
         }
 
         public override string Name
@@ -123,6 +143,7 @@ namespace Live.Modules.Misc
         {
             CloseWindow();
             StopPlayback();
+            _bgmDuck.Restore();
             DestroyHost();
         }
 
@@ -130,14 +151,22 @@ namespace Live.Modules.Misc
         {
             TickLoad();
             if (_request != null) return;
+            TickSeekVerify();
             if (!_started || _paused) return;
             if (_source == null || _source.clip == null) return;
 
             // 是否播完只看「播放位置到没到结尾」。旧实现用 !isPlaying 判定：切到别的应用时
             // Unity/声卡会把 AudioSource 置为暂停（isPlaying=false，但 time 停在中间），
             // 回来第一帧就被误判成播完而切下一首。
-            if (Time.frameCount > _playFrame + 1 && PlaybackReachedEnd())
+            // source.loop 为 true 时循环由 AudioSource 自己处理；只有 FLAC 跳转后的尾段
+            // （_clipOffset > 0）才需要在这里把循环拉回整首开头。
+            if (!_source.loop && Time.frameCount > _playFrame + 1 && PlaybackReachedEnd())
             {
+                if (_loop.Value && _clipOffset > 0.001f)
+                {
+                    SeekTo(0f);
+                    return;
+                }
                 PlayNextAuto();
                 return;
             }
@@ -241,12 +270,37 @@ namespace Live.Modules.Misc
 
         internal float Position
         {
-            get { return _started && _source != null && _source.clip != null ? _source.time : 0f; }
+            get
+            {
+                if (!_started || _source == null || _source.clip == null)
+                    return _seekInProgress ? _seekTargetSeconds : 0f;
+                float position = _clipOffset + _source.time;
+                return _duration > 0f ? Mathf.Clamp(position, 0f, _duration) : position;
+            }
+        }
+
+        internal bool SeekAvailable
+        {
+            get
+            {
+                return _started && _request == null && _source != null && _clip != null
+                    && _duration > 0.05f && !_seekBlocked;
+            }
+        }
+
+        internal bool SeekBlocked
+        {
+            get { return _seekBlocked; }
         }
 
         internal bool LoopEnabled
         {
             get { return _loop.Value; }
+        }
+
+        internal bool ShuffleEnabled
+        {
+            get { return _shuffle.Value; }
         }
 
         internal float VolumeValue
@@ -334,29 +388,92 @@ namespace Live.Modules.Misc
                 _paused = false;
                 _lineIndex = -1;      // 恢复播放时把当前这句重新送一次
                 UpdateLyrics();
+                ApplyBgmDucking();
             }
             else
             {
                 _source.Pause();
                 _paused = true;
                 _speech.Silence();
+                _bgmDuck.Restore();
             }
         }
 
         internal void PlayNext()
         {
             if (_library.Tracks.Count == 0) return;
-            int next = _index + 1;
-            if (next < 0 || next >= _library.Tracks.Count) next = 0;
-            PlayIndex(next);
+            int next;
+            if (_shuffle.Value)
+            {
+                next = StepShuffle(1);
+            }
+            else
+            {
+                next = _index + 1;
+                if (next < 0 || next >= _library.Tracks.Count) next = 0;
+            }
+            if (next >= 0) PlayIndex(next);
         }
 
         internal void PlayPrevious()
         {
             if (_library.Tracks.Count == 0) return;
-            int previous = _index - 1;
-            if (previous < 0) previous = _library.Tracks.Count - 1;
-            PlayIndex(previous);
+            int previous;
+            if (_shuffle.Value)
+            {
+                previous = StepShuffle(-1);
+            }
+            else
+            {
+                previous = _index - 1;
+                if (previous < 0) previous = _library.Tracks.Count - 1;
+            }
+            if (previous >= 0) PlayIndex(previous);
+        }
+
+        internal void ToggleShuffle()
+        {
+            _shuffle.Value = !_shuffle.Value;
+        }
+
+        internal void SeekTo(float seconds)
+        {
+            if (!SeekAvailable) return;
+
+            float target = Mathf.Clamp(seconds, 0f, Mathf.Max(0f, _duration - 0.25f));
+            if (MusicClipRequest.IsFlac(_currentPath))
+            {
+                BeginFlacSeek(target);
+                return;
+            }
+
+            try
+            {
+                _source.time = target;
+                _lastPosition = _source.time;
+                _lineIndex = -1;
+                UpdateLyrics();
+
+                // streamAudio 的 AudioClip 由 Unity 边下边解；若它实际拒绝改 time，
+                // 下一帧位置校验会发现并禁用进度条，界面明确提示。
+                if (_clipOwner != null && _clipOwner.Streaming)
+                {
+                    _seekVerifyFrame = Time.frameCount + 2;
+                    _seekVerifyTarget = target;
+                    _seekVerifyPaused = _paused;
+                }
+            }
+            catch (Exception exception)
+            {
+                _seekBlocked = true;
+                MiscLog.Info("SoundPlayer seek failed: " + exception.Message + " · " + _currentPath);
+            }
+        }
+
+        internal void ApplyBgmDucking()
+        {
+            bool active = Enabled && _started && !_paused && _request == null;
+            _bgmDuck.Apply(active, _gameBgm.ValueF / 100f);
         }
 
         internal void SetVolume(float value)
@@ -395,12 +512,109 @@ namespace Live.Modules.Misc
                 _index = -1;
             }
 
-            if (_started) StartPreloadNext();
+            if (_shuffle.Value) RebuildShuffleOrder(_index);
+            else
+            {
+                _shuffleOrder.Clear();
+                _shufflePos = -1;
+            }
+
+            if (_started || _request != null) StartPreloadNext();
         }
 
         internal void CloseWindow()
         {
             if (_window != null) _window.Close();
+        }
+
+        // ───────────────────────────── 随机顺序 ─────────────────────────────
+
+        private void RebuildShuffleOrder(int anchorIndex)
+        {
+            _shuffleOrder.Clear();
+            _shufflePos = -1;
+            int count = _library.Tracks.Count;
+            for (int i = 0; i < count; i++) _shuffleOrder.Add(i);
+            for (int i = count - 1; i > 0; i--)
+            {
+                int j = _random.Next(i + 1);
+                int swap = _shuffleOrder[i];
+                _shuffleOrder[i] = _shuffleOrder[j];
+                _shuffleOrder[j] = swap;
+            }
+            if (anchorIndex >= 0 && anchorIndex < count)
+                _shufflePos = _shuffleOrder.IndexOf(anchorIndex);
+        }
+
+        /// <summary>当前曲目必须落在本轮 shuffle 顺序里；库变化/手动点歌后按当前曲目对齐位置。</summary>
+        private void EnsureShuffleOrderForCurrent()
+        {
+            int count = _library.Tracks.Count;
+            if (count == 0)
+            {
+                _shuffleOrder.Clear();
+                _shufflePos = -1;
+                return;
+            }
+
+            bool valid = _shuffleOrder.Count == count && _index >= 0 && _index < count
+                && _shufflePos >= 0 && _shufflePos < count && _shuffleOrder[_shufflePos] == _index;
+            if (!valid) RebuildShuffleOrder(_index);
+        }
+
+        private void UpdateShufflePosition(int index)
+        {
+            if (!_shuffle.Value) return;
+            int count = _library.Tracks.Count;
+            if (_shuffleOrder.Count != count || index < 0 || index >= count)
+            {
+                RebuildShuffleOrder(index);
+                return;
+            }
+
+            int pos = _shuffleOrder.IndexOf(index);
+            if (pos < 0) RebuildShuffleOrder(index);
+            else _shufflePos = pos;
+        }
+
+        /// <summary>按本轮打乱顺序走一步；前进到末尾时开新一轮，且保证新首不是当前曲目。</summary>
+        private int StepShuffle(int direction)
+        {
+            int count = _library.Tracks.Count;
+            if (count == 0) return -1;
+            EnsureShuffleOrderForCurrent();
+            if (count == 1) return _shuffleOrder[0];
+
+            if (direction > 0)
+            {
+                int next = _shufflePos + 1;
+                if (_shufflePos < 0 || next >= count)
+                {
+                    int current = _index;
+                    RebuildShuffleOrder(-1);
+                    if (_shuffleOrder[0] == current)
+                    {
+                        int swap = _shuffleOrder[0];
+                        _shuffleOrder[0] = _shuffleOrder[1];
+                        _shuffleOrder[1] = swap;
+                    }
+                    _shufflePos = 0;
+                    return _shuffleOrder[0];
+                }
+                _shufflePos = next;
+                return _shuffleOrder[_shufflePos];
+            }
+
+            if (_shufflePos < 0)
+            {
+                RebuildShuffleOrder(-1);
+                _shufflePos = count - 1;
+            }
+            else
+            {
+                _shufflePos = _shufflePos == 0 ? count - 1 : _shufflePos - 1;
+            }
+            return _shuffleOrder[_shufflePos];
         }
 
         // ───────────────────────────── 设置项回调 ─────────────────────────────
@@ -439,7 +653,30 @@ namespace Live.Modules.Misc
 
         private void OnLoopChanged()
         {
-            if (_source != null) _source.loop = _loop.Value;
+            if (_source == null) return;
+            _source.loop = _loop.Value && _clipOffset <= 0.001f;
+        }
+
+        private void OnShuffleChanged()
+        {
+            if (_shuffle.Value) RebuildShuffleOrder(_index);
+            else
+            {
+                _shuffleOrder.Clear();
+                _shufflePos = -1;
+            }
+            CancelPreload();
+            if (_started || _request != null) StartPreloadNext();
+        }
+
+        private void OnGameBgmChanged()
+        {
+            if (!Enabled)
+            {
+                _bgmDuck.Restore();
+                return;
+            }
+            ApplyBgmDucking();
         }
 
         private void OnSpeakChanged()
@@ -467,6 +704,9 @@ namespace Live.Modules.Misc
                 _source.ignoreListenerPause = true;   // 暂停菜单 AudioListener.pause 不该切掉音乐
                 _source.volume = _volume.ValueF;
                 _source.loop = _loop.Value;
+
+                _bgmDuckHost = _host.AddComponent<BgmDuckLateUpdate>();
+                _bgmDuckHost.Player = this;
             }
             catch (Exception exception)
             {
@@ -483,11 +723,13 @@ namespace Live.Modules.Misc
 
         private void DestroyHost()
         {
+            _bgmDuck.Restore();
             if (_host != null)
             {
                 UnityEngine.Object.Destroy(_host);
                 _host = null;
             }
+            _bgmDuckHost = null;
             _source = null;
         }
 
@@ -528,6 +770,13 @@ namespace Live.Modules.Misc
             _index = index;
             _currentPath = track.Path;
             _error = null;
+            _clipOffset = 0f;
+            _seekInProgress = false;
+            _seekPaused = false;
+            _seekTargetSeconds = 0f;
+            _seekBlocked = false;
+            _seekVerifyFrame = -1;
+            UpdateShufflePosition(index);
             _sheet = Lyrics.Load(track.Path, L.Language == L.Lang.Chinese);
 
             if (carriedClip != null)
@@ -565,13 +814,22 @@ namespace Live.Modules.Misc
                     {
                         if (done.MemoryLimited) SkipFlac(done);
                         else FailLoad(done.Error);
+                        _seekInProgress = false;
+                        _seekPaused = false;
+                        _seekTargetSeconds = 0f;
                         CancelPreload();
                     }
                     else
                     {
                         AudioLoadRequest owner = done.NativeOwner;
                         done.NativeOwner = null;
-                        StartClip(done.Clip, owner, done.EstimatedPcmBytes);
+                        bool seek = _seekInProgress;
+                        float offset = seek ? _seekTargetSeconds : 0f;
+                        bool startPaused = seek && _seekPaused;
+                        _seekInProgress = false;
+                        _seekPaused = false;
+                        _seekTargetSeconds = 0f;
+                        StartClip(done.Clip, owner, done.EstimatedPcmBytes, offset, startPaused);
                         done.Clip = null;
                         LogSwitch(done.Source, done);
                         StartPreloadNext();
@@ -600,6 +858,12 @@ namespace Live.Modules.Misc
             _lastPosition = 0f;
             _duration = 0f;
             _currentPcmEstimate = 0;
+            _clipOffset = 0f;
+            _seekInProgress = false;
+            _seekPaused = false;
+            _seekTargetSeconds = 0f;
+            _seekVerifyFrame = -1;
+            _bgmDuck.Restore();
         }
 
         private void FailLoad(string reason)
@@ -617,13 +881,21 @@ namespace Live.Modules.Misc
             _paused = false;
             _lineIndex = -1;
             _lastPosition = 0f;
+            _clipOffset = 0f;
+            _seekInProgress = false;
+            _seekPaused = false;
+            _seekTargetSeconds = 0f;
+            _seekVerifyFrame = -1;
+            _bgmDuck.Restore();
         }
 
-        private void StartClip(AudioClip clip, AudioLoadRequest owner, long pcmEstimate)
+        private void StartClip(AudioClip clip, AudioLoadRequest owner, long pcmEstimate,
+            float clipOffset = 0f, bool startPaused = false)
         {
             _clip = clip;
             _clipOwner = owner;
             _currentPcmEstimate = pcmEstimate;
+            _clipOffset = Mathf.Max(0f, clipOffset);
             if (_source == null)
             {
                 ReleaseClip();
@@ -631,7 +903,8 @@ namespace Live.Modules.Misc
             }
 
             _source.clip = _clip;
-            _source.loop = _loop.Value;
+            // 跳转后的 FLAC 尾段只能从 clip 开头播；整首循环由 OnUpdate 在本段播完时回到 0。
+            _source.loop = _loop.Value && _clipOffset <= 0.001f;
             _source.volume = _volume.ValueF;
             _source.time = 0f;
             _source.Play();
@@ -640,9 +913,17 @@ namespace Live.Modules.Misc
             _paused = false;
             _playFrame = Time.frameCount;
             _lastPosition = 0f;
-            _duration = _clip.length;
+            _duration = _clipOffset + _clip.length;
             _lineIndex = -1;
+            _seekBlocked = false;
+            _seekVerifyFrame = -1;
+            if (startPaused)
+            {
+                _source.Pause();
+                _paused = true;
+            }
             UpdateLyrics();
+            ApplyBgmDucking();
         }
 
         private void TickPreload()
@@ -679,8 +960,19 @@ namespace Live.Modules.Misc
             if (!active || _library.Tracks.Count < 2 || _index < 0) return;
             if (_request != null && _request.MemoryLimited) return;
 
-            int next = _index + 1;
-            if (next >= _library.Tracks.Count) next = 0;
+            int next;
+            if (_shuffle.Value)
+            {
+                // 当前是本轮最后一首时，下一次前进会重开一轮随机顺序；此时无法预知下一首，跳过预载。
+                EnsureShuffleOrderForCurrent();
+                if (_shufflePos < 0 || _shufflePos + 1 >= _shuffleOrder.Count) return;
+                next = _shuffleOrder[_shufflePos + 1];
+            }
+            else
+            {
+                next = _index + 1;
+                if (next >= _library.Tracks.Count) next = 0;
+            }
             if (next == _index) return;
 
             string path = _library.Tracks[next].Path;
@@ -728,6 +1020,13 @@ namespace Live.Modules.Misc
         private void PlayNextAuto()
         {
             if (_library.Tracks.Count == 0) return;
+            if (_shuffle.Value)
+            {
+                int shuffled = StepShuffle(1);
+                if (shuffled >= 0) PlayIndex(shuffled);
+                return;
+            }
+
             int next = _index + 1;
             if (next < 0 || next >= _library.Tracks.Count) next = 0;   // 播完一轮回到第一首；单曲循环由 AudioSource.loop 负责
             PlayIndex(next);
@@ -735,6 +1034,7 @@ namespace Live.Modules.Misc
 
         private void StopCurrent()
         {
+            _bgmDuck.Restore();
             _speech.Silence();
 
             if (_request != null)
@@ -757,6 +1057,11 @@ namespace Live.Modules.Misc
             _lastPosition = 0f;
             _duration = 0f;
             _currentPcmEstimate = 0;
+            _clipOffset = 0f;
+            _seekInProgress = false;
+            _seekPaused = false;
+            _seekTargetSeconds = 0f;
+            _seekVerifyFrame = -1;
         }
 
         private void StopPlayback()
@@ -779,14 +1084,69 @@ namespace Live.Modules.Misc
             }
         }
 
+        /// <summary>FLAC 跳转：释放当前 PCM，重新解码并只保留目标帧之后的尾段，作为带 offset 的新 clip 播放。</summary>
+        private void BeginFlacSeek(float target)
+        {
+            if (_clip == null || _source == null) return;
+
+            int frequency = Mathf.Max(1, _clip.frequency);
+            // _clip 可能是上一次跳转后的尾段，samples 只是尾段长度；整首帧数必须由 _duration 计算。
+            long totalFrames = (long)Math.Round((double)_duration * frequency);
+            long startFrame = (long)Math.Floor((double)target * frequency);
+            if (startFrame < 0) startFrame = 0;
+            if (totalFrames > 0 && startFrame >= totalFrames) startFrame = totalFrames - 1;
+            float offset = startFrame / (float)frequency;
+            bool paused = _paused;
+
+            CancelPreload();
+            _speech.Silence();
+            _source.Stop();
+            _source.clip = null;
+            ReleaseClip();
+
+            _error = null;
+            _started = false;
+            _paused = paused;
+            _lineIndex = -1;
+            _lastPosition = 0f;
+            _clipOffset = 0f;
+            _seekInProgress = true;
+            _seekPaused = paused;
+            _seekTargetSeconds = offset;
+            _seekBlocked = false;
+            _seekVerifyFrame = -1;
+            _request = MusicClipRequest.Begin(_currentPath, _debug.Value, MemoryLimitBytes, 0L, startFrame);
+            _currentPcmEstimate = _request.EstimatedPcmBytes;
+        }
+
+        /// <summary>streamAudio 跳转后校验 time 是否真的生效；不生效则禁用进度条并提示。</summary>
+        private void TickSeekVerify()
+        {
+            if (_seekVerifyFrame < 0 || Time.frameCount < _seekVerifyFrame) return;
+            _seekVerifyFrame = -1;
+            if (_request != null || !_started || _source == null || _source.clip == null) return;
+
+            float actual = _source.time;
+            float target = _seekVerifyTarget;
+            bool ok = _seekVerifyPaused
+                ? Mathf.Abs(actual - target) <= 0.25f
+                : actual >= target - 0.1f && actual <= target + 1.0f;
+            if (ok) return;
+
+            _seekBlocked = true;
+            MiscLog.Info("SoundPlayer seek unsupported: target=" + target + " actual=" + actual
+                         + " · " + _currentPath);
+        }
+
         private void UpdateLyrics()
         {
             if (!_sheet.HasText || _source == null || _source.clip == null) return;
 
-            int line = _sheet.IndexAt(_source.time);
+            int line = _sheet.IndexAt(Position);
             if (line == _lineIndex) return;
 
             _lineIndex = line;
+            if (_paused) return;   // 暂停时只更新当前行号，恢复播放时再重新送这句
             string text = _sheet.TextAt(line);
             if (string.IsNullOrEmpty(text)) return;
 

@@ -201,6 +201,12 @@ namespace Live.GUI
         private int _dragScroll = ScrollNone;
         private float _dragScrollGrab;
 
+        // 拖拽（窗口 / 缩放 / 滑条 / 滚动条）开始的那一帧：同帧内不判「已松手」，保护极快的点按。
+        // 续拖不押在 EventType.MouseDrag / MouseUp 上（本游戏里这两个事件不可靠，见 SettingsPopup.Slider）：
+        // 每个 OnGUI 趟用 Input.GetMouseButton(0) 判断是否还按着、用 Pointer()（Input.mousePosition 换算）
+        // 取当前指针位置，松手（MouseUp 事件或轮询到已松开）时收尾。同一时刻只会有一个拖拽在进行。
+        private int _dragStartFrame = -1;
+
         /// <summary>
         /// 放置模式：点「到指针」进入 —— 窗口整体半透明，下一次落在窗口外的左键点击就地在鼠标世界坐标生成，
         /// 不必再按「确认」。右键 / Esc 退出；已添加列表为空时自动退出（见 Place）。
@@ -293,6 +299,7 @@ namespace Live.GUI
                 _pickIndex = -1;
                 _placing = false;
                 _dragScroll = ScrollNone;
+                _dragStartFrame = -1;
                 _dragCount = false;
                 _count = DefaultCount();
                 _dragging = false;
@@ -327,6 +334,7 @@ namespace Live.GUI
             _dragDurability = false;
             _dragCount = false;
             _dragScroll = ScrollNone;
+            _dragStartFrame = -1;
             _placing = false;
             _searchFocus = false;
             _durabilityFocus = false;
@@ -1090,13 +1098,16 @@ namespace Live.GUI
 
             if (_dragScroll == which)
             {
-                if (e.type == EventType.MouseUp) { _dragScroll = ScrollNone; return; }
-                if (e.type == EventType.MouseDrag || e.type == EventType.MouseDown)
+                // 续拖不认 MouseDrag / MouseUp：按住与否看 Input，位置取 Pointer()（指针移出窗口也继续跟随）。
+                if (e.type == EventType.MouseUp || (Time.frameCount != _dragStartFrame && !Input.GetMouseButton(0)))
                 {
-                    float t = Mathf.Clamp01((_mouse.y - _dragScrollGrab - area.y) / Mathf.Max(1f, span));
-                    scroll = Mathf.Clamp(Mathf.RoundToInt(t * maxScroll), 0, maxScroll);
-                    e.Use();
+                    _dragScroll = ScrollNone;
+                    _dragStartFrame = -1;
+                    return;
                 }
+                float t = Mathf.Clamp01((Pointer().y - _dragScrollGrab - area.y) / Mathf.Max(1f, span));
+                scroll = Mathf.Clamp(Mathf.RoundToInt(t * maxScroll), 0, maxScroll);
+                if (e.type == EventType.MouseDown || e.type == EventType.MouseDrag) e.Use();
                 return;
             }
 
@@ -1111,7 +1122,8 @@ namespace Live.GUI
             if (thumbHit.Contains(_mouse))
             {
                 _dragScroll = which;
-                _dragScrollGrab = _mouse.y - thumb.y;
+                _dragStartFrame = Time.frameCount;
+                _dragScrollGrab = Pointer().y - thumb.y;
                 e.Use();
                 return;
             }
@@ -1457,6 +1469,13 @@ namespace Live.GUI
 
         // ───────────────────────── 输入 ─────────────────────────
 
+        /// <summary>当前指针（GUI 坐标：原点左上、y 向下），由 Input.mousePosition 换算；与 Event.current.mousePosition 同量纲。</summary>
+        private static Vector2 Pointer()
+        {
+            Vector3 p = Input.mousePosition;
+            return new Vector2(p.x, Screen.height - p.y);
+        }
+
         private bool Clicked(Rect area)
         {
             Event e = Event.current;
@@ -1480,12 +1499,15 @@ namespace Live.GUI
 
             if (dragging)
             {
-                if (e.type == EventType.MouseUp) { dragging = false; return; }
-                if (e.type == EventType.MouseDrag || e.type == EventType.MouseDown)
+                // 续拖不认 MouseDrag / MouseUp：按住与否看 Input，位置取 Pointer()（指针移出窗口也继续跟随）。
+                if (e.type == EventType.MouseUp || (Time.frameCount != _dragStartFrame && !Input.GetMouseButton(0)))
                 {
-                    ApplySlider(count, Mathf.Clamp01((_mouse.x - track.x) / Mathf.Max(1f, track.width)));
-                    e.Use();
+                    dragging = false;
+                    _dragStartFrame = -1;
+                    return;
                 }
+                ApplySlider(count, Mathf.Clamp01((Pointer().x - track.x) / Mathf.Max(1f, track.width)));
+                if (e.type == EventType.MouseDown || e.type == EventType.MouseDrag) e.Use();
                 return;
             }
 
@@ -1495,7 +1517,8 @@ namespace Live.GUI
             if (!hit.Contains(_mouse)) return;
 
             dragging = true;
-            ApplySlider(count, Mathf.Clamp01((_mouse.x - track.x) / Mathf.Max(1f, track.width)));
+            _dragStartFrame = Time.frameCount;
+            ApplySlider(count, Mathf.Clamp01((Pointer().x - track.x) / Mathf.Max(1f, track.width)));
             e.Use();
         }
 
@@ -1524,36 +1547,38 @@ namespace Live.GUI
 
             if (_dragging)
             {
-                if (e.type == EventType.MouseDrag || e.type == EventType.MouseDown)
-                {
-                    _x = _mouse.x - _grab.x;
-                    _y = _mouse.y - _grab.y;
-                    e.Use();
-                }
-                else if (e.type == EventType.MouseUp)
+                // 续拖 / 松手都不押在 MouseDrag / MouseUp 事件上（理由见字段 _dragStartFrame 的注释）。
+                if (e.type == EventType.MouseUp || (Time.frameCount != _dragStartFrame && !Input.GetMouseButton(0)))
                 {
                     _dragging = false;
+                    _dragStartFrame = -1;
                     _dirty = true;
                     SaveConfig();
+                    return;
                 }
+
+                Vector2 pointer = Pointer();
+                _x = pointer.x - _grab.x;
+                _y = pointer.y - _grab.y;
+                if (e.type == EventType.MouseDown || e.type == EventType.MouseDrag) e.Use();
                 return;
             }
 
             if (_resizing)
             {
-                if (e.type == EventType.MouseDrag || e.type == EventType.MouseDown)
-                {
-                    Vector2 delta = _mouse - _resizeStart;
-                    _widthBase = Mathf.Max(MinWidthBase, (_resizeBase.x + delta.x) / Mathf.Max(0.01f, Theme.Scale));
-                    _heightBase = Mathf.Max(MinHeightBase, (_resizeBase.y + delta.y) / Mathf.Max(0.01f, Theme.Scale));
-                    e.Use();
-                }
-                else if (e.type == EventType.MouseUp)
+                if (e.type == EventType.MouseUp || (Time.frameCount != _dragStartFrame && !Input.GetMouseButton(0)))
                 {
                     _resizing = false;
+                    _dragStartFrame = -1;
                     _dirty = true;
                     SaveConfig();
+                    return;
                 }
+
+                Vector2 delta = Pointer() - _resizeStart;
+                _widthBase = Mathf.Max(MinWidthBase, (_resizeBase.x + delta.x) / Mathf.Max(0.01f, Theme.Scale));
+                _heightBase = Mathf.Max(MinHeightBase, (_resizeBase.y + delta.y) / Mathf.Max(0.01f, Theme.Scale));
+                if (e.type == EventType.MouseDown || e.type == EventType.MouseDrag) e.Use();
                 return;
             }
 
@@ -1567,7 +1592,8 @@ namespace Live.GUI
             if (handle.Contains(_mouse))
             {
                 _resizing = true;
-                _resizeStart = _mouse;
+                _dragStartFrame = Time.frameCount;
+                _resizeStart = Pointer();
                 _resizeBase = new Vector2(Width, Height);
                 e.Use();
                 return;
@@ -1576,7 +1602,8 @@ namespace Live.GUI
             if (!r.Title.Contains(_mouse)) return;
 
             _dragging = true;
-            _grab = _mouse - new Vector2(_x, _y);
+            _dragStartFrame = Time.frameCount;
+            _grab = Pointer() - new Vector2(_x, _y);
             e.Use();
         }
 

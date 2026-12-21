@@ -22,7 +22,20 @@ namespace Live.GUI
                 return;
             }
 
-            if (!Visible) return;
+            if (!Visible)
+            {
+                // 初次启动提示：首帧渲染时若 FirstRunNotice 为 false/缺失，自动打开界面承载模态弹窗。
+                // 只尝试一次（_welcomeChecked），主线程 OnGUI 内执行；Plugin 依 Visible 阻断游戏输入。
+                if (_welcomeChecked) return;
+                _welcomeChecked = true;
+                if (!_firstRunNoticePending) return;
+                Toggle();
+                if (!Visible) return;
+            }
+            else
+            {
+                _welcomeChecked = true;
+            }
 
             try
             {
@@ -66,6 +79,7 @@ namespace Live.GUI
                 _ctx.MouseTarget = null;
                 _pendingTop = null;
                 for (int i = 0; i < _windows.Count; i++) _windows[i].ReleaseDrag();
+                if (_moduleDebug != null) _moduleDebug.ReleaseDrag();
                 SaveState();
             }
             catch (Exception inner)
@@ -101,6 +115,9 @@ namespace Live.GUI
                 _ctx.MouseTarget = null;
                 _pendingTop = null;
                 for (int i = 0; i < _windows.Count; i++) _windows[i].ReleaseDrag();
+                if (_moduleDebug != null) _moduleDebug.ReleaseDrag();
+                // 语言切换会重建全部模块实例：先关掉彩虹叠加层，避免模块构造时把轮换色当作 ColorSetting 默认值。
+                Theme.SetRainbow(false);
                 SaveState();
             }
             catch (Exception exception)
@@ -142,13 +159,24 @@ namespace Live.GUI
             try
             {
                 PromotePendingTop();
-                HandleKeyboard(e);
-                HandleClickAway(e);
+                bool welcome = _firstRunNoticePending;
+                if (!welcome)
+                {
+                    HandleKeyboard(e);
+                    HandleClickAway(e);
+                }
 
                 for (int i = 0; i < _windows.Count; i++) _windows[i].Layout(ctx);
+                if (_moduleDebug != null) _moduleDebug.Layout(ctx);
 
-                ctx.MouseTarget = FindTarget(ctx);
-                if (ctx.MouseTarget != null && e.type == EventType.MouseDown) _pendingTop = ctx.MouseTarget;
+                // 模态提示期间所有普通窗口都不可交互（照常绘制）；「模块调试」浮窗在最上层，悬停时不让下层窗口抢输入。
+                ctx.MouseTarget = welcome ? null : FindTarget(ctx);
+                if (!welcome && ctx.DragSlider == null && _moduleDebug != null && _moduleDebug.Contains(ctx.Mouse))
+                    ctx.MouseTarget = null;
+                if (!welcome && ctx.MouseTarget != null && e.type == EventType.MouseDown) _pendingTop = ctx.MouseTarget;
+
+                if (!welcome) TryHandleVersionClick(ctx);
+                if (welcome) ctx.MouseConsumed = true;
 
                 for (int i = 0; i < _windows.Count; i++)
                 {
@@ -157,8 +185,24 @@ namespace Live.GUI
                 }
                 ctx.Current = null;
 
+                if (_moduleDebug != null) _moduleDebug.Render(ctx);
+                if (!welcome && ImeTestWindow.IsOpen) ImeTestWindow.Draw();
+
                 DrawFooter(ctx);
-                ModuleTooltips.Draw(ctx);
+                DrawVersionBadge(ctx);
+
+                SeasonalTheme.DrawOverlay(ctx, _windows);
+
+                if (welcome)
+                {
+                    if (WelcomeNotice.Render(ctx)) AcknowledgeFirstRunNotice();
+                    ctx.MouseConsumed = true;
+                    if (e.type != EventType.Repaint && e.type != EventType.Layout) e.Use();
+                }
+                else
+                {
+                    ModuleTooltips.Draw(ctx);
+                }
             }
             finally
             {
@@ -166,6 +210,83 @@ namespace Live.GUI
                 UGUI.contentColor = Color.white;
                 ctx.Current = null;
                 ctx.E = null;
+            }
+        }
+
+        // ───────────────────────────── 版本小字 + 5 连击彩虹 ─────────────────────────────
+
+        /// <summary>界面设置窗口右下角版本小字（v1.3.1）的命中矩形；窗口折叠或不显示时返回空矩形。</summary>
+        private Rect VersionBadgeRect()
+        {
+            if (_interfaceWindow == null || _interfaceWindow.ViewHeight <= 0f) return new Rect(0f, 0f, 0f, 0f);
+            Rect bounds = _interfaceWindow.Bounds;
+            if (bounds.width <= 0f || bounds.height <= 0f) return new Rect(0f, 0f, 0f, 0f);
+
+            int fontSize = Mathf.Max(6, GuiStyles.BaseSize - 2);
+            GUIStyle style = GuiStyles.Get(TextAnchor.MiddleRight, fontSize);
+            string text = "v" + LivePlugin.Version;
+            Vector2 measured = Draw.Measure(text, style);
+            float height = Mathf.Max(Theme.RowHeight, measured.y + Theme.TextInset * 2f);
+            float width = Mathf.Max(measured.x + Theme.Padding * 4f, 40f * Theme.Scale);
+            return new Rect(bounds.xMax - width - Theme.Padding, bounds.yMax - height, width, height);
+        }
+
+        private void DrawVersionBadge(GuiContext ctx)
+        {
+            Rect rect = VersionBadgeRect();
+            if (rect.width <= 0f || rect.height <= 0f) return;
+
+            int fontSize = Mathf.Max(6, GuiStyles.BaseSize - 2);
+            GUIStyle style = GuiStyles.Get(TextAnchor.MiddleRight, fontSize);
+            bool hovered = rect.Contains(ctx.Mouse) && !ctx.MouseConsumed;
+            Draw.Text(new Rect(rect.x, rect.y, Mathf.Max(0f, rect.width - Theme.Padding * 2f), rect.height),
+                "v" + LivePlugin.Version, style, hovered ? Theme.Text : Theme.WithAlpha(Theme.TextDim, 0.9f));
+        }
+
+        /// <summary>
+        /// 版本小字 5 连击（相邻两次间隔 &lt; 1.5 秒）→ 切换彩虹界面模式（Theme.ToggleRainbow，不写配置）。
+        /// 在任何窗口渲染之前消费这次点击，避免点穿到版本小字下面的「全部展开」按钮。
+        /// </summary>
+        private void TryHandleVersionClick(GuiContext ctx)
+        {
+            Event e = ctx.E;
+            if (e == null || e.type != EventType.MouseDown || e.button != 0) return;
+            if (_versionClickFrame == Time.frameCount || ctx.MouseConsumed) return;
+            if (!ReferenceEquals(ctx.MouseTarget, _interfaceWindow)) return;
+
+            Rect rect = VersionBadgeRect();
+            if (rect.width <= 0f || !rect.Contains(ctx.Mouse)) return;
+
+            _versionClickFrame = Time.frameCount;
+            ctx.MouseConsumed = true;
+            e.Use();
+
+            float now = Time.unscaledTime;
+            if (now - _versionLastClickTime < 1.5f) _versionClickCount++;
+            else _versionClickCount = 1;
+            _versionLastClickTime = now;
+
+            if (_versionClickCount >= 5)
+            {
+                _versionClickCount = 0;
+                _versionLastClickTime = -10f;
+                Theme.ToggleRainbow();
+            }
+        }
+
+        /// <summary>「我知道了 / Got it」：把 [LiveGUI] FirstRunNotice 写 true 并保存（只在主线程调用）。</summary>
+        private void AcknowledgeFirstRunNotice()
+        {
+            _firstRunNoticePending = false;
+            if (_firstRunNoticeEntry == null || _firstRunNoticeEntry.Value) return;
+            try
+            {
+                _firstRunNoticeEntry.Value = true;
+                if (_config != null) _config.Save();
+            }
+            catch (Exception exception)
+            {
+                LogWarning("首次启动提示写入配置失败: " + exception);
             }
         }
 

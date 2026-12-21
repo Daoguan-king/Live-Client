@@ -13,13 +13,30 @@ namespace Live.Core
         public string Label { get; set; }
 
         /// <summary>
+        /// 调试项标记（默认 false）：为 true 的设置不进入模块普通设置弹层，
+        /// 只在「模块调试」窗口（ModuleDebugWindow）里显示。由 ModuleManager 在注册模块时按 key 标定。
+        /// </summary>
+        public bool IsDebug { get; set; }
+
+        /// <summary>
+        /// 调试项可见性的总开关（默认 false）：只有「模块调试」窗口测量/绘制期间临时置 true
+        /// （try/finally 还原），因此普通设置弹层永远看不到 IsDebug 的项。
+        /// 它只影响可见性，不参与任何配置读写。
+        /// </summary>
+        public static bool IncludeDebug { get; internal set; }
+
+        /// <summary>
         /// 可见性回调（默认 null = 恒可见）。由 GUI 设置面板在每次测量与绘制时求值：
         /// 返回 false 的项不占行高、不绘制、不参与命中判定（因此也点不到），但值照旧保存。
         /// </summary>
         public Func<bool> Visible { get; set; }
 
-        /// <summary>可见性求值：没有回调 = 恒可见，否则实时调用回调。</summary>
-        public bool IsVisible() => Visible == null || Visible();
+        /// <summary>可见性求值：调试项仅在 IncludeDebug 打开时可见；其余没有回调 = 恒可见，否则实时调用回调。</summary>
+        public bool IsVisible()
+        {
+            if (IsDebug && !IncludeDebug) return false;
+            return Visible == null || Visible();
+        }
 
         /// <summary>
         /// 依赖声明（模块构造函数里 Add(...) 之后调用）：父开关为 false 时本项隐藏。

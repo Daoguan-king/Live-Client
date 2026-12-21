@@ -463,15 +463,45 @@ namespace Live.GUI
             return true;
         }
 
+        // ───────────────────────── 滑条拖拽状态（跨帧）─────────────────────────
+        //
+        // 为什么续拖不认 EventType.MouseDrag / MouseUp：这两个事件在本游戏里并不可靠（用户多次反馈滑条点不动、
+        // 拖不动，而同一套键鼠的按钮/数值输入只有 MouseDown 却一切正常）。若续拖押在 MouseDrag 上，事件不来就
+        // 只能按下那一帧跳一下、指针不再跟手；松手时若 MouseUp 也不来，ctx.DragSlider 还会一直挂着。
+        // 现在只把 MouseDown 当作「开始拖」，之后每个 OnGUI 趟（MouseDown/MouseDrag/Repaint 都算）自己轮询
+        // Input.GetMouseButton(0)（还按着吗）与 Input.mousePosition（现在在哪），不依赖任何鼠标事件投递。
+        //
+        // ctx.DragSlider / ctx.DragWindow 仍是「对外可见」的拖拽锁（FindTarget 用它把窗口在指针移出后继续当作
+        // 鼠标目标；Toggle/ClearTransient 关界面时统一清掉）。本类的静态字段只在同一时刻拖一条滑条。
+        private static string _dragId;
+        private static float _dragOffsetX;      // 内容组坐标的鼠标 x − Input.mousePosition.x（把 Input 换算进组坐标）
+        private static int _dragStartFrame = -1; // 开始拖的那一帧：该帧内不判「已松手」，保护极快的点按
+
+        private static void EndSliderDrag(GuiContext ctx)
+        {
+            _dragId = null;
+            _dragStartFrame = -1;
+            if (ctx == null) return;
+            ctx.DragSlider = null;
+            ctx.DragWindow = null;
+        }
+
         /// <summary>
         /// 手绘滑条：拖动中返回新的 0..1 比例，否则返回 -1。
-        /// 拖动状态记在 ctx.DragSlider（字符串 id）上，因此指针移出窗口也能继续拖。
+        ///
+        /// 按下（MouseDown）→ 立刻跳到该位置并进入拖拽；按住期间每个 OnGUI 趟都按 Input.mousePosition 续拖
+        /// （指针移出窗口、甚至移出游戏窗口也继续跟随，直到松开左键）；松开 → 结束。ctx.DragSlider 被清
+        /// （关界面 / 异常复位 / 全局 MouseUp 兜底）时本类状态一并收尾。
         /// </summary>
         private static float Slider(GuiContext ctx, string id, Rect track, float t, Color fill,
             Vector2 mouse, bool interactive)
         {
             Event e = ctx.E;
-            bool dragging = ctx.DragSlider != null && ctx.DragSlider == id;
+
+            // 外部把拖拽锁清了（关界面 ClearTransient、渲染异常复位、RenderFrame 的 MouseUp 兜底）→ 一并结束。
+            if (_dragId != null && ctx.DragSlider == null) _dragId = null;
+
+            bool dragging = _dragId != null && _dragId == id;
             Rect hitArea = new Rect(track.x, track.y - track.height, track.width, track.height * 3f);
 
             t = Mathf.Clamp01(t);
@@ -485,22 +515,35 @@ namespace Live.GUI
 
             if (dragging)
             {
-                if (e.type == EventType.MouseUp)
+                if (e != null && e.type == EventType.MouseUp)
                 {
-                    ctx.DragSlider = null;
+                    EndSliderDrag(ctx);
                     return -1f;
                 }
-                if (e.type == EventType.MouseDrag || e.type == EventType.MouseDown)
+
+                // 续拖：按住与否只认 Input 轮询（不认 MouseDrag 事件）。起点那一帧不判松手。
+                if (Time.frameCount != _dragStartFrame && !Input.GetMouseButton(0))
                 {
-                    ctx.MouseConsumed = true;
-                    return Mathf.Clamp01((mouse.x - track.x) / Mathf.Max(1f, track.width));
+                    EndSliderDrag(ctx);
+                    return -1f;
                 }
-                return -1f;
+
+                // 保持 ctx 镜像：这一趟渲染前 FindTarget 已经读过一次，这里给下一趟铺路（指针移出窗口后
+                // 窗口仍是 interactive，DragWindow 也仍是它本身）。
+                ctx.DragSlider = id;
+                ctx.DragWindow = ctx.Current;
+                ctx.MouseConsumed = true;
+
+                float localX = Input.mousePosition.x + _dragOffsetX;
+                return Mathf.Clamp01((localX - track.x) / Mathf.Max(1f, track.width));
             }
 
             if (!interactive || ctx.MouseConsumed || e == null) return -1f;
             if (e.type != EventType.MouseDown || e.button != 0 || !hitArea.Contains(mouse)) return -1f;
 
+            _dragId = id;
+            _dragStartFrame = Time.frameCount;
+            _dragOffsetX = mouse.x - Input.mousePosition.x;
             ctx.DragSlider = id;
             ctx.DragWindow = ctx.Current;
             ctx.MouseConsumed = true;

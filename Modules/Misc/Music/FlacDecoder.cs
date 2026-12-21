@@ -148,9 +148,16 @@ namespace Live.Modules.Misc.Music
         internal static FlacAudio DecodeFile(string path, bool wantSamples, bool verifyMd5,
             Func<bool> cancel)
         {
+            return DecodeFile(path, wantSamples, verifyMd5, cancel, 0L);
+        }
+
+        /// <summary>startFrame：只保留目标帧之后的 PCM（仍完整解码并校验 MD5），用于 FLAC 跳转。</summary>
+        internal static FlacAudio DecodeFile(string path, bool wantSamples, bool verifyMd5,
+            Func<bool> cancel, long startFrame)
+        {
             long started = Stopwatch.GetTimestamp();
             byte[] data = File.ReadAllBytes(path);
-            FlacAudio audio = Decode(data, wantSamples, verifyMd5, cancel);
+            FlacAudio audio = Decode(data, wantSamples, verifyMd5, cancel, startFrame);
             audio.FileBytes = data.Length;
             audio.DecodeMilliseconds = (long)((Stopwatch.GetTimestamp() - started) * 1000.0
                                                / Stopwatch.Frequency);
@@ -159,12 +166,19 @@ namespace Live.Modules.Misc.Music
 
         internal static FlacAudio Decode(byte[] data, bool wantSamples, bool verifyMd5)
         {
-            return Decode(data, wantSamples, verifyMd5, null);
+            return Decode(data, wantSamples, verifyMd5, null, 0L);
         }
 
         internal static FlacAudio Decode(byte[] data, bool wantSamples, bool verifyMd5,
             Func<bool> cancel)
         {
+            return Decode(data, wantSamples, verifyMd5, cancel, 0L);
+        }
+
+        internal static FlacAudio Decode(byte[] data, bool wantSamples, bool verifyMd5,
+            Func<bool> cancel, long startFrame)
+        {
+            if (startFrame < 0) startFrame = 0;
             if (data == null || data.Length < 4) throw new FlacException("file too small");
 
             int start = SkipId3(data);
@@ -215,8 +229,9 @@ namespace Live.Modules.Misc.Music
             int sampleAt = 0;
             if (wantSamples)
             {
-                if (totalSamples > 0 && totalSamples <= int.MaxValue / channels)
-                    samples = new float[(int)(totalSamples * channels)];
+                long keepSamples = totalSamples > 0 ? Math.Max(0L, totalSamples - startFrame) : 0L;
+                if (totalSamples > 0 && keepSamples <= int.MaxValue / channels)
+                    samples = new float[(int)(keepSamples * channels)];
                 else
                     grow = new List<float>();
             }
@@ -275,8 +290,10 @@ namespace Live.Modules.Misc.Music
 
                 if (samples != null || grow != null)
                 {
+                    long skip = startFrame > decodedFrames ? startFrame - decodedFrames : 0L;
+                    int copyFrom = skip >= blockSize ? blockSize : (int)skip;
                     float scale = 1f / (float)(1L << (frameBps - 1));
-                    for (int i = 0; i < blockSize; i++)
+                    for (int i = copyFrom; i < blockSize; i++)
                         for (int ch = 0; ch < channels; ch++)
                         {
                             float value = channelData[ch][i] * scale;

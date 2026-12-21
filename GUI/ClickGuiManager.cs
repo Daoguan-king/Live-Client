@@ -51,6 +51,19 @@ namespace Live.GUI
         private ConfigEntry<int> _openKeyEntry;
         private KeyCode _openKey = KeyCode.RightShift;
 
+        // 初次启动提示（[LiveGUI] FirstRunNotice，默认 false）：false/缺失时显示模态提示，确认后写 true 并保存。
+        private ConfigEntry<bool> _firstRunNoticeEntry;
+        private bool _firstRunNoticePending;
+        private bool _welcomeChecked;
+
+        // 界面设置窗口的「模块调试」浮动窗口（内存状态，不持久化）。
+        private ModuleDebugWindow _moduleDebug;
+
+        // 版本小字 5 连击 → 彩虹模式（1.5 秒窗口内计时，运行期状态）。
+        private int _versionClickCount;
+        private float _versionLastClickTime = -10f;
+        private int _versionClickFrame = -1;
+
         private SliderSetting _scaleSetting;
         private SliderSetting _opacitySetting;
         private ColorSetting _accentSetting;
@@ -87,6 +100,7 @@ namespace Live.GUI
             if (_config != null)
                 _openKeyEntry = _config.Bind(Section, "OpenKey", (int)KeyCode.RightShift, "ClickGUI 开关键（KeyCode 整数）");
 
+            _moduleDebug = new ModuleDebugWindow();
             BindAppearance();
 
             BuildWindows();
@@ -94,8 +108,11 @@ namespace Live.GUI
 
         public bool Visible { get; private set; }
 
-        /// <summary>true 时 Plugin.Update() 跳过模块快捷键派发（键位捕获/文本或滑条数值编辑期间）。</summary>
-        public bool CapturingKey => _ctx.Capture != CaptureKind.None || _ctx.EditTarget != null;
+        /// <summary>
+        /// true 时 Plugin.Update() 跳过模块快捷键派发：键位捕获/文本或滑条数值编辑期间，
+        /// 以及初次启动的模态提示显示期间（按键不穿透到模块热键）。
+        /// </summary>
+        public bool CapturingKey => (Visible && _firstRunNoticePending) || _ctx.Capture != CaptureKind.None || _ctx.EditTarget != null;
 
         /// <summary>
         /// 正在编辑的文本框处于「Ctrl+A 全选」状态：下一次输入/退格整体替换缓冲区，
@@ -130,6 +147,7 @@ namespace Live.GUI
             _ctx.MouseTarget = null;
             _pendingTop = null;
             for (int i = 0; i < _windows.Count; i++) _windows[i].ReleaseDrag(); // 拖拽中途关闭时收不到 MouseUp，必须主动解锁
+            if (_moduleDebug != null) _moduleDebug.ReleaseDrag();
             SaveState();
             RestoreCursor();
         }

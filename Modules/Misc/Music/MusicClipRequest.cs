@@ -38,6 +38,7 @@ namespace Live.Modules.Misc.Music
         internal long EstimatedPcmBytes;
         internal long MemoryLimitBytes;
         internal bool MemoryLimited;
+        internal long StartFrame;
 
         private readonly Stopwatch _wall = Stopwatch.StartNew();
         private readonly bool _debug;
@@ -64,23 +65,43 @@ namespace Live.Modules.Misc.Music
         internal static MusicClipRequest Begin(string filePath, bool debug,
             long memoryLimitBytes, long residentPcmBytes)
         {
+            return Begin(filePath, debug, memoryLimitBytes, residentPcmBytes, 0L);
+        }
+
+        /// <summary>startFrame 只对 FLAC 生效：从该帧开始保留 PCM（用于 FLAC 跳转）。</summary>
+        internal static MusicClipRequest Begin(string filePath, bool debug,
+            long memoryLimitBytes, long residentPcmBytes, long startFrame)
+        {
             MusicClipRequest request = new MusicClipRequest(filePath, debug);
             if (IsFlac(filePath))
             {
                 request.Source = "flac";
                 request.MemoryLimitBytes = memoryLimitBytes;
+                request.StartFrame = startFrame > 0 ? startFrame : 0;
 
                 FlacInfo info;
                 string probeError;
                 if (FlacDecoder.TryProbeFile(filePath, out info, out probeError))
                 {
-                    request.EstimatedPcmBytes = info.EstimatedPcmBytes;
-                    if (memoryLimitBytes > 0 && info.EstimatedPcmBytes > 0
-                        && info.EstimatedPcmBytes + residentPcmBytes > memoryLimitBytes)
+                    if (info.TotalSamples > 0 && request.StartFrame >= info.TotalSamples)
+                    {
+                        request.Done = true;
+                        request.Error = "FLAC seek frame past end: " + request.StartFrame;
+                        return request;
+                    }
+
+                    long keepSamples = info.TotalSamples > 0
+                        ? Math.Max(0L, info.TotalSamples - request.StartFrame)
+                        : 0L;
+                    request.EstimatedPcmBytes = info.TotalSamples > 0
+                        ? keepSamples * info.Channels * 4L
+                        : info.EstimatedPcmBytes;
+                    if (memoryLimitBytes > 0 && request.EstimatedPcmBytes > 0
+                        && request.EstimatedPcmBytes + residentPcmBytes > memoryLimitBytes)
                     {
                         request.Done = true;
                         request.MemoryLimited = true;
-                        request.Error = "FLAC PCM estimate " + ToMb(info.EstimatedPcmBytes)
+                        request.Error = "FLAC PCM estimate " + ToMb(request.EstimatedPcmBytes)
                                          + " MB + resident " + ToMb(residentPcmBytes)
                                          + " MB > limit " + ToMb(memoryLimitBytes) + " MB";
                         return request;
@@ -278,7 +299,7 @@ namespace Live.Modules.Misc.Music
         {
             try
             {
-                _flac = FlacDecoder.DecodeFile(Path, true, true, () => _cancel);
+                _flac = FlacDecoder.DecodeFile(Path, true, true, () => _cancel, StartFrame);
             }
             catch (Exception exception)
             {
@@ -338,7 +359,7 @@ namespace Live.Modules.Misc.Music
                 + "ms decode=" + DecodeMs + "ms create=" + CreateMs + "ms upload=" + UploadMs
                 + "ms bytes=" + FileBytes + " stream=" + (StreamInfo ?? "n/a")
                 + " pollFrame=" + PollFrameMs + "ms pcmEst=" + ToMb(EstimatedPcmBytes)
-                + "MB path=" + Path;
+                + "MB startFrame=" + StartFrame + " path=" + Path;
         }
     }
 }

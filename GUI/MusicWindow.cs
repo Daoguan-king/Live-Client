@@ -45,7 +45,15 @@ namespace Live.GUI
         private Vector2 _grab;
 
         private bool _dragVolume;
+        private bool _dragSeek;
+        private float _seekPreview;
         private int _scroll;
+
+        // 拖拽（窗口 / 音量 / 进度）开始的那一帧：同帧内不判「已松手」，保护极快的点按。
+        // 续拖不押在 EventType.MouseDrag / MouseUp 上（本游戏里这两个事件不可靠，见 SettingsPopup.Slider）：
+        // 每个 OnGUI 趟用 Input.GetMouseButton(0) 判断是否还按着、用 Pointer()（Input.mousePosition 换算）
+        // 取当前指针位置，松手（MouseUp 事件或轮询到已松开）时收尾。同一时刻只会有一个拖拽在进行。
+        private int _dragStartFrame = -1;
 
         private bool _closeGuiPending;
         private bool _errorLogged;
@@ -59,11 +67,15 @@ namespace Live.GUI
             internal Rect Status;
             internal Rect Lyric;
             internal Rect LyricInfo;
+            internal Rect ProgressLabel;
+            internal Rect ProgressTrack;
+            internal Rect ProgressValue;
             internal Rect List;
             internal Rect Prev;
             internal Rect Play;
             internal Rect Next;
             internal Rect Loop;
+            internal Rect Shuffle;
             internal Rect Refresh;
             internal Rect VolumeLabel;
             internal Rect VolumeTrack;
@@ -97,6 +109,8 @@ namespace Live.GUI
                 _open = true;
                 _dragging = false;
                 _dragVolume = false;
+                _dragSeek = false;
+                _dragStartFrame = -1;
                 _scroll = Mathf.Max(0, _module.CurrentIndex - ListRows / 2);
                 HudLayer.Register(this);
                 HudLayer.RequestInput(this);
@@ -117,6 +131,8 @@ namespace Live.GUI
             _open = false;
             _dragging = false;
             _dragVolume = false;
+            _dragSeek = false;
+            _dragStartFrame = -1;
             _closeGuiPending = false;
 
             HudLayer.Unregister(this);
@@ -177,10 +193,10 @@ namespace Live.GUI
         {
             get
             {
-                // 与 ComputeRects 完全同一组量：TitleBar + pad(2 行) + pad(2 行) + pad(8 行) + pad(按钮) + pad(音量行)。
+                // 与 ComputeRects 完全同一组量：TitleBar + pad(2 行) + pad(2 行) + pad(进度行) + pad(8 行) + pad(按钮) + pad(音量行)。
                 return Theme.TitleBarHeight
-                     + Theme.SettingPad * 5f
-                     + Theme.OptionRowHeight * (2f + 2f + ListRows + 1f)
+                     + Theme.SettingPad * 6f
+                     + Theme.OptionRowHeight * (2f + 2f + 1f + ListRows + 1f)
                      + Theme.ButtonHeight
                      + Theme.Padding;
             }
@@ -217,17 +233,29 @@ namespace Live.GUI
             r.Lyric = new Rect(left, lyricTop, inner, row);
             r.LyricInfo = new Rect(left, lyricTop + row, inner, row);
 
-            float listTop = lyricTop + row * 2f + pad;
+            float progressTop = lyricTop + row * 2f + pad;
+            float progressLabelWidth = Mathf.Min(inner * 0.42f, 180f * Theme.Scale);
+            float progressValueWidth = 96f * Theme.Scale;
+            float progressTrackHeight = Mathf.Max(2f, Theme.ScrollTrackWidth * 1.5f);
+            r.ProgressLabel = new Rect(left, progressTop, progressLabelWidth, row);
+            r.ProgressValue = new Rect(left + inner - progressValueWidth, progressTop, progressValueWidth, row);
+            r.ProgressTrack = new Rect(r.ProgressLabel.xMax + pad,
+                progressTop + (row - progressTrackHeight) * 0.5f,
+                Mathf.Max(1f, r.ProgressValue.x - pad - (r.ProgressLabel.xMax + pad)),
+                progressTrackHeight);
+
+            float listTop = progressTop + row + pad;
             r.List = new Rect(left, listTop, inner, row * ListRows);
 
             float buttonsTop = listTop + row * ListRows + pad;
             float gap = pad;
-            float buttonWidth = Mathf.Max(1f, (inner - gap * 4f) / 5f);
+            float buttonWidth = Mathf.Max(1f, (inner - gap * 5f) / 6f);
             r.Prev = new Rect(left, buttonsTop, buttonWidth, button);
             r.Play = new Rect(left + (buttonWidth + gap), buttonsTop, buttonWidth, button);
             r.Next = new Rect(left + (buttonWidth + gap) * 2f, buttonsTop, buttonWidth, button);
             r.Loop = new Rect(left + (buttonWidth + gap) * 3f, buttonsTop, buttonWidth, button);
-            r.Refresh = new Rect(left + (buttonWidth + gap) * 4f, buttonsTop, buttonWidth, button);
+            r.Shuffle = new Rect(left + (buttonWidth + gap) * 4f, buttonsTop, buttonWidth, button);
+            r.Refresh = new Rect(left + (buttonWidth + gap) * 5f, buttonsTop, buttonWidth, button);
 
             float volumeTop = buttonsTop + button + pad;
             float labelWidth = Mathf.Min(inner * 0.3f, 70f * Theme.Scale);
@@ -265,6 +293,7 @@ namespace Live.GUI
 
             PaintInfo(r);
             PaintLyrics(r);
+            PaintProgress(r);
             PaintList(r);
             PaintControls(r);
             PaintVolume(r);
@@ -375,7 +404,72 @@ namespace Live.GUI
             if (Button(r.Play, play, _module.IsStarted && !_module.IsPaused)) _module.TogglePlayPause();
             if (Button(r.Next, L.K("music_next"))) _module.PlayNext();
             if (Button(r.Loop, L.K("music_loop"), _module.LoopEnabled)) _module.ToggleLoop();
+            if (Button(r.Shuffle, L.K("music_shuffle"), _module.ShuffleEnabled)) _module.ToggleShuffle();
             if (Button(r.Refresh, L.K("music_refresh"))) _module.Rescan();
+        }
+
+        private void PaintProgress(Rects r)
+        {
+            float duration = _module.Duration;
+            bool canSeek = _module.SeekAvailable;
+            float position = _dragSeek ? _seekPreview : _module.Position;
+            float t = duration > 0.01f ? Mathf.Clamp01(position / duration) : 0f;
+
+            string label = _module.SeekBlocked ? L.K("music_seek_unavailable") : L.K("music_progress");
+            GD.TextScrolled(r.ProgressLabel, label, GuiStyles.Left,
+                _module.SeekBlocked ? Theme.Disabled : Theme.TextDim, "Music/progress/label", false);
+
+            GD.Fill(r.ProgressTrack, Theme.WithAlpha(Color.black, 0.55f));
+            bool active = canSeek || _dragSeek;
+            GD.Fill(new Rect(r.ProgressTrack.x, r.ProgressTrack.y, r.ProgressTrack.width * t,
+                    r.ProgressTrack.height), Theme.WithAlpha(active ? Theme.Accent : Theme.Disabled, 0.85f));
+
+            float knob = Mathf.Max(2f, Theme.ScrollTrackWidth);
+            if (active || t > 0f)
+                GD.Fill(new Rect(r.ProgressTrack.x + r.ProgressTrack.width * t - knob * 0.5f,
+                        r.ProgressTrack.y - r.ProgressTrack.height * 0.4f, knob, r.ProgressTrack.height * 1.8f),
+                    active ? Color.white : Theme.Disabled);
+
+            string value = FormatTime(position) + " / " + FormatTime(duration);
+            GD.Text(r.ProgressValue, value, GuiStyles.Right, active ? Theme.Text : Theme.Disabled);
+
+            if (canSeek || _dragSeek) HandleSeekDrag(r.ProgressTrack);
+        }
+
+        private void HandleSeekDrag(Rect track)
+        {
+            Event current = Event.current;
+            if (current == null) return;
+
+            if (_dragSeek)
+            {
+                // 续拖 / 松手不认 MouseDrag / MouseUp 事件（理由见字段 _dragStartFrame 的注释）：
+                // 按住与否看 Input，位置取 Pointer()；松手时（MouseUp 事件或轮询到已松开）才真正 SeekTo。
+                bool released = current.type == EventType.MouseUp
+                    || (Time.frameCount != _dragStartFrame && !Input.GetMouseButton(0));
+                _seekPreview = Mathf.Clamp01((Pointer().x - track.x) / Mathf.Max(1f, track.width)) * _module.Duration;
+                if (released)
+                {
+                    _dragSeek = false;
+                    _dragStartFrame = -1;
+                    _module.SeekTo(_seekPreview);
+                    if (current.type == EventType.MouseUp) current.Use();
+                    return;
+                }
+                if (current.type == EventType.MouseDrag || current.type == EventType.MouseDown) current.Use();
+                return;
+            }
+
+            if (current.type != EventType.MouseDown || current.button != 0) return;
+            Rect hit = new Rect(track.x, track.y - track.height, track.width, track.height * 3f);
+            if (!hit.Contains(_mouse)) return;
+
+            if (_clickFrame == Time.frameCount) return;
+            _dragSeek = true;
+            _dragStartFrame = Time.frameCount;
+            _seekPreview = Mathf.Clamp01((Pointer().x - track.x) / Mathf.Max(1f, track.width)) * _module.Duration;
+            _clickFrame = Time.frameCount;
+            current.Use();
         }
 
         private void PaintVolume(Rects r)
@@ -510,6 +604,13 @@ namespace Live.GUI
 
         // ───────────────────────────── 输入 ─────────────────────────────
 
+        /// <summary>当前指针（GUI 坐标：原点左上、y 向下），由 Input.mousePosition 换算；与 Event.current.mousePosition 同量纲。</summary>
+        private static Vector2 Pointer()
+        {
+            Vector3 p = Input.mousePosition;
+            return new Vector2(p.x, Screen.height - p.y);
+        }
+
         private bool Clicked(Rect area)
         {
             Event current = Event.current;
@@ -528,16 +629,16 @@ namespace Live.GUI
 
             if (_dragVolume)
             {
-                if (current.type == EventType.MouseUp)
+                // 续拖 / 松手不认 MouseDrag / MouseUp 事件（理由见字段 _dragStartFrame 的注释）：
+                // 按住与否看 Input，位置取 Pointer()（指针移出窗口也继续跟随）。
+                if (current.type == EventType.MouseUp || (Time.frameCount != _dragStartFrame && !Input.GetMouseButton(0)))
                 {
                     _dragVolume = false;
+                    _dragStartFrame = -1;
                     return;
                 }
-                if (current.type == EventType.MouseDrag || current.type == EventType.MouseDown)
-                {
-                    _module.SetVolume(Mathf.Clamp01((_mouse.x - track.x) / Mathf.Max(1f, track.width)));
-                    current.Use();
-                }
+                _module.SetVolume(Mathf.Clamp01((Pointer().x - track.x) / Mathf.Max(1f, track.width)));
+                if (current.type == EventType.MouseDrag || current.type == EventType.MouseDown) current.Use();
                 return;
             }
 
@@ -547,7 +648,8 @@ namespace Live.GUI
             if (!hit.Contains(_mouse)) return;
 
             _dragVolume = true;
-            _module.SetVolume(Mathf.Clamp01((_mouse.x - track.x) / Mathf.Max(1f, track.width)));
+            _dragStartFrame = Time.frameCount;
+            _module.SetVolume(Mathf.Clamp01((Pointer().x - track.x) / Mathf.Max(1f, track.width)));
             current.Use();
         }
 
@@ -558,18 +660,19 @@ namespace Live.GUI
 
             if (_dragging)
             {
-                if (current.type == EventType.MouseDrag || current.type == EventType.MouseDown)
-                {
-                    _x = _mouse.x - _grab.x;
-                    _y = _mouse.y - _grab.y;
-                    current.Use();
-                }
-                else if (current.type == EventType.MouseUp)
+                // 续拖 / 松手不认 MouseDrag / MouseUp 事件（理由见字段 _dragStartFrame 的注释）。
+                if (current.type == EventType.MouseUp || (Time.frameCount != _dragStartFrame && !Input.GetMouseButton(0)))
                 {
                     _dragging = false;
+                    _dragStartFrame = -1;
                     _dirty = true;
                     SaveConfig();
+                    return;
                 }
+                Vector2 pointer = Pointer();
+                _x = pointer.x - _grab.x;
+                _y = pointer.y - _grab.y;
+                if (current.type == EventType.MouseDrag || current.type == EventType.MouseDown) current.Use();
                 return;
             }
 
@@ -578,7 +681,8 @@ namespace Live.GUI
             if (!r.Title.Contains(_mouse)) return;
 
             _dragging = true;
-            _grab = _mouse - new Vector2(_x, _y);
+            _dragStartFrame = Time.frameCount;
+            _grab = Pointer() - new Vector2(_x, _y);
             current.Use();
         }
 

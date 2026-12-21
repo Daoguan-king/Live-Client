@@ -159,6 +159,7 @@ namespace Live.GUI
 
         private bool _dragging;
         private Vector2 _grab;
+        private int _dragStartFrame = -1;
         private List<ModuleBase> _modules;
         private int _stamp = -1;
 
@@ -363,6 +364,14 @@ namespace Live.GUI
         internal void ReleaseDrag()
         {
             _dragging = false;
+            _dragStartFrame = -1;
+        }
+
+        /// <summary>当前指针（GUI 坐标：原点左上、y 向下），由 Input.mousePosition 换算；与 Event.current.mousePosition 同量纲。</summary>
+        private static Vector2 Pointer()
+        {
+            Vector3 p = Input.mousePosition;
+            return new Vector2(p.x, Screen.height - p.y);
         }
 
         private void HandleEvents(GuiContext ctx, bool interactive, Rect titleRect, Rect arrowHit, Rect bodyRect)
@@ -372,16 +381,20 @@ namespace Live.GUI
 
             if (_dragging)
             {
-                if (type == EventType.MouseDrag && e.button == 0)
-                {
-                    X = ctx.Mouse.x - _grab.x;
-                    Y = ctx.Mouse.y - _grab.y;
-                    ClampPosition();
-                    ctx.MouseConsumed = true;
-                }
-                else if (type == EventType.MouseUp)
+                // 标题栏拖拽同样不押在 MouseDrag / MouseUp 事件上（理由见 SettingsPopup.Slider）：
+                // 是否还按着只看 Input.GetMouseButton(0)，位置取 Input.mousePosition；按键松开那一趟收尾。
+                // 起点那一帧不判「已松手」：极快的点按（按下与松开同一帧）不该被当成松手而丢掉这次拖拽的开始。
+                if (type == EventType.MouseUp || (Time.frameCount != _dragStartFrame && !Input.GetMouseButton(0)))
                 {
                     _dragging = false;
+                }
+                else
+                {
+                    Vector2 pointer = Pointer();
+                    X = pointer.x - _grab.x;
+                    Y = pointer.y - _grab.y;
+                    ClampPosition();
+                    ctx.MouseConsumed = true;
                 }
             }
 
@@ -398,7 +411,9 @@ namespace Live.GUI
                 else
                 {
                     _dragging = true;
-                    _grab = ctx.Mouse - new Vector2(X, Y);
+                    _dragStartFrame = Time.frameCount;
+                    // 抓取偏移与续拖用同一个坐标源（Input 换算），避免首帧因两种鼠标源取整差跳一下。
+                    _grab = Pointer() - new Vector2(X, Y);
                 }
                 return;
             }

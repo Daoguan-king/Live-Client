@@ -179,6 +179,12 @@ namespace Live.GUI
         private bool _dragging;
         private Vector2 _grab;
 
+        // 拖拽（窗口 / 滑条）开始的那一帧：同帧内不判「已松手」，保护极快的点按。
+        // 续拖不押在 EventType.MouseDrag / MouseUp 上（本游戏里这两个事件不可靠，见 SettingsPopup.Slider）：
+        // 每个 OnGUI 趟用 Input.GetMouseButton(0) 判断是否还按着，位置取本趟的 _mouse（已由 Input.mousePosition 刷新），
+        // 松手（MouseUp 事件或轮询到已松开）时收尾。同一时刻只会有一个拖拽在进行。
+        private int _dragStartFrame = -1;
+
         private float _scroll;
         private float _contentHeight;
 
@@ -224,6 +230,7 @@ namespace Live.GUI
                 _scroll = 0f;
                 _dragRow = null;
                 _dragging = false;
+                _dragStartFrame = -1;
                 _rowsBody = null;          // 下次绘制重建行（换局/读档后 Limb 实例会变）
                 _rowsLimbCount = -1;
                 _rowsLimbFirst = null;
@@ -254,6 +261,7 @@ namespace Live.GUI
             _open = false;
             _dragRow = null;
             _dragging = false;
+            _dragStartFrame = -1;
             _closeGuiPending = false;
             ReleaseHolds();          // 关窗即停止保持：不在玩家看不见的时候继续改身体
             HudLayer.Unregister(this);
@@ -536,17 +544,17 @@ namespace Live.GUI
 
             if (_dragRow != null && _dragRow == row.Key)
             {
-                if (e.type == EventType.MouseUp)
+                // 续拖 / 松手不认 MouseDrag / MouseUp 事件（理由见字段 _dragStartFrame 的注释）：
+                // 按住与否看 Input，位置取本趟的 local（local 由每趟刷新过的 _mouse 换算，指针移出窗口也继续跟随）。
+                if (e.type == EventType.MouseUp || (Time.frameCount != _dragStartFrame && !Input.GetMouseButton(0)))
                 {
                     _dragRow = null;
+                    _dragStartFrame = -1;
                     return;
                 }
 
-                if (e.type == EventType.MouseDrag || e.type == EventType.MouseDown)
-                {
-                    SetPendingFromMouse(row, track, local.x);
-                    e.Use();
-                }
+                SetPendingFromMouse(row, track, local.x);
+                if (e.type == EventType.MouseDrag || e.type == EventType.MouseDown) e.Use();
                 return;
             }
 
@@ -558,6 +566,7 @@ namespace Live.GUI
 
             _clickFrame = Time.frameCount;
             _dragRow = row.Key;
+            _dragStartFrame = Time.frameCount;
             SetPendingFromMouse(row, track, local.x);
             e.Use();
         }
@@ -1559,17 +1568,19 @@ namespace Live.GUI
 
             if (_dragging)
             {
-                if (e.type == EventType.MouseDrag && e.button == 0)
-                {
-                    _x = _mouse.x - _grab.x;
-                    _y = _mouse.y - _grab.y;
-                    ClampPosition();
-                    e.Use();
-                }
-                else if (e.type == EventType.MouseUp)
+                // 续拖 / 松手不认 MouseDrag / MouseUp 事件（理由见字段 _dragStartFrame 的注释）：
+                // 按住与否看 Input，位置取本趟的 _mouse（已由 Input.mousePosition 刷新）。
+                if (e.type == EventType.MouseUp || (Time.frameCount != _dragStartFrame && !Input.GetMouseButton(0)))
                 {
                     _dragging = false;
+                    _dragStartFrame = -1;
+                    return;
                 }
+
+                _x = _mouse.x - _grab.x;
+                _y = _mouse.y - _grab.y;
+                ClampPosition();
+                if (e.type == EventType.MouseDrag || e.type == EventType.MouseDown) e.Use();
                 return;
             }
 
@@ -1579,6 +1590,7 @@ namespace Live.GUI
 
             _clickFrame = Time.frameCount;
             _dragging = true;
+            _dragStartFrame = Time.frameCount;
             _grab = _mouse - new Vector2(_x, _y);
             e.Use();
         }

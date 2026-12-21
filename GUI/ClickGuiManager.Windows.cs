@@ -115,7 +115,7 @@ namespace Live.GUI
                 Theme.Scale, Theme.MinScale, Theme.MaxScale, 2, "x");
             _opacitySetting = new SliderSetting("Opacity", L.K("opacity"),
                 Theme.Opacity, Theme.MinOpacity, Theme.MaxOpacity, 2);
-            _accentSetting = new ColorSetting("Accent", L.K("accent"), Theme.Accent);
+            _accentSetting = new ColorSetting("Accent", L.K("accent"), Theme.UserAccent);
             _languageEntry = LivePlugin.LanguageEntry;
             _languageSetting = new EnumSetting("Language", L.K("language"),
                 new[] { "中文", "English" });
@@ -138,6 +138,8 @@ namespace Live.GUI
             return new[]
             {
                 new GuiAction(() => L.K("debug"), DebugPanel.Toggle),
+                new GuiAction(() => L.K("moduledebug_title"), () => _moduleDebug.Toggle()),
+                new GuiAction(() => L.K("ime_test"), ImeTestWindow.Toggle),
                 new GuiAction(() => L.K("reset_window_positions"), ResetWindowPositions),
                 new GuiAction(() => L.K("collapse_all"), () => SetCollapsedAll(true)),
                 new GuiAction(() => L.K("expand_all"), () => SetCollapsedAll(false))
