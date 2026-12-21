@@ -1,6 +1,6 @@
 # Live 模块总表
 
-共 **78** 个模块，按 GUI 分类排列（战斗 / 玩家 / 医疗 / 移动 / 视觉 / 世界 / 杂项 / 宏，八个分类）。GUI 用 `R-SHIFT` 开关；模块行右侧方块点击即开关。
+共 **80** 个模块，按 GUI 分类排列（战斗 / 玩家 / 医疗 / 移动 / 视觉 / 世界 / 杂项 / 宏，八个分类）。GUI 用 `R-SHIFT` 开关；模块行右侧方块点击即开关。
 
 生成方式：从 Live/Modules/**/*.cs 的 Name/DisplayName/Description 反射元数据抽取。
 
@@ -88,7 +88,7 @@
 | 轨迹预测 | `Trajectories` | 拿枪时与真实弹道同源：起点 = `GunScript.barrel.transform.position`（游戏 `Fire` 里的 `pos`），方向 = `(transform.right + transform.up * Random.Range(-1,1) * verticalSpread) * sign`，终点 = 沿该方向第一处 Ground 命中；霰弹枪按 `atan(verticalSpread)` 画半圆散射扇形（两条边线就是 rand=∓1 的那两颗弹丸），颜色可配。手持可投掷物时用游戏自己的 `Body.ThrowVelocity` + `Physics2D.gravity` 做欧拉积分（步长取 `Time.fixedDeltaTime`，限制 0.0001–0.05s）——弧线随按住时间变远、落点画圈，可继续 1–4 段反弹（每段衰减）。起点用手持物品自身的 `transform.position`（槽锚点在身体中心偏下，用它会让整条弧线看起来偏上），碰撞层含 Ground/Wall/BlockGround/BuildingHit；枪械与空手仍是直线射线。 |
 | 杀意感知 | `KillSense` | 默认**关**：把陷阱真实的攻击判定范围画出来，而不是凭感觉画个圈。钟乳石/冰锥/碎颅者 = 向下 40m 射线（`StalactiteDropper`，`DropReach`）；尖刺 `SpikeStabberScript` = 向上 6m；炮塔 = 200m 且被 Ground 层截断；顶置炮塔沿 `-lowerGun.up` 实时跟着炮管转；枪雷 = 1m 扳机 + 200m 弹道；地雷 = 12m 爆炸圆；音波炮 = 径向 + 视线（不是扇形）；辐射 = 按 `radAtZero` 反解出剂量 0.1 的等剂量半径（`R = sqrt(max(1, radAtZero/0.1))/0.3`；辐射桶约 21.7m、废燃料约 25.8m），画**真实圆环 + 圆心十字 + 半径读数**——正交相机 size 5 只有 10m 视口高，20m 以上的圈整圈常在屏外，十字保证源头可见、数字给出尺度；发现路径除陷阱层与水晶层外还直接扫场景里的 `RadioactiveObject`（水晶的辐射是运行时挂的组件，按组件类型扫才不会漏）。不画的：BearTrap/FanTrap/Sawblade/LaserDrone/Coil/活塞/弹跳板/BarbedFence/GroundGlass/Geyser/GrabberPlant（脚本内没有距离字段）。 |
 
-## 世界（11）
+## 世界（13）
 
 | 显示名 | 类 | 说明 |
 | --- | --- | --- |
@@ -103,6 +103,8 @@
 | 寻路 | Baritone | 2D 网格 A*：中键呼出快速导航（底部 / 顶部 / 物品 / 生物 / XY / 停止），终端也接受 #goto x y、#top、#bottom、#item 名字、#entity 名字、#stop、#help。只算路与绘制，不替你移动。世界侧用物理采样（Physics2D.OverlapBox 打 Ground 层，按格缓存）判断放得下 / 站得住 / 有藤蔓 / 有水；玩家碰撞箱取运行期 col.size（蹲伏高 = 高 × 0.5），起点格是脚底所在格。跳跃上限用能量法 v²/(2g)×0.9 从 actualJumpSpeed 与 rb.gravityScale 反推，不信设置里的格数。搜索按每帧节点预算 2500 + 总节点 300000 + 2ms 时间片分帧推进，找不到完整路径时给 best-so-far 的部分路径（虚线）。玩家离开已规划路径后会自动按同一目标重算（默认开：普通 0.4s 冷却，上次无解则 3s），搜索进入终态时弹一条「找到 / 部分 / 无路径」提示；中键热键默认 F9：K 会同时呼出游戏自带的「部位选择轮盘」并把面板挤掉（实机确认），所以默认避开 K；热键被绑成 None 时退化成 Mouse2。三轮补充：顶部/底部改成「整行」目标（GoalRow，行内任意一格站得住就算到达，行是往里扫出来的可站行），不再锁玩家所在列的一个点；起点格放不下或站不住时自动吸附到 8 格内最近的可站格并记日志（站在空投箱这类非 Ground 物体上不再「展开 1 节点就失败」）；挖掘带固定惩罚（3 格挖边 80 代价 vs 绕行 15 格 15.3）并且可以整体调倍率，每格单价还按方块耐久（BlockInfo.health / 基准 60，夹 0.25–20 倍）折算，硬岩更贵、软土更便宜（权重滑条 0 = 回到每格同价）；水里新增「出水」边：水面那格是空气且站得住时，可以直接游上去爬上岸（以前水里 canJump 为假、游泳边只连液体，玩家会被困在水池里）；站在已挖开的洞里不再要求落脚才允许继续下挖（修「离空气还差一格就停」）；挖穿地板后如果下面是空洞，会直接落进去并接回走路（修掉「一挖就停不下来」）；挖开总量只提示不吞路径，超出上限时仍画虚线路径；一条路径最多挖开 12 格（设置可调，0 = 不限），超了整条作废并提示「需要挖开 N 格，超过上限」——防的是「盾构机式」一路挖到底；新增「最大横向跳跃距离」（1–8 格，默认 3）允许路径跨过空隙，起跳与落点都要站得住、空中不穿墙，跳不跳得过另说；危险源按半径 2 格标注（本格满额、邻圈半额，炮塔/地雷/辐射的实际影响范围大于一格），倍率滑条上限 40；新增「避开危险区域」（默认开，陷阱/敌对/尸体/岩浆按 4 倍系数加价，玩家脚下恒 0）；断崖处画淡色 ▲/▼ 提示爬升/落下（不保证安全）。二轮补充：物品/生物目标默认跟随同类（到达后自动改寻最近的未到过同类，半径 1–3 格，无候选则停止并提示）；路径按屏幕矩形裁剪后绘制（不再出现只画一小段），可挖方块额外画橙色框（默认关；开启后除水平掘进，还允许从地板往下挖、以及在已挖出的洞里继续向左右/向下掘进，落点按"挖开后的几何"算，因此是乐观边）；移动集新增贴墙下滑与蹬墙跳；面板自身的滚轮受「界面设置 · 滚轮反转」控制；面板底部有一行可直接输入 # 命令（游戏自带终端里输入 # 会被它自己的解析吃掉）。四轮补充：**岩浆与炽热方块默认禁行（硬闸门，不是加价）**——液体 id 6（magma）以及方块 36 heatedrock / 39 mantle 都被判成岩浆，只有打开「允许穿越岩浆」（默认关）才可通行，并按「岩浆代价倍率」（默认 20，1 = 与普通游泳同价）折算；水 / 血 / redsludge 仍是危险加价；跨隙跳可以飞越岩浆，但落点仍要过同一闸门；「挖开」不再把炽热方块当普通方块挖穿 |
 | 无视距离放置 | `NoPlaceLimit` | 废料 / 脚手架 / 攀爬绳这类 placeable 物品不再被硬编码的 5 单位落点卡住：接管 `Body::UseItemInHand`（只对玩家 + 手中 placeable），落点改用 `targetLookPos`，预览方块用 Postfix 跟到同一落点；不改 `WorldGeneration::SetBlock`，也不放行地形合法性（`GetBlock > 0` 仍然拒绝）。「含攀爬绳」开关默认开。 |
 | 存档修改器 | `SaveEditor` | 默认**关**，且**只在主菜单可用**：新版是**多存档槽**——`persistentDataPath` 下每个 `*.sv` 一个槽（GUID 文件名，无索引文件，按 `LastWriteTime` 倒序枚举；读档成功即删除该槽文件），文件格式仍是 gzip + JSON + ASCII，压缩/解压走游戏自己的 `SaveSystem.Zip/Unzip`。**七个页签**：**存档槽**（第一步选槽 → 身体 36 项含技能 15 / 肢体 12×15 / 物品 4×N / 世界 2 项（`biome`、`totalTraveled`）/ 运行设置（`runSettings` **52 项**，含 `unchipped` 这类难度开关，外加 12 条局级标量）/ 配方（按 `Recipes.recipes` 下标与存档里的 `saved` 一一对应，实测 137 条，可勾选、可按「只看未制作」筛选）。写回前两道硬校验：`runSettings` 的**每项 `Item2` JSON 类型必须不变**（新版按名字查类型，条数会随版本增减——51 → 52，不再因条数变化误报），`saved` 的条数按读入时记下、改动不许越界；`items`/`itemComponents`、`limbs`/`limbComponents` 必须等长按序。`lastHappiness` 有意不开放（只校验它还在）。越界数值一律钳到游戏自己的范围并提示这次钳了几项，类型不符则整批拒绝。**每个槽各有一份自己的 `<槽>.bak`**：写回前自动备份，写完回读校验，不一致自动回滚；没有存档时给一句人话并把「写回」置灰，只有该槽有 `.bak` 时「还原备份」仍可用。游戏内禁用（判据：`HudLayer.InGame` 为假、world 不存在、没有玩家身体，排除暂停菜单）。非 ASCII 名字写成 üXXXX 转义。面板 `SaveEditorPanel` 挂在 HUD 层。 |
+| 时间控制器 | `Timer` | 默认**关**：「天堂制造」——改变时间流速。`speed` 滑条 0.1–25.0x（默认 1.0；上限 25x 就是游戏自己的 `UnconsciousFast` 档位，超过 5x 游戏自身会降载：刚体改静态/停模拟、流体音效静音、禁投掷与布娃娃等）；`freeze` 时间静止开关 + `freezeKey` 快捷键。后置补丁挂在游戏唯一的速度入口 `PlayerCamera.SetTimeScale`（以及地震时直接写 1 的 `WorldGeneration.Update`）；暂停 / 过场 / 死亡 / 世界生成中 / 没有世界时一概不动手；关闭模块或离开世界还原进入前的基准值。 |
+| 创世神 | `Terraform` | 默认**关**：「更高级的小木斧」——自由编辑地形。左键绘制、右键擦除；笔刷 1–16 格（圆/方）；模式：自由笔刷 / 直线 / 矩形填充；中键吸管取方块；Ctrl+Z 撤销、Ctrl+Y（或 Ctrl+Shift+Z）重做，最多 16 笔；每帧预算 `max_cells` 16–2048（默认 128），超出的排队逐帧排空不丢笔画。批量写盘（内点合并、脏 chunk 一次刷新），每格（含撤销/重做）写后让寻路缓存失效；坐标每帧现读 `Camera.main.ScreenToWorldPoint`，所以 Fov 放大/缩小后鼠标落点与预览仍准；绘制期间只抑制游戏鼠标攻击/用物品与拖拽，不拦键盘移动；**只在当前层有效、不随存档保存**（读档/换层按种子重生成）。 |
 
 ## 杂项（7）
 
@@ -113,14 +115,25 @@
 | 刷生物 | `SpawnCreature` | 万物皆可刷：左栏搜索 + 列表、右栏明细（可滚动）、耐久滑条 + 「添加」、已添加列表逐行 ✕ 删除，底部「到指针」/「确认」，窗口可拖拽、可拉尺寸、记位置。生成走 `Utils.Create(String)`，生物 id 就是预制体名（与游戏 `spawn` 命令同一约定），名单来自 `Resources.LoadAll("")` 按 `Body` / `BuildingEntity.animal` 过滤（当前实测 12 个预制体）——所以新版本多出来的生物不用改代码也会出现。刷物品复用同一个窗口（`PickerWindow`）。**设置弹层里同样只剩「打开面板」**：数量在面板里改、点「添加」时写回 `count`（旧键与默认值保留，作为面板的默认数量）。 |
 | 无视智力 | `IgnoreIntelligence` | 把玩家 `Skills.INT` 抬到设定值，绕过配方可见性/识别/阅读/撬锁等级等智力门槛；关闭时若游戏未自行改动则还原原值。开启期间**吞掉玩家本体的 INT 经验**（`Skills::AddExp` prefix）：钉住的等级再升级没有意义，而升级链在 41 级以上会溢出成死循环（见限制表）。另用 `UpdateExpBoundaries` postfix 修补已溢出的负阈值。 |
 | 查找 | `Search` | 按关键词在屏幕上高亮匹配的物品与生物（匹配合成标签、prefab 名、`ItemInfo.fullName`、`Item.id`、`Item.label`，并借 `LocaleAliases` 用 Lang 目录的双语对照做跨语言匹配，于是中文安装下输入 Ripped dressing / Bruise kit 也能命中；敌对实体走 `EntityCache.Hostiles`，所以搜「暗影爬行者」也能命中）；另有关注列表（分类 → 条目 → 加入/移出/清空，与矿透同一套选择器；类目含物品各分类 + 生物/实体 + 陷阱 + 容器 + 水晶），关注项不依赖关键词恒显示，也可以用「物品分类 → 物品」两级下拉直接选出目标；屏幕外目标画屏幕边缘三角箭头 + 距离（上限默认 8）。结果直接画在 HUD 上；目标选择走统一的 `PickerWindow` 面板（与刷物品/刷生物同一个：滚动条可拖、点轨道空白翻页，「数量」在耐久上方，窗口可拖拽/拉尺寸/记位置） |
-| 音响 | `SoundPlayer` | 本地音乐播放器（不再是「枚举游戏内置音效」）：支持 **wav / ogg / mp3 / FLAC**，曲库**递归**扫描 `%USERPROFILE%\Music\LiveMusic`（可改；实测 48 个顶层 + 39 个嵌套），播放器窗口 `MusicWindow` 可拖拽并记忆位置。**切歌预载**：下一首在当前曲目播放期间就备好（FLAC 在后台线程解码，`AudioClip.Create` 与分帧 `SetData` 回主线程按 4ms/帧预算推进），到点只做 clip 接管，不会切歌时卡一下。FLAC 用自带的纯 C# 解码器（Unity 原生 `AudioType` 没有 FLAC）：16/24-bit、44.1–192kHz、mono / stereo / 多声道，边解码边算 STREAMINFO 里的 PCM MD5 自校验，实测 202/202 个文件全部通过。歌词来源按优先级：同名 `.zh.lrc`/`.en.lrc` / `stem.json` → 通用 `.lrc` → **音频内嵌标签**（ID3v2.2/2.3/2.4 的 USLT、FLAC 的 LYRICS / UNSYNCEDLYRICS）——实测 849 首里 843 首靠内嵌标签出词，带时间轴的 587 首有 585 首能逐句。**「让角色说歌词」默认开**：每句只在当前行号变化时送进游戏自己的 `Body.talker.Talk(...)`，暂停 / 停止时 `Talker.Skip()` 收声；关掉后只画 HUD 字幕，不驱动说话音效与嘴型。角色昏迷 / 脑损伤 / 过场时通道不可用，降级为自绘字幕条并写明原因。「循环」是**单曲循环**，切歌只在播放位置到结尾时发生（失焦不跳歌）；`debug_timing` 开关（默认关）可输出一次切歌的耗时构成。LRC 支持一行多时间标签、`[offset:±ms]`、增强型逐字标签（剥样式保留整行），双语缺失时回退并标记。native 格式走 `DownloadHandlerAudioClip.streamAudio` 流式解码（边下边解，实测切歌 568ms → 26–46ms）；预载命中时切歌 0–2ms。FLAC 有内存闸门（默认开、300MB，可调 100–1000，0 = 不限），超过就跳过该文件并提示「文件过大」。 |
+| 音响 | `SoundPlayer` | 本地音乐播放器（不再是「枚举游戏内置音效」）：支持 **wav / ogg / mp3 / FLAC**，曲库**递归**扫描 `%USERPROFILE%\Music\LiveMusic`（可改；实测 48 个顶层 + 39 个嵌套），播放器窗口 `MusicWindow` 可拖拽并记忆位置。**切歌预载**：下一首在当前曲目播放期间就备好（FLAC 在后台线程解码，`AudioClip.Create` 与分帧 `SetData` 回主线程按 4ms/帧预算推进），到点只做 clip 接管，不会切歌时卡一下。FLAC 用自带的纯 C# 解码器（Unity 原生 `AudioType` 没有 FLAC）：16/24-bit、44.1–192kHz、mono / stereo / 多声道，边解码边算 STREAMINFO 里的 PCM MD5 自校验，实测 202/202 个文件全部通过。歌词来源按优先级：同名 `.zh.lrc`/`.en.lrc` / `stem.json` → 通用 `.lrc` → **音频内嵌标签**（ID3v2.2/2.3/2.4 的 USLT、FLAC 的 LYRICS / UNSYNCEDLYRICS）——实测 849 首里 843 首靠内嵌标签出词，带时间轴的 587 首有 585 首能逐句。**「让角色说歌词」默认开**：每句只在当前行号变化时送进游戏自己的 `Body.talker.Talk(...)`，暂停 / 停止时 `Talker.Skip()` 收声；关掉后只画 HUD 字幕，不驱动说话音效与嘴型。角色昏迷 / 脑损伤 / 过场时通道不可用，降级为自绘字幕条并写明原因。「循环」是**单曲循环**，切歌只在播放位置到结尾时发生（失焦不跳歌）；`debug_timing` 开关（默认关）可输出一次切歌的耗时构成。LRC 支持一行多时间标签、`[offset:±ms]`、增强型逐字标签（剥样式保留整行），双语缺失时回退并标记。native 格式走 `DownloadHandlerAudioClip.streamAudio` 流式解码（边下边解，实测切歌 568ms → 26–46ms）；预载命中时切歌 0–2ms。FLAC 有内存闸门（默认开、300MB，可调 100–1000，0 = 不限），超过就跳过该文件并提示「文件过大」。**随机播放** `shuffle`（模块设置与 MusicWindow 按钮都有；Fisher-Yates 每轮打乱、不立刻重复）；**游戏 BGM 独立音量** `game_bgm_volume` 0–100%（每帧缩放 `MusicManager` 的 `origVolume/droneVolume`，暂停 / 停止 / 禁用即还原）；**进度条**显示「当前 / 总时长」，可点击拖动 seek（native 流式在起播 2 帧内校验，不可 seek 就禁用并提示 `music_seek_unavailable`；FLAC 从目标帧重解尾段；歌词随 seek 同步）。 |
 | 矿透 | `Xray` | 按方块 id 列表（默认 `34,35`）在半径内高亮方块并画屏幕边缘箭头（箭头与「查找」共用 `HudArrow`）。数据源是游戏自己的 `WorldGeneration::GetBlock` + `BlockInfo`，0.5s 刷新，换图自动失效重扫；目标选择走统一的 `PickerWindow` 面板（与刷物品/刷生物同一个：滚动条可拖、点轨道空白翻页，「数量」在耐久上方，窗口可拖拽/拉尺寸/记位置） |
 
 ## 宏（1）
 
 | 显示名 | 类 | 说明 |
 | --- | --- | --- |
-| 宏 | `CustomRules` | 默认**开**：不写代码的宏——触发条件 15 种 + 动作 10 种，外加冷却、剂量、部位参数；规则存在 `BepInEx/config/Live/custom.json`，编辑器叫「宏编辑器」（`CustomRulesWindow`），带「立即测试」且改完即时生效。英文显示名 Macro；内部标识仍是 `Custom` / `CustomRules` / `custom.json`，所以旧配置与会话记录原样可用。 |
+| 宏 | `CustomRules` | 默认**开**：不写代码的宏——触发条件 15 种 + 动作 10 种，外加冷却、剂量、部位参数；规则存在 `BepInEx/config/Live/custom.json`，编辑器叫「宏编辑器」（`CustomRulesWindow`），带「立即测试」且改完即时生效。英文显示名 Macro；内部标识仍是 `Custom` / `CustomRules` / `custom.json`，所以旧配置与会话记录原样可用。动作「启动/禁用模块」的下拉显示模块的本地化 `DisplayName`（与主界面模块行一致），按显示名 `CurrentCultureIgnoreCase` 升序、同名用内部 `Name` 兜底；保存的值仍是内部 `Name`，旧规则照常兼容。 |
+
+## 界面设置与全局交互（1.4.0）
+
+| 项 | 说明 |
+| --- | --- |
+| 模块调试 | 界面设置新增「模块调试」按钮，打开 `ModuleDebugWindow`（按模块显示名列调试项，可拖、可滚动、可关）。调试项由 `Setting.IsDebug` + 静态 `IncludeDebug` 标记（`ModuleManager.Register` 自动认键 `debug_timing`(SoundPlayer) / `diag`(Ninja)），普通模块设置弹层里自动隐藏。 |
+| 输入法测试 | 界面设置新增「输入法测试」按钮，打开 `ImeTestWindow` 调试窗：8 个方案并列，各自显示「收到: <文本>」——a 自绘基线（`Event.current.character` + `Input.inputString`）、b IMGUI `GUI.TextField`、c uGUI `InputField` + 临时 Canvas/EventSystem（会临时放开游戏输入拦截，窗口有警告）、d `Input.imeCompositionMode` + `compositionString`、e Win32 IMM32 `ImmGetContext/ImmGetCompositionStringW`、f Win32 原生 EDIT 子窗口、g 剪贴板粘贴、h `TouchScreenKeyboard`；日志前缀 `[输入法测试]`。 |
+| 版号与彩虹 | 界面设置右下角小字 `v{Version}`（现 `v1.4.0`）；1.5 秒内连点 5 次切换彩虹界面——彩虹只改显示叠加层，不改写用户 Accent（`Theme.UserAccent`），关闭或语言重建即恢复。 |
+| 节日彩蛋 | 按 `DateTime.Now` 月日自动切换，不写配置：12/24–26 圣诞（红绿 + 雪花 + 飘雪）、12/31–1/1 新年（金 + 烟花 + 彩带）、10/31 万圣节（橙紫 + 火星）。彩虹优先于节日配色，装饰照常显示；`Freecam.linkColor` 默认取 `Theme.UserAccent`，节日色不会写进默认值。 |
+| 首启弹窗 | 配置 `[LiveGUI] FirstRunNotice` 默认 `false`；缺失或为 false 时首帧自动打开界面并显示「温馨提示」模态（四行：完全开源免费声明 / 作者 Daoguan-king / Nexus 模组地址 / GitHub 地址），点「我知道了」写 `true` 并 `Config.Save()`。模态期间其它窗口照常绘制但不接收输入。 |
+| 滑条与拖动 | 只把 `MouseDown` 当「开始拖」，之后每个 OnGUI 趟用 `Input.GetMouseButton(0)` / `Input.mousePosition` 轮询续拖——本游戏的 `MouseDrag` / `MouseUp` 事件投递不可靠（旧实现按下跳一下就不再跟手）。覆盖设置弹层全部滑条与颜色 R/G/B 三通道、标题栏拖动、选择器数量/耐久滑条与滚动条、窗口拖动/缩放、MusicWindow 音量/seek/拖动、LifeEditorWindow 滑条/拖动、ModuleDebugWindow 与 TerraformWindow 标题栏及画笔滑条。 |
 
 ## 已知限制与待实机验证
 

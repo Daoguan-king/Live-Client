@@ -1,6 +1,6 @@
-# Live — Casualties Unknown mod menu (v1.3.1)
+# Live — Casualties Unknown mod menu (v1.4.0)
 
-> A BepInEx 5 plugin for **Casualties Unknown**: 78 modules in 8 categories, a Wurst-style ClickGUI
+> A BepInEx 5 plugin for **Casualties Unknown**: 80 modules in 8 categories, a Wurst-style ClickGUI
 > (open with `R-SHIFT`), full English / 简体中文 UI, and a live status HUD.
 
 ## Requirements
@@ -26,10 +26,16 @@ Config lives in `BepInEx/config/com.live.casualties.cfg`; language tables can be
 | Medical | 7 | Panacea, Bandage Master, Amputate Master, Bone Master, Shard Master, Radiation Shield, Anti-Disturb |
 | Movement | 12 | Flight, No Clip, Speed, Jump Height, Air Jump, Anti Gravity, Blink, Jesus, No Fall Damage, No Slippery, Cargo Walk, Climb Speed |
 | Render | 13 | ESP (items/creatures/traps/containers/crystals + trap cooldown), Radar, Trajectories, Kill Sense (trap reach visualisation), All-Seeing Eye, Night Vision, Freecam, Status HUD (24 rows), Injection Dose HUD, Lock Highlight, Field of View, Explosive Timer, Anti Effects |
-| World | 11 | Pathfinder (Baritone-style A* with a quick-nav panel and `#` commands), Big Cleanup, Item/Creature Spawner panel, Save Editor (main menu only), Skip Layer, Force Save, One-Key Detonate, Instant Lockpick, Auto Pickup, Master Bargainer, Super Miner, Ignore Placement Range |
+| World | 13 | Pathfinder (Baritone-style A* with a quick-nav panel and `#` commands), Big Cleanup, Item/Creature Spawner panel, Save Editor (main menu only), Skip Layer, Force Save, One-Key Detonate, Instant Lockpick, Auto Pickup, Master Bargainer, Super Miner, Ignore Placement Range |
 | Misc | 7 | Search, X-Ray, Ignore Intelligence, Language Switch, Item Spawner, Creature Spawner, Sound Player (local music with lyrics) |
 | Macro | 1 | No-code macros: trigger + action + parameters, saved to `custom.json` |
 
+## 1.4.0 highlights
+
+- **New World modules (World 11 → 13)**: Time Controller (`Timer`, "Made in Heaven" — 0.1–25.0x time scale + freeze toggle/key) and God Hand (`Terraform` — free terrain sculpting: draw/erase, 1–16 circle/square brushes, freehand / line / rectangle fill, middle-click eyedropper, 16-step undo/redo, 128 cells/frame budget).
+- **Music**: shuffle (Fisher-Yates per round, no immediate repeat), separate game-BGM volume 0–100%, and a clickable/draggable progress bar with seeking (native streams verified within 2 frames; FLAC re-decodes the tail from the target frame; lyrics follow).
+- **Settings additions**: Module Debug window (debug-only settings, hidden from normal popups), IME test window (8 input schemes side by side), version tag `v1.4.0`, rainbow UI (click the version tag 5 times within 1.5 s), date-based seasonal themes (Christmas / New Year / Halloween), and a first-run open-source notice.
+- **Fixes**: sliders and drags now poll `Input.GetMouseButton(0)` / `Input.mousePosition` instead of relying on unreliable `MouseDrag`/`MouseUp` events; Macro module picker shows localized names sorted by display name.
 ## 1.3.0 highlights
 
 - **New categories**: Medical (7 modules moved/added) and Macro.
@@ -65,8 +71,9 @@ Config lives in `BepInEx/config/com.live.casualties.cfg`; language tables can be
 
 ## 中文简介
 
-《Casualties Unknown》的 BepInEx 5 模组：**78 个模块 / 8 个分类**，Wurst 风格界面（`R-SHIFT` 开关），中英双语。
+《Casualties Unknown》的 BepInEx 5 模组：**80 个模块 / 8 个分类**，Wurst 风格界面（`R-SHIFT` 开关），中英双语。
 
 - 安装：先装 BepInEx 5，把 `Live.dll` 放进 `BepInEx/plugins/Live/`，进游戏按 `R-SHIFT`。
+- 1.4.0 新增：时间控制器（时间流速 0.1–25x / 时间静止）、创世神（自由编辑地形）；音响支持随机播放、游戏 BGM 独立音量与进度条拖动；界面设置新增「模块调试」「输入法测试」、版号小字、彩虹与节日彩蛋、首启开源提示；滑条与拖动改为 Input 轮询。
 - 1.3.0 新增：医疗分类（7 个）、宏（参数化自定义规则）、杀意感知、刷生物、存档修改器、人生修改器、忍者、无中生有、抗干扰；所有列表统一成可搜索面板；寻路默认不走岩浆；音响支持 FLAC 与内嵌歌词。
 - 已知限制：寻路只画路线不代走；存档修改器只在主菜单可用；忍者挡不住冷冻无人机；电锯/铁丝网/地刺玻璃/仙人掌/落石/辐射仍会伤到你；联机未测试。

@@ -1,6 +1,6 @@
 # Live 模块悬停气泡文案
 
-共 **79** 条 `tooltip_*` 键（`Live/Lang/zh-CN.json` 与 `Live/Lang/en.json` 各 79 条），覆盖 **78** 个模块中的 **78** 个（`tooltip_` + 模块 `Name` 小写，一一对应，没有缺键）；多出的 1 条是 `tooltip_life_editor`——`LifeEditor` 自动查表用的是 `tooltip_lifeeditor`，而它的 `Description` 读的是带下划线的 `tooltip_life_editor`，两条都在语言表里，见文末「键名特例」。
+共 **81** 条 `tooltip_*` 键（`Live/Lang/zh-CN.json` 与 `Live/Lang/en.json` 各 81 条），覆盖 **80** 个模块中的 **80** 个（`tooltip_` + 模块 `Name` 小写，一一对应，没有缺键）；多出的 1 条是 `tooltip_life_editor`——`LifeEditor` 自动查表用的是 `tooltip_lifeeditor`，而它的 `Description` 读的是带下划线的 `tooltip_life_editor`，两条都在语言表里，见文末「键名特例」。
 键 = `"tooltip_"` + 模块内部 `Name` 的小写（**不是**显示名：`Immortal` 显示为「万灵药」，键仍是 `tooltip_immortal`）。
 运行时代码：`Live/GUI/ModuleTooltipText.cs`（`KeyPrefix + module.Name.ToLowerInvariant()` 查 `L.K`；缺键或两种语言都缺时回退 `Description`）；气泡绘制：`Live/GUI/ModuleTooltips.cs`。文案本体住在语言表里、随 `EmbeddedResource` 编进 DLL；**本文件只是它的可读副本**，改文案要改语言表并重新构建，或在 `BepInEx/config/Live/lang/*.json` 写同名键覆盖。玩家原文所在的 `功能详细信息.md` 在仓库里不存在（0 命中），其梗已逐条并入本表。中文保留梗并补一句功能说明；英文按 Mod Menu / Trainer 圈子口吻重写，不作直译。
 长度预算：中文 ≤ 40 字、英文 ≤ 110 字符——气泡约两行，再长会被断行或截断。
@@ -12,7 +12,7 @@
 - 原文里只写梗、不说明功能的条目，在梗后面补了一句功能（如「我手很长」→「近战挥击盒与刺击射线按倍率拉长」）。
 - 1.2.0 / 1.3.0 新增或改写的模块（`KillSense` / `SpawnCreature` / `SaveEditor` / `CustomRules` / `AntiDisturb` / `Baritone` / `SoundPlayer`）沿用同一口径：先梗、后一句功能。
 
-## 分类清单（8 分类 / 78 模块）
+## 分类清单（8 分类 / 80 模块）
 
 分类顺序取自 `Live/Core/ModuleCategory.cs:20-30` 的 `Order` 字段（Combat → Player → Medical → Movement → Render → World → Misc → Custom），与 GUI 分组顺序一致；表内按内部 `Name` 字母序排列。
 
@@ -30,7 +30,7 @@
 | `KillAura` | 杀戮光环 | Rua~杀~戮~光~环——全自动瞄准并攻击范围内的实体 | Rua~ kill~ aura~ — auto-aims and attacks entities in range |
 | `MeleeRange` | 近战范围 | 我手很长——近战挥击盒与刺击射线按倍率拉长 | Melee reach hack. Swing box and thrust ray stretched by a multiplier — long arms. |
 | `MeleeSpeed` | 近战攻速 | 急迫III——近战冷却按倍率缩短，界面冷却圈同步 | Melee speed. Haste III for your swing cooldown — the HUD ring keeps up too. |
-| `NoJam` | 不卡壳 | 多大了还卡壳？——卡壳判定归零，连旧的卡壳残留也顺手修好 | No jams. Jam roll zeroed and stuck bolts unstuck — click-click-click never again. |
+| `NoJam` | 不卡壳 | 卡壳？不存在的——卡壳判定归零，连旧的卡壳残留也顺手修好 | No jams. Jam roll zeroed and stuck bolts unstuck — click-click-click never again. |
 | `NoRecoil` | 无后坐力 | 区区这点后坐力？——后坐与抬枪归零，弹道散布可选也归零 | No recoil. Kick and muzzle climb zeroed, optional zero spread — pure laser spray. |
 
 ### 玩家 / Player（15 个模块）
@@ -39,7 +39,7 @@
 | --- | --- | --- | --- |
 | `AutoClean` | 我有洁癖 | 我有洁癖——污垢恒 0，血迹脏污不显示也不掉心情 | Neat freak. Dirt stays at zero — no blood, no grime, no trader side-eye. |
 | `AutoEat` | 自动吃喝 | 你已经成熟了，该学会自己吃饭了——饿了渴了自动吃喝 | Auto-eat. Hunger and thirst below your thresholds get fed from the backpack. |
-| `Conjure` | 无中生有 | 合成不检查材料——缺什么免什么，身上已有的材料照常扣除；不会多出材料，也不会扣成负数。 | Crafting skips the ingredient check. Missing parts are free; whatever you already carry is still consumed. Nothing is duplicated and no stack goes negative. |
+| `Conjure` | 无中生有 | 你哪儿来的材料？——制作时缺啥补啥，身上已有的材料照常扣除 | Crafting skips the ingredient check. Missing parts are free; whatever you already carry is still consumed. Nothing is duplicated and no stack goes negative. |
 | `FragileCreatures` | 脆皮生物 | 堪比大学生——选中生物血量钳到 1，摸一下就死 | Glass enemies. Chosen creatures get 1 HP — one tap kills anything alive. |
 | `LifeEditor` | 人生修改器 | 把全身可调数值与器官做成一个可编辑窗口：躯干 21 项、每个肢体、负面状态、技能与经验（只在游戏中生效） | Every tunable body value and organ in one editable window: 21 torso fields, each limb, debuffs, skills and XP (in-game only) |
 | `MerchantFavor` | 刷好感 | 親密度↑——所有商人好感度拉到滑条值 | Affinity up — every trader's favor set to the slider value |
@@ -58,7 +58,7 @@
 | Name | 显示名 | 中文 | English |
 | --- | --- | --- | --- |
 | `AmputateMaster` | 截肢大师 | 全自动截肢2.0——第一刀就判定断肢，小游戏瞬间完成 | Auto-amputation 2.0. First cut finishes the minigame; the game still cleans up. |
-| `AntiDisturb` | 抗干扰 | 脑子进风了也不许天旋地转——脑外伤引发的画面镜像与操作反向直接掐在源头（默认关闭） | No mirror, no inverted controls. Brain damage can't flip your screen or your movement — stopped at the source (off by default). |
+| `AntiDisturb` | 抗干扰 | 谁改我键位了？——脑外伤引发的画面镜像与操作反向直接掐在源头 | No mirror, no inverted controls. Brain damage can't flip your screen or your movement — stopped at the source (off by default). |
 | `BandageMaster` | 包扎大师 | 大夫看了都说好——按出血量自动缠，止住就收手 | Bandage pro. Wraps until the bleeding is covered, then stops. Doctors approve. |
 | `BoneMaster` | 正骨大师 | 咔！咔！咔！——正骨小游戏打开即完成，关节自动复位 | Bone setter. Crack-crack — the dislocation minigame ends the moment it opens. |
 | `Immortal` | 万灵药 | 起来，不许睡！——一键全身治疗，治完自动关闭 | Panacea. One tap patches every wound — breaks, bleed, infection, shrapnel — then off. |
@@ -77,7 +77,7 @@
 | `Flight` | 飞行 | 装B让你飞起来——WASD 直接飞，松手悬停不落 | Flight. WASD straight through the air — let go and hover like a show-off. |
 | `Jesus` | 耶稣 | 他曾经在公元32年逾越节前后用过——自动浮在水面与熔岩上 | Walk on water. Jesus mode, circa 32 AD — lakes and lava are pavement now. |
 | `JumpHeight` | 跳跃高度 | 跳高冠军——起跳初速度按倍率放大，仅玩家生效 | Jump height. High-jump champ — clear walls you had no business clearing. |
-| `NoClip` | 穿墙 | > noclip——关掉碰撞，穿墙穿地；卡住会送回安全点 | Noclip. Walk through walls and floors; a safe spot is restored on exit. |
+| `NoClip` | 穿墙 | > noclip_ ——关掉碰撞，穿墙穿地；卡住会送回安全点 | Noclip. Walk through walls and floors; a safe spot is restored on exit. |
 | `NoFall` | 无摔落伤害 | 尼奥用过——落地不结算肢体冲击伤害 | No fall damage. Neo did it first — jump off anything and walk it off. |
 | `NoSlippery` | 不脚滑 | 你不是狐狸——冰面不打滑，说停就停 | No slipping. Perfect traction on ice and wet floors — stop on a dime. |
 | `Speed` | 移动速度 | 闪电侠——水平加速度与游戏限速一起按倍率放大 | Speedhack. Acceleration and the game's speed cap scaled together — Flash mode. |
@@ -89,7 +89,7 @@
 | `AntiEffects` | 反屏幕特效 | 当心眼睛！！！——致盲、晕屏、变暗等屏幕特效逐项关闭 | No screen effects. Flashbangs, vignette, blur and darkening off — save your retinas. |
 | `Esp` | 透视 ESP | 相传二娃的眼睛有这个功能——方框标注物品、生物与陷阱 | Wallhack ESP. Boxes on items, creatures, traps, containers and crystals. |
 | `ExplosiveTimer` | 爆炸物倒计时 | 炸了吗？如炸——地雷与炸药上画出剩余引信 | Explosive timer. Live fuses on mines and dynamite — know exactly when it pops. |
-| `Eye` | 全知之眼 | 用于去除无芯片模式下的遮挡——视线扇形扩成整圆 | All-seeing eye. The no-chip vision fan becomes a full circle — walls hide nothing. |
+| `Eye` | 全知之眼 | 我的眼睛就是尺——用于去除无芯片模式下的遮挡 | All-seeing eye. The no-chip vision fan becomes a full circle — walls hide nothing. |
 | `Fov` | 视野 | 站得高看得远——调整视野距离 60–140 滑条 | Stand high, see far — view distance slider 60-140 |
 | `Freecam` | 灵魂出窍 | 我没死，我只是看得很远——镜头出窍，本体原地不动 | Freecam. Out-of-body scouting at slider speed — your body stays put. |
 | `InjectionHud` | 注射剂量 HUD | 这个剂量不会有事吧？——注射时逐支显示已注入的剂量 | Dose HUD. Live ml readout per syringe — check before you accidentally OD. |
@@ -100,7 +100,7 @@
 | `StatusHud` | 状态栏 HUD | 方便直观——关键状态一屏看全，每项可单独开关 | Status HUD. Stamina, mood, temp, rads and vitals on one clean panel. |
 | `Trajectories` | 轨迹预测 | 抛物线太难了——画出真实弹道与投掷落点，可算反弹 | Trajectory prediction. Real muzzle lines and throw arcs with impact markers. |
 
-### 世界 / World（11 个模块）
+### 世界 / World（13 个模块）
 
 | Name | 显示名 | 中文 | English |
 | --- | --- | --- | --- |
@@ -115,6 +115,8 @@
 | `SaveEditor` | 存档修改器 | 只在主菜单可用：逐项读取/修改/写回 save.sv，支持备份与恢复 | Main menu only: read, edit and write back save.sv (gzip + JSON). Backs up to save.sv.bak before writing, verifies by re-reading, and rolls back on mismatch |
 | `SkipLayer` | 跳层 | 我在大气层——直接重生成到指定层，需二次确认 | Layer skip. Regenerate straight to the layer you want — double-tap to commit. |
 | `SuperMiner` | 超级矿工 | 想必能挖到黄金吧？——结构伤害放大，徒手也能破方块 | Super miner. Structural damage cranked — even bare hands mine ore now. |
+| `Terraform` | 创世神 | 更高级的小木斧——自由编辑地形 | A fancier wooden axe — sculpt the terrain freely. |
+| `Timer` | 时间控制器 | 「天堂制造」——改变时间流速 | "Made in Heaven" — change the flow of time. |
 
 ### 杂项 / Misc（7 个模块）
 
@@ -132,13 +134,13 @@
 
 | Name | 显示名 | 中文 | English |
 | --- | --- | --- | --- |
-| `CustomRules` | 宏 | 不写代码的宏规则：触发条件 + 动作 + 参数。规则保存在 BepInEx/config/Live/custom.json，改动即时生效。 | No-code macros: trigger + action + parameters. Macros live in BepInEx/config/Live/custom.json and apply immediately. |
+| `CustomRules` | 宏 | 未知伤亡即将步入自动化——触发条件 + 动作 + 参数。规则保存在 BepInEx/config/Live/custom.json，改动即时生效。 | No-code macros: trigger + action + parameters. Macros live in BepInEx/config/Live/custom.json and apply immediately. |
 
 ## 键名特例（1 条）
 
 | 模块 | 分类 | 自动查表用的键 | 现状 |
 | --- | --- | --- | --- |
-| `LifeEditor` | 玩家 | `tooltip_lifeeditor` | 与 `tooltip_life_editor` 同时存在：自动查表命中的是前者，模块 `Description`（`Live/Modules/Player/LifeEditor.cs:28`）读的是后者，两条文案一致。这是全表唯一的「一对二」特例，其余 77 个模块都是严格一对一。 |
+| `LifeEditor` | 玩家 | 把全身可调数值与器官做成一个可编辑窗口：躯干 21 项、每个肢体、负面状态、技能与经验（只在游戏中生效） | Every tunable body value and organ in one editable window: 21 torso fields, each limb, debuffs, skills and XP (in-game only) |
 
 `Conjure` / `Ninja` 曾经缺键、气泡回退到模块自己的 `Description`，现在两条键都已补进语言表（`tooltip_conjure` / `tooltip_ninja`），模块 `Description` 也改指它们；语言表里已经没有任何「Name + des」形式的旧回退键。
 
@@ -153,4 +155,4 @@ $keys  = (Get-Content Lang\zh-CN.json -Raw | ConvertFrom-Json).PSObject.Properti
 Compare-Object $names $keys   # <= 只在模块里（缺键），=> 只在表里（多余键）
 ```
 
-当前结果：78 个模块名 vs 79 条键——**无缺**，多 1（`life_editor`，`LifeEditor` 的 `Description` 用带下划线的键；自动查表用的 `tooltip_lifeeditor` 同样存在）。
+当前结果：80 个模块名 vs 81 条键——**无缺**，多 1（`life_editor`，`LifeEditor` 的 `Description` 用带下划线的键；自动查表用的 `tooltip_lifeeditor` 同样存在）。
