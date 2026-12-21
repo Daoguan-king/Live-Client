@@ -172,6 +172,7 @@ namespace Live.GUI
         // ── 选择状态 ──
         private string _query = string.Empty;
         private bool _searchFocus;
+        private bool _searchFocusPending;      // 进入搜索编辑后首趟把 IMGUI 键盘焦点交给 TextField
         private string _builtQuery;
 
         /// <summary>当前分类（null = 全部）；落盘到 picker.&lt;窗口 id&gt;.category。</summary>
@@ -187,6 +188,7 @@ namespace Live.GUI
         private float _durability = 100f;
         private string _durabilityText = "100";
         private bool _durabilityFocus;
+        private bool _durabilityFocusPending;  // 进入耐久数字编辑后首趟把 IMGUI 键盘焦点交给 TextField
 
         /// <summary>数量（1..MaxCount）：窗口自己的值，打开时取数据源的 DefaultCount，确认/放置按它生成。</summary>
         private int _count = 1;
@@ -290,7 +292,9 @@ namespace Live.GUI
                 _open = true;
                 _query = string.Empty;
                 _searchFocus = false;
+                _searchFocusPending = false;
                 _durabilityFocus = false;
+                _durabilityFocusPending = false;
                 _builtQuery = null;
                 _builtRevision = int.MinValue;
                 _listScroll = 0;
@@ -337,8 +341,11 @@ namespace Live.GUI
             _dragStartFrame = -1;
             _placing = false;
             _searchFocus = false;
+            _searchFocusPending = false;
             _durabilityFocus = false;
+            _durabilityFocusPending = false;
             _closeGuiPending = false;
+            ImeTextInput.Release();
 
             HudLayer.Unregister(this);
             HudLayer.ReleaseInput(this);
@@ -754,12 +761,28 @@ namespace Live.GUI
 
             Rect inner = new Rect(r.Search.x + Theme.Padding, r.Search.y,
                 Mathf.Max(0f, r.Search.width - Theme.Padding * 2f), r.Search.height);
+
+            string searchId = "Live.Picker." + _id + ".search";
+            if (_searchFocus && ImeTextInput.Available)
+            {
+                // IMGUI 原生 TextField（中文输入法）：最多 64 字符（旧 Input.inputString 路径的上限）。
+                // 搜索框没有 Enter 语义（输入即筛选）；Esc/点别处由 HandleKeys / Paint 取消聚焦。
+                string next = ImeTextInput.Field(searchId, r.Search, _query, true, ref _searchFocusPending, 64);
+                if (!string.Equals(next, _query, StringComparison.Ordinal))
+                {
+                    _query = next ?? string.Empty;
+                }
+                return;
+            }
+            ImeTextInput.Blur(searchId);   // 非编辑态：若上一趟还占着键盘焦点，这里失焦
+
             string shown = _query.Length > 0 ? _query : L.K("search");
             TextScrolled(inner, shown, GuiStyles.Left, _query.Length > 0 ? Theme.Text : Theme.TextDim,
                 "Picker/" + _id + "/search", !_searchFocus && r.Search.Contains(_mouse));
 
             if (_searchFocus && Event.current != null && Event.current.type == EventType.Repaint)
             {
+                // 旧自绘路径的闪烁光标（仅 IMGUI 不可用时的兜底）
                 float caretX = Mathf.Min(inner.x + GD.Measure(_query, GuiStyles.Left).x,
                     inner.xMax - Mathf.Max(1f, Theme.OutlineWidth));
                 Caret(new Rect(caretX, inner.y + Theme.TextInset, Mathf.Max(1f, Theme.OutlineWidth),
@@ -768,7 +791,9 @@ namespace Live.GUI
 
             if (!Clicked(r.Search)) return;
             _searchFocus = true;
+            _searchFocusPending = ImeTextInput.Available;
             _durabilityFocus = false;
+            _durabilityFocusPending = false;
         }
 
         /// <summary>
@@ -937,16 +962,43 @@ namespace Live.GUI
             Fill(r.DurabilityField, Theme.WithAlpha(Color.black, 0.55f));
             Border(r.DurabilityField, _durabilityFocus ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f),
                 Theme.OutlineWidth);
-            Text(new Rect(r.DurabilityField.x + Theme.Padding, r.DurabilityField.y,
-                    Mathf.Max(0f, r.DurabilityField.width - Theme.Padding * 2f), r.DurabilityField.height),
-                _durabilityText, GuiStyles.Left, Theme.Text);
+            Rect fieldText = new Rect(r.DurabilityField.x + Theme.Padding, r.DurabilityField.y,
+                Mathf.Max(0f, r.DurabilityField.width - Theme.Padding * 2f), r.DurabilityField.height);
+
+            string durabilityId = "Live.Picker." + _id + ".durability";
+            if (_durabilityFocus && ImeTextInput.Available)
+            {
+                // IMGUI 原生 TextField（中文输入法/系统数字键盘都走它）：最多 3 位，非数字字符过滤掉
+                // （DoTextField 每趟都用传入串重置 editor.text，所以过滤后的值下一趟会立刻生效）。
+                string next = ImeTextInput.Field(durabilityId, r.DurabilityField, _durabilityText, true,
+                    ref _durabilityFocusPending, 3);
+                _durabilityText = DigitsOnly(next, 3);
+                return;
+            }
+            ImeTextInput.Blur(durabilityId);
+            Text(fieldText, _durabilityText, GuiStyles.Left, Theme.Text);
 
             if (Clicked(r.DurabilityField))
             {
                 _durabilityFocus = true;
+                _durabilityFocusPending = ImeTextInput.Available;
                 _searchFocus = false;
                 _durabilityText = string.Empty;
             }
+        }
+
+        /// <summary>只保留数字字符并截到 max 位（耐久输入框：旧 Input.inputString 路径同一规则）。</summary>
+        private static string DigitsOnly(string text, int max)
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+            int length = Mathf.Min(max, text.Length);
+            var sb = new System.Text.StringBuilder(length);
+            for (int i = 0; i < text.Length && sb.Length < max; i++)
+            {
+                char c = text[i];
+                if (c >= '0' && c <= '9') sb.Append(c);
+            }
+            return sb.ToString();
         }
 
         private void PaintAdded(Rects r)
@@ -1615,25 +1667,36 @@ namespace Live.GUI
         {
             if (_keyFrame == Time.frameCount) return;
 
-            if (Input.GetKeyDown(KeyCode.Escape))
+            // 输入法组合中（Input.compositionString 非空）的 Esc/Enter 属于候选窗，不能拿来取消聚焦/提交。
+            bool composing = ImeTextInput.IsComposing();
+
+            if (Input.GetKeyDown(KeyCode.Escape) && !composing)
             {
                 _keyFrame = Time.frameCount;
                 if (_placing)
                 {
                     _placing = false;
                     _searchFocus = false;
+                    _searchFocusPending = false;
                     _durabilityFocus = false;
+                    _durabilityFocusPending = false;
+                    ImeTextInput.Release();
                     return;
                 }
                 if (_searchFocus || _durabilityFocus)
                 {
                     _searchFocus = false;
+                    _searchFocusPending = false;
                     _durabilityFocus = false;
+                    _durabilityFocusPending = false;
+                    ImeTextInput.Release();
                     return;
                 }
                 Close();
                 return;
             }
+
+            if (composing) return;
 
             if (_durabilityFocus)
             {
@@ -1643,19 +1706,23 @@ namespace Live.GUI
                     CommitDurability();
                     return;
                 }
-                if (Input.GetKeyDown(KeyCode.Backspace) && _durabilityText.Length > 0)
+                // IMGUI 路径下字符/退格由 TextField 自己处理；只有 IMGUI 不可用时才走旧的 Input 通道。
+                if (!ImeTextInput.Available)
                 {
-                    _durabilityText = _durabilityText.Substring(0, _durabilityText.Length - 1);
-                    return;
-                }
+                    if (Input.GetKeyDown(KeyCode.Backspace) && _durabilityText.Length > 0)
+                    {
+                        _durabilityText = _durabilityText.Substring(0, _durabilityText.Length - 1);
+                        return;
+                    }
 
-                string digits = Input.inputString;
-                for (int i = 0; i < digits.Length; i++)
-                {
-                    char c = digits[i];
-                    if (c < '0' || c > '9') continue;
-                    if (_durabilityText.Length >= 3) break;
-                    _durabilityText += c;
+                    string digits = Input.inputString;
+                    for (int i = 0; i < digits.Length; i++)
+                    {
+                        char c = digits[i];
+                        if (c < '0' || c > '9') continue;
+                        if (_durabilityText.Length >= 3) break;
+                        _durabilityText += c;
+                    }
                 }
                 return;
             }
@@ -1665,19 +1732,23 @@ namespace Live.GUI
             _keyFrame = Time.frameCount;
             if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) return;
 
-            string buffer = _query;
-            if (Input.GetKeyDown(KeyCode.Backspace) && buffer.Length > 0)
-                buffer = buffer.Substring(0, buffer.Length - 1);
-
-            string typed = Input.inputString;
-            for (int i = 0; i < typed.Length; i++)
+            // IMGUI 路径下筛选随 TextField 的返回值实时更新；旧的 Input 通道只在 IMGUI 不可用时兜底。
+            if (!ImeTextInput.Available)
             {
-                char c = typed[i];
-                if (c < ' ' || c == (char)127) continue;   // 回车/退格走上面的判据，不混进关键词
-                if (buffer.Length >= 64) break;
-                buffer += c;
+                string buffer = _query;
+                if (Input.GetKeyDown(KeyCode.Backspace) && buffer.Length > 0)
+                    buffer = buffer.Substring(0, buffer.Length - 1);
+
+                string typed = Input.inputString;
+                for (int i = 0; i < typed.Length; i++)
+                {
+                    char c = typed[i];
+                    if (c < ' ' || c == (char)127) continue;   // 回车/退格走上面的判据，不混进关键词
+                    if (buffer.Length >= 64) break;
+                    buffer += c;
+                }
+                _query = buffer;
             }
-            _query = buffer;
         }
 
         private void CommitDurability()
@@ -1686,6 +1757,7 @@ namespace Live.GUI
             if (int.TryParse(_durabilityText, out value)) SetDurability(Mathf.Clamp(value, 0, 100));
             else _durabilityText = Mathf.RoundToInt(_durability).ToString();
             _durabilityFocus = false;
+            _durabilityFocusPending = false;
         }
 
         // ───────────────────────── 持久化 ─────────────────────────

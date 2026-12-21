@@ -1136,5 +1136,19 @@
   "ime_ugui_warn": "Note: enabling the uGUI test temporarily releases game input (EventSystem must be enabled, so clicks/keys reach the game and module hotkeys may fire); disabling or closing restores it.",
   "ime_clipboard_hint": "or press Ctrl+V",
   "ime_off": "off",
-  "ime_scheme_f_box": "native EDIT overlays here"
+  "ime_scheme_f_box": "native EDIT overlays here",
+  "uiextras_click_hint_1": "It's just a version number, no need to click :)",
+  "uiextras_click_hint_2": "Really, there's no need",
+  "uiextras_click_hint_3": "Stop clicking",
+  "uiextras_click_hint_4": "Seriously, stop clicking :(",
+  "uiextras_click_hint_5": "Hahaha! You found the Easter egg!",
+  "uiextras_festival_christmas": "You leave me no choice — Merry Christmas!",
+  "uiextras_festival_newyear": "You leave me no choice — Happy New Year!",
+  "uiextras_festival_halloween": "You leave me no choice — Happy Halloween!",
+  "terraform_kind": "Paint",
+  "terraform_kind_block": "Blocks",
+  "terraform_kind_liquid": "Liquids",
+  "terraform_liquid_list": "Liquids (water, magma …)",
+  "terraform_selected_liquid": "Selected liquid",
+  "terraform_freeze_fluid": "Freeze liquid simulation (painted liquid stays put)"
 }

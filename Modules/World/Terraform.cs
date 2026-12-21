@@ -65,6 +65,22 @@ namespace Live.Modules.World
     ///
     /// 寻路缓存：GamePathWorld.DropAround(cx, cy) 的入参是**格坐标**（GamePathWorld.cs:158 按 x±2 / y-8..y+2
     /// 逐格 Remove），每格实际写入后（含撤销/重做）调用一次。
+    ///
+    /// 液体绘制（FluidManager，AsmScan il/members 取证）：
+    ///   · FluidManager.fluid 是 Byte[width, height]，[x, y]；0 = 空（不是水，FluidManager::Empty 要求 fluid==0；
+    ///     RenderFluids 对 0 直接跳过），1..7 = water / lumalgae / oil / sap / dirtywater / magma / redsludge
+    ///     （FluidManager::LiquidName 按 id-1 查 water/lumalgae/oil/sap/dirtywater/magma/redsludge 本地化键）。
+    ///   · 写入只走 FluidManager.SetLiquid(x, y, type)（public；内部按 WorldGeneration.world 宽高 clamp 后 fluid.Set），
+    ///     不调 WorldGeneration.SetBlock、不刷 chunk、不动方块数组；右键擦除 = SetLiquid(x, y, 0)。
+    ///   · RenderFluids 用 LiquidParticlePrefabs[fluid[x,y]-1] 直接索引（只渲染 SimulationRange 里的玩家 ±64 列窗口）
+    ///     ⇒ 写前校验 prefabs.Count >= id，否则游戏 Update 里会 IndexOutOfRange。
+    ///   · 模拟：FluidManager.FixedUpdate 每物理帧调 SimulationStep()，滚动窗口内非 0 液体会下落/侧向扩散/贴底清零。
+    ///     设置项 freeze_fluid 勾选后由 TerraformFluidGate.cs 的 Harmony Prefix 跳过 SimulationStep（渲染照常）。
+    ///   · 撤销：TerraformStroke.FluidEdits 记 (x, y, Old, New byte)，ApplyHistory 逐格 WriteFluidRaw 回放；方块/液体各记各的。
+    ///
+    /// 预览（OnGui，仅 Repaint）：BuildPreviewRuns 把 _previewCells 展开成填充行段 + 外边界单位边，
+    /// DrawPreviewRuns/DrawEdgeRuns 按 (行/列, 侧, 连续坐标) 排序合并成直线段再投影绘制；
+    /// 每次绘制都用当前 Camera.main 经 WorldProject.TryProject 投影（不缓存 orthoSize），Fov 改后自动对齐。
     /// </summary>
     public sealed class Terraform : ModuleBase
     {
@@ -83,9 +99,17 @@ namespace Live.Modules.World
         private readonly EnumSetting _shape;
         private readonly EnumSetting _mode;
         private readonly SliderSetting _budget;
+        private readonly BoolSetting _freezeFluid;
+
+        internal const int MinLiquidId = 1;
+        internal const int MaxLiquidId = 7;
 
         // ── 当前选中的方块 id（默认 1 轻质岩；0 = 空气，可用于手动选空气）──
         private int _blockId = 1;
+
+        // ── 绘制对象：方块 或 液体（FluidManager.fluid[x,y]，0 = 空，1..7 = 液体 id）──
+        private bool _liquidMode;
+        private int _liquidId = 1;
 
         // ── 世界身份 ──
         private WorldGeneration _world;
@@ -94,6 +118,7 @@ namespace Live.Modules.World
         private bool _dragging;
         private int _activeButton;
         private ushort _activeBlock;
+        private bool _activeLiquid;
         private Vector2Int _anchor;
         private Vector2Int _shapeCursor;
         private Vector2Int _lastBrushCell;
@@ -110,7 +135,16 @@ namespace Live.Modules.World
         {
             internal int X;
             internal int Y;
-            internal ushort Block;
+            internal ushort Block;   // 方块 id，或液体 id（Liquid == true 时）
+            internal bool Liquid;    // true = 写 FluidManager.fluid，false = 写 worldBlocks
+        }
+
+        // 预览轮廓/填充的合并线段（OnGui 用，复用避免每帧分配）。
+        private struct PreviewEdge
+        {
+            internal int Fixed;   // 水平边 = 行 y；垂直边 = 列 x；填充段 = 行 y
+            internal int Side;    // 0 = min 侧（下边 / 左边），1 = max 侧（上边 / 右边）
+            internal int Pos;     // 水平边的 x / 垂直边的 y / 填充段的 x
         }
 
         private readonly Queue<PendingCell> _pending = new Queue<PendingCell>();
@@ -128,6 +162,11 @@ namespace Live.Modules.World
         private readonly HashSet<long> _previewSet = new HashSet<long>();
         private readonly List<Vector2Int> _scratch = new List<Vector2Int>();
         private readonly List<Vector2Int> _points = new List<Vector2Int>();
+        private readonly List<PreviewEdge> _hEdges = new List<PreviewEdge>();
+        private readonly List<PreviewEdge> _vEdges = new List<PreviewEdge>();
+        private readonly List<PreviewEdge> _fillRuns = new List<PreviewEdge>();
+        private static readonly Comparison<PreviewEdge> EdgeOrder = ComparePreviewEdge;
+        private static readonly Comparison<PreviewEdge> FillOrder = ComparePreviewFill;
 
         public Terraform()
         {
@@ -139,6 +178,7 @@ namespace Live.Modules.World
             _mode = Add(new EnumSetting("mode", L.K("terraform_mode"),
                 new[] { L.K("terraform_mode_brush"), L.K("terraform_mode_line"), L.K("terraform_mode_rect") }));
             _budget = Add(new SliderSetting("max_cells", L.K("terraform_max_cells"), 128.0, MinBudget, MaxBudget, 0));
+            _freezeFluid = Add(new BoolSetting("freeze_fluid", L.K("terraform_freeze_fluid"), false));
         }
 
         public override string Name => "Terraform";
@@ -195,6 +235,112 @@ namespace Live.Modules.World
         internal void SetMode(int index)
         {
             _mode.Index = Mathf.Clamp(index, 0, 2);
+        }
+
+        // ───────────────────────── 液体状态 / 名称 / 颜色 ─────────────────────────
+
+        internal bool LiquidMode => _liquidMode;
+
+        internal int LiquidId => _liquidId;
+
+        internal void SetLiquidMode(bool liquid)
+        {
+            _liquidMode = liquid;
+        }
+
+        internal void SetLiquidId(int id)
+        {
+            if (id < MinLiquidId || id > MaxLiquidId) return;
+            _liquidId = id;
+        }
+
+        internal string SelectedName()
+        {
+            if (_liquidMode) return LiquidName(_liquidId);
+            return BlockTable.Label(_blockId) + "  #" + _blockId;
+        }
+
+        /// <summary>液体 id → 游戏 Locale::GetOther 的键。照抄 FluidManager::LiquidName 的 switch（id-1 → 7 路）。</summary>
+        internal static string LiquidKey(int id)
+        {
+            switch (id)
+            {
+                case 1: return "water";
+                case 2: return "lumalgae";
+                case 3: return "oil";
+                case 4: return "sap";
+                case 5: return "dirtywater";
+                case 6: return "magma";
+                case 7: return "redsludge";
+                default: return null;
+            }
+        }
+
+        /// <summary>液体名：游戏自己的 Locale.GetOther(key)（与 FluidManager.LiquidName 一致），取不到时回退英文名。</summary>
+        internal static string LiquidName(int id)
+        {
+            string key = LiquidKey(id);
+            if (key == null) return "#" + id;
+            try
+            {
+                string name = Locale.GetOther(key);
+                if (!string.IsNullOrWhiteSpace(name) && !string.Equals(name, key, StringComparison.Ordinal)) return name;
+            }
+            catch (Exception e)
+            {
+                WorldLog.Once("Terraform.LiquidLocale", e);
+            }
+            switch (id)
+            {
+                case 1: return "Water";
+                case 2: return "Lumalgae";
+                case 3: return "Oil";
+                case 4: return "Tree sap";
+                case 5: return "Dirty water";
+                case 6: return "Magma";
+                case 7: return "Red sludge";
+                default: return "#" + id;
+            }
+        }
+
+        /// <summary>
+        /// 液体颜色：FluidManager.liquidColors 是按 fluid 值直接索引的（LiquidColor IL：GetLiquid → ldelem.any），
+        /// 0 = 空位，1..7 = 液体。数组缺失/越界/异常时回退强调色。返回值 alpha 固定 1。
+        /// </summary>
+        internal static Color LiquidColor(int id)
+        {
+            try
+            {
+                FluidManager fluids = FluidManager.main;
+                if (fluids != null && fluids.liquidColors != null && id >= 0 && id < fluids.liquidColors.Length)
+                {
+                    Color c = fluids.liquidColors[id];
+                    c.a = 1f;
+                    return c;
+                }
+            }
+            catch (Exception e)
+            {
+                WorldLog.Once("Terraform.LiquidColor", e);
+            }
+            return Theme.Accent;
+        }
+
+        /// <summary>液体模拟门禁（TerraformFluidGate.cs 调用）：勾选「凝固液体模拟」且模块启用、游戏内时跳过 SimulationStep。</summary>
+        internal static bool ShouldFreezeFluids()
+        {
+            try
+            {
+                Terraform instance = Instance;
+                if (instance == null || !instance.Enabled || !instance._freezeFluid.Value) return false;
+                if (!HudLayer.InGame) return false;
+                return FluidManager.main != null;
+            }
+            catch (Exception e)
+            {
+                WorldLog.Once("Terraform.FreezeCheck", e);
+                return false;
+            }
         }
 
         // ───────────────────────── 生命周期 ─────────────────────────
@@ -408,6 +554,33 @@ namespace Live.Modules.World
             catch (Exception e) { WorldLog.Once("Terraform.BlockInfo", e); return false; }
         }
 
+        /// <summary>
+        /// 液体可写：FluidManager.main 存在、fluid 数组非空且尺寸覆盖当前世界；
+        /// id == 0（空）总是合法；1..7 还要求 LiquidParticlePrefabs.Count >= id ——
+        /// RenderFluids 用 LiquidParticlePrefabs[fluid[x,y]-1] 直接索引，越界会在游戏 Update 里抛异常。
+        /// </summary>
+        private static bool IsWritableLiquid(WorldGeneration world, FluidManager fluids, int id)
+        {
+            if (world == null || fluids == null) return false;
+            if (id < 0 || id > MaxLiquidId) return false;
+            if (!ReferenceEquals(FluidManager.main, fluids)) return false;
+            byte[,] grid = fluids.fluid;
+            if (grid == null) return false;
+            int w = (int)world.width;
+            int h = (int)world.height;
+            if (w < 2 || h < 2) return false;
+            if (grid.GetLength(0) < w || grid.GetLength(1) < h) return false;
+            if (id == 0) return true;
+            List<GameObject> prefabs = fluids.LiquidParticlePrefabs;
+            return prefabs != null && prefabs.Count >= id;
+        }
+
+        private static bool IsWritableTarget(WorldGeneration world, int id, bool liquid)
+        {
+            if (liquid) return IsWritableLiquid(world, FluidManager.main, id);
+            return IsWritableBlock(world, id);
+        }
+
         private static FieldInfo _tilesField;
         private static WorldGeneration _tilesWorld;
         private static int _tilesLength = -1;
@@ -541,6 +714,22 @@ namespace Live.Modules.World
             {
                 FlushDirtyChunks(world);
             }
+
+            // 液体改动：同一笔只可能是方块或液体之一（按下时定死），这里独立回放，不动 worldBlocks / chunk。
+            if (stroke.FluidEdits.Count > 0)
+            {
+                FluidManager fluids = FluidManager.main;
+                if (fluids != null && ReferenceEquals(FluidManager.main, fluids))
+                {
+                    for (int i = 0; i < stroke.FluidEdits.Count; i++)
+                    {
+                        TerraformFluidEdit edit = stroke.FluidEdits[i];
+                        byte value = undo ? edit.Old : edit.New;
+                        if (value > MaxLiquidId) continue;
+                        WriteFluidRaw(fluids, edit.X, edit.Y, value);
+                    }
+                }
+            }
         }
 
         // ───────────────────────── 鼠标输入 ─────────────────────────
@@ -549,15 +738,31 @@ namespace Live.Modules.World
         {
             TerraformMode mode = Mode;
 
-            // 吸管：中键取鼠标下方方块 id（只接受游戏认可、可写的 id）。
+            // 吸管：中键取鼠标下方方块 / 液体 id（按当前绘制对象；只接受游戏认可、可写的 id）。
             if (!_dragging && _pending.Count == 0 && _stroke == null
                 && Input.GetMouseButtonDown(2) && _hoverValid)
             {
-                ushort under = world.GetBlock(_hoverCell);
-                if (IsWritableBlock(world, under))
+                if (_liquidMode)
                 {
-                    SetBlockId(under);
-                    Notifications.ShowInfo(L.Kf("terraform_picked", BlockTable.Label(under)));
+                    FluidManager fluids = FluidManager.main;
+                    if (fluids != null)
+                    {
+                        int underLiquid = fluids.GetLiquid(_hoverCell.x, _hoverCell.y);
+                        if (underLiquid >= MinLiquidId && underLiquid <= MaxLiquidId && IsWritableLiquid(world, fluids, underLiquid))
+                        {
+                            SetLiquidId(underLiquid);
+                            Notifications.ShowInfo(L.Kf("terraform_picked", LiquidName(underLiquid)));
+                        }
+                    }
+                }
+                else
+                {
+                    ushort under = world.GetBlock(_hoverCell);
+                    if (IsWritableBlock(world, under))
+                    {
+                        SetBlockId(under);
+                        Notifications.ShowInfo(L.Kf("terraform_picked", BlockTable.Label(under)));
+                    }
                 }
                 return;
             }
@@ -575,13 +780,13 @@ namespace Live.Modules.World
                             // 第一格上一帧已经盖过，从第 2 格开始补，避免重复入队。
                             for (int i = 1; i < _points.Count; i++)
                             {
-                                EnqueueFootprint(_points[i], _activeBlock);
+                                EnqueueFootprint(_points[i], _activeBlock, _activeLiquid);
                                 if (_pending.Count >= MaxStrokeCells) break;
                             }
                         }
                         else
                         {
-                            EnqueueFootprint(_hoverCell, _activeBlock);
+                            EnqueueFootprint(_hoverCell, _activeBlock, _activeLiquid);
                         }
                         _lastBrushCell = _hoverCell;
                         _hasLastBrushCell = true;
@@ -621,25 +826,28 @@ namespace Live.Modules.World
 
             int button;
             ushort block;
+            bool liquid = _liquidMode;
+            int selected = liquid ? _liquidId : _blockId;
             if (Input.GetMouseButtonDown(0))
             {
                 button = 0;
-                block = (ushort)_blockId;
+                block = (ushort)selected;
             }
             else if (Input.GetMouseButtonDown(1))
             {
                 button = 1;
-                block = 0;
+                block = 0;   // 方块 = 空气（0）；液体 = 空（FluidManager 的 0 是空，不是水）
             }
             else
             {
                 return;
             }
 
-            if (!IsWritableBlock(world, block)) return;
+            if (!IsWritableTarget(world, block, liquid)) return;
 
             _activeButton = button;
             _activeBlock = block;
+            _activeLiquid = liquid;
             _limitNotified = false;
 
             if (mode == TerraformMode.Brush)
@@ -648,7 +856,7 @@ namespace Live.Modules.World
                 _dragging = true;
                 _lastBrushCell = _hoverCell;
                 _hasLastBrushCell = true;
-                EnqueueFootprint(_hoverCell, _activeBlock);
+                EnqueueFootprint(_hoverCell, _activeBlock, _activeLiquid);
                 if (_pending.Count >= MaxStrokeCells)
                 {
                     NotifyStrokeLimit();
@@ -669,7 +877,7 @@ namespace Live.Modules.World
         private void FinishShape(WorldGeneration world, TerraformMode mode)
         {
             _dragging = false;
-            if (!IsWritableBlock(world, _activeBlock)) return;
+            if (!IsWritableTarget(world, _activeBlock, _activeLiquid)) return;
 
             _shapeCells.Clear();
             _shapeSeen.Clear();
@@ -692,7 +900,7 @@ namespace Live.Modules.World
                 {
                     for (int x = minX; x <= maxX; x++)
                     {
-                        _shapeCells.Add(new PendingCell { X = x, Y = y, Block = _activeBlock });
+                        _shapeCells.Add(new PendingCell { X = x, Y = y, Block = _activeBlock, Liquid = _activeLiquid });
                     }
                 }
             }
@@ -718,7 +926,7 @@ namespace Live.Modules.World
                             _shapeCells.Clear();
                             return;
                         }
-                        _shapeCells.Add(new PendingCell { X = x, Y = y, Block = _activeBlock });
+                        _shapeCells.Add(new PendingCell { X = x, Y = y, Block = _activeBlock, Liquid = _activeLiquid });
                     }
                 }
             }
@@ -730,7 +938,7 @@ namespace Live.Modules.World
             _strokeClosing = true;
         }
 
-        private void EnqueueFootprint(Vector2Int center, ushort block)
+        private void EnqueueFootprint(Vector2Int center, ushort block, bool liquid)
         {
             _scratch.Clear();
             TerraformBrush.Footprint(center, BrushSize, SquareShape, _scratch);
@@ -740,7 +948,7 @@ namespace Live.Modules.World
                 int y = _scratch[i].y;
                 if (x < 0 || y < 0 || x >= _width || y >= _height) continue;
                 if (_pending.Count >= MaxStrokeCells) return;
-                _pending.Enqueue(new PendingCell { X = x, Y = y, Block = block });
+                _pending.Enqueue(new PendingCell { X = x, Y = y, Block = block, Liquid = liquid });
             }
         }
 
@@ -768,6 +976,41 @@ namespace Live.Modules.World
                 {
                     PendingCell cell = _pending.Dequeue();
                     if (cell.X < 0 || cell.Y < 0 || cell.X >= width || cell.Y >= height) continue;
+
+                    if (cell.Liquid)
+                    {
+                        FluidManager fluids = FluidManager.main;
+                        if (!IsWritableLiquid(world, fluids, cell.Block)) continue;
+                        byte oldFluid = fluids.GetLiquid(cell.X, cell.Y);
+                        byte newFluid = (byte)cell.Block;
+                        if (oldFluid == newFluid) continue;
+                        TerraformStroke fluidStroke = _stroke;
+                        if (fluidStroke != null)
+                        {
+                            long fluidKey = TerraformBrush.Key(cell.X, cell.Y);
+                            if (fluidStroke.FluidSeen.Add(fluidKey))
+                            {
+                                if (fluidStroke.FluidEdits.Count >= MaxStrokeCells)
+                                {
+                                    full = true;
+                                    break;
+                                }
+                                fluidStroke.FluidEdits.Add(new TerraformFluidEdit
+                                {
+                                    X = cell.X,
+                                    Y = cell.Y,
+                                    Old = oldFluid,
+                                    New = newFluid
+                                });
+                            }
+                        }
+                        // 只写 FluidManager.fluid（走游戏 SetLiquid：边界已由上方坐标校验，clamp 不改变结果）；
+                        // 不碰方块、不刷 chunk、不清寻路缓存 —— 液体不影响寻路与 Tilemap。
+                        WriteFluidRaw(fluids, cell.X, cell.Y, newFluid);
+                        done++;
+                        continue;
+                    }
+
                     if (!IsWritableBlock(world, cell.Block)) continue;
 
                     Vector2Int pos = new Vector2Int(cell.X, cell.Y);
@@ -845,6 +1088,19 @@ namespace Live.Modules.World
             WriteBlock(world, x, y, block, width, height);
         }
 
+        /// <summary>写一格液体：直接走 FluidManager.SetLiquid（内部 clamp 到世界范围后 fluid.Set）。值相同不写。</summary>
+        private static void WriteFluidRaw(FluidManager fluids, int x, int y, byte value)
+        {
+            if (fluids == null) return;
+            if (!ReferenceEquals(FluidManager.main, fluids)) return;
+            byte[,] grid = fluids.fluid;
+            if (grid == null) return;
+            if (value > MaxLiquidId) return;
+            if (x < 0 || y < 0 || x >= grid.GetLength(0) || y >= grid.GetLength(1)) return;
+            if (fluids.GetLiquid(x, y) == value) return;
+            fluids.SetLiquid(x, y, value);
+        }
+
         /// <summary>每个脏 chunk 只调一次 WorldGeneration::UpdateChunk（重写整块 64×64 瓦片 + Invoke ChunkUpdated）。</summary>
         private void FlushDirtyChunks(WorldGeneration world)
         {
@@ -886,7 +1142,7 @@ namespace Live.Modules.World
             _stroke = null;
             _strokeClosing = false;
             _hasLastBrushCell = false;
-            if (stroke == null || stroke.Edits.Count == 0) return;
+            if (stroke == null || stroke.TotalEdits == 0) return;
 
             _undo.Add(stroke);
             while (_undo.Count > UndoLimit) _undo.RemoveAt(0);
@@ -1002,32 +1258,21 @@ namespace Live.Modules.World
 
                 if (_previewCells.Count == 0) return;
 
-                ushort previewBlock = _dragging ? _activeBlock : (ushort)_blockId;
-                Color color = previewBlock == 0 ? Theme.Disabled : Theme.Accent;
+                // 预览颜色跟随当前绘制对象：拖拽中用按下时的快照，否则用面板当前选项。
+                bool previewLiquid = _dragging ? _activeLiquid : _liquidMode;
+                int previewTarget = _dragging ? (int)_activeBlock : (previewLiquid ? _liquidId : _blockId);
+                Color color = previewTarget == 0 ? Theme.Disabled : (previewLiquid ? LiquidColor(previewTarget) : Theme.Accent);
                 float edgeWidth = Mathf.Max(1f, Theme.OutlineWidth);
 
-                for (int i = 0; i < _previewCells.Count; i++)
+                BuildPreviewRuns();
+                DrawPreviewRuns(world, cam, color, edgeWidth);
+
+                // 悬停格单独叠一层更亮的填充（预览集合里已经有一层 0.14 的底色）。
+                if (hoverValid)
                 {
-                    Vector2Int c = _previewCells[i];
-                    Vector2 center = world.BlockToWorldPos(c);
-                    Vector3 center3 = new Vector3(center.x, center.y, 0f);
-                    Vector2 screen;
-                    if (!WorldProject.TryProject(cam, center3, out screen)) continue;
-                    float half = WorldProject.HalfCellPixels(cam, center3);
-                    Rect rect = new Rect(screen.x - half, screen.y - half, half * 2f, half * 2f);
-
-                    if (c.x == cell.x && c.y == cell.y)
-                        GD.Fill(rect, Theme.WithAlpha(color, 0.22f));
-
-                    // 只画并集的外边界：邻居也在预览里就不画那条边。
-                    if (!_previewSet.Contains(TerraformBrush.Key(c.x + 1, c.y)))
-                        GD.Fill(new Rect(rect.xMax - edgeWidth, rect.y, edgeWidth, rect.height), color);
-                    if (!_previewSet.Contains(TerraformBrush.Key(c.x - 1, c.y)))
-                        GD.Fill(new Rect(rect.x, rect.y, edgeWidth, rect.height), color);
-                    if (!_previewSet.Contains(TerraformBrush.Key(c.x, c.y + 1)))
-                        GD.Fill(new Rect(rect.x, rect.yMax - edgeWidth, rect.width, edgeWidth), color);
-                    if (!_previewSet.Contains(TerraformBrush.Key(c.x, c.y - 1)))
-                        GD.Fill(new Rect(rect.x, rect.y, rect.width, edgeWidth), color);
+                    Rect hoverRect;
+                    if (TryProjectCellSpan(world, cam, cell.x, cell.y, cell.x, cell.y, out hoverRect))
+                        GD.Fill(hoverRect, Theme.WithAlpha(color, 0.26f));
                 }
             }
             catch (Exception e)
@@ -1042,6 +1287,159 @@ namespace Live.Modules.World
             if (_previewCells.Count >= PreviewLimit) return;
             if (!_previewSet.Add(TerraformBrush.Key(cell.x, cell.y))) return;
             _previewCells.Add(cell);
+        }
+
+        /// <summary>
+        /// 把 _previewCells 展开成三类合并用的「线段种子」：
+        ///   · 填充：每格 (行 y, 列 x)；
+        ///   · 水平外边界：格 (x, y) 的上边（Side = 1，y+1 邻居不在预览里）或下边（Side = 0，y-1 邻居不在预览里）；
+        ///   · 垂直外边界：右边（Side = 1，x+1 邻居不在）或左边（Side = 0，x-1 邻居不在）。
+        /// 世界 +y 朝上、IMGUI y 朝下（WorldProject.TryProject 已经翻过），所以 y+1 邻居共享的是「上边」。
+        /// 旧实现把 y+1 缺邻居画在了 rect.yMax（下边），y-1 缺邻居画在 rect.y（上边），上下反了；
+        /// 而且逐格画短段、不合并，看起来就是一圈断括号。
+        /// </summary>
+        private void BuildPreviewRuns()
+        {
+            _hEdges.Clear();
+            _vEdges.Clear();
+            _fillRuns.Clear();
+            for (int i = 0; i < _previewCells.Count; i++)
+            {
+                Vector2Int c = _previewCells[i];
+                _fillRuns.Add(new PreviewEdge { Fixed = c.y, Side = 0, Pos = c.x });
+                if (!_previewSet.Contains(TerraformBrush.Key(c.x, c.y + 1)))
+                    _hEdges.Add(new PreviewEdge { Fixed = c.y, Side = 1, Pos = c.x });
+                if (!_previewSet.Contains(TerraformBrush.Key(c.x, c.y - 1)))
+                    _hEdges.Add(new PreviewEdge { Fixed = c.y, Side = 0, Pos = c.x });
+                if (!_previewSet.Contains(TerraformBrush.Key(c.x + 1, c.y)))
+                    _vEdges.Add(new PreviewEdge { Fixed = c.x, Side = 1, Pos = c.y });
+                if (!_previewSet.Contains(TerraformBrush.Key(c.x - 1, c.y)))
+                    _vEdges.Add(new PreviewEdge { Fixed = c.x, Side = 0, Pos = c.y });
+            }
+        }
+
+        private static int ComparePreviewEdge(PreviewEdge a, PreviewEdge b)
+        {
+            int c = a.Fixed.CompareTo(b.Fixed);
+            if (c != 0) return c;
+            c = a.Side.CompareTo(b.Side);
+            if (c != 0) return c;
+            return a.Pos.CompareTo(b.Pos);
+        }
+
+        private static int ComparePreviewFill(PreviewEdge a, PreviewEdge b)
+        {
+            int c = a.Fixed.CompareTo(b.Fixed);
+            return c != 0 ? c : a.Pos.CompareTo(b.Pos);
+        }
+
+        /// <summary>绘制合并后的预览：先按行铺半透明填充段，再画合并后的外轮廓直线段。</summary>
+        private void DrawPreviewRuns(WorldGeneration world, Camera cam, Color color, float edgeWidth)
+        {
+            float halfW = edgeWidth * 0.5f;
+            float thickness = halfW * 2f;
+
+            if (_fillRuns.Count > 0)
+            {
+                _fillRuns.Sort(FillOrder);
+                Color fill = Theme.WithAlpha(color, 0.14f);
+                int i = 0;
+                while (i < _fillRuns.Count)
+                {
+                    int y = _fillRuns[i].Fixed;
+                    int x0 = _fillRuns[i].Pos;
+                    int x1 = x0;
+                    int j = i + 1;
+                    while (j < _fillRuns.Count && _fillRuns[j].Fixed == y && _fillRuns[j].Pos == x1 + 1)
+                    {
+                        x1 = _fillRuns[j].Pos;
+                        j++;
+                    }
+                    Rect r;
+                    if (TryProjectCellSpan(world, cam, x0, y, x1, y, out r)) GD.Fill(r, fill);
+                    i = j;
+                }
+            }
+
+            DrawEdgeRuns(world, cam, _hEdges, color, halfW, thickness, true);
+            DrawEdgeRuns(world, cam, _vEdges, color, halfW, thickness, false);
+        }
+
+        /// <summary>
+        /// 已排序的边界边 → 合并成连续直线段再画：
+        ///   · horizontal：同 (Fixed = 行 y, Side) 且 Pos(x) 连续的一串格 = 一条水平线，从首格左边界到末格右边界；
+        ///     Side = 1 → 上边界线（格心 y + 0.5），Side = 0 → 下边界线（格心 y - 0.5）；
+        ///   · 垂直同理：Fixed = 列 x，Pos(y) 连续 → 从首格下边界到末格上边界，Side = 1 → 右边界线（x + 0.5）。
+        /// 端点由 WorldProject.TryProject 每帧用当前 Camera.main 投影（含 orthographicSize，Fov 改后自动对齐）；
+        /// 线段两端各外延半条线宽，拐角处水平线与垂直线重叠半个线宽，轮廓闭合不留缝。
+        /// </summary>
+        private static void DrawEdgeRuns(WorldGeneration world, Camera cam, List<PreviewEdge> edges, Color color, float halfW, float thickness, bool horizontal)
+        {
+            if (edges.Count == 0) return;
+            edges.Sort(EdgeOrder);
+            int i = 0;
+            while (i < edges.Count)
+            {
+                PreviewEdge first = edges[i];
+                int pos1 = first.Pos;
+                int j = i + 1;
+                while (j < edges.Count && edges[j].Fixed == first.Fixed && edges[j].Side == first.Side && edges[j].Pos == pos1 + 1)
+                {
+                    pos1 = edges[j].Pos;
+                    j++;
+                }
+
+                float sideOffset = first.Side == 1 ? 0.5f : -0.5f;
+                Vector2 a = default(Vector2), b = default(Vector2);
+                bool ok;
+                if (horizontal)
+                {
+                    ok = TryProjectCellOffset(world, cam, first.Pos, first.Fixed, -0.5f, sideOffset, out a)
+                         && TryProjectCellOffset(world, cam, pos1, first.Fixed, 0.5f, sideOffset, out b);
+                }
+                else
+                {
+                    ok = TryProjectCellOffset(world, cam, first.Fixed, first.Pos, sideOffset, -0.5f, out a)
+                         && TryProjectCellOffset(world, cam, first.Fixed, pos1, sideOffset, 0.5f, out b);
+                }
+
+                if (ok)
+                {
+                    float minX = Mathf.Min(a.x, b.x), maxX = Mathf.Max(a.x, b.x);
+                    float minY = Mathf.Min(a.y, b.y), maxY = Mathf.Max(a.y, b.y);
+                    if (horizontal)
+                    {
+                        float cy = (minY + maxY) * 0.5f;
+                        GD.Fill(new Rect(minX - halfW, cy - halfW, (maxX - minX) + thickness, thickness), color);
+                    }
+                    else
+                    {
+                        float cx = (minX + maxX) * 0.5f;
+                        GD.Fill(new Rect(cx - halfW, minY - halfW, thickness, (maxY - minY) + thickness), color);
+                    }
+                }
+                i = j;
+            }
+        }
+
+        /// <summary>格 (refX, refY) 的格心 + 格单位偏移 (offsetX, offsetY) → IMGUI 像素（一格 = 1 世界单位）。</summary>
+        private static bool TryProjectCellOffset(WorldGeneration world, Camera cam, int refX, int refY, float offsetX, float offsetY, out Vector2 screen)
+        {
+            Vector2 center = world.BlockToWorldPos(new Vector2Int(refX, refY));
+            return WorldProject.TryProject(cam, new Vector3(center.x + offsetX, center.y + offsetY, 0f), out screen);
+        }
+
+        /// <summary>格 [x0..x1] × [y0..y1] 并集的世界矩形 → IMGUI 像素矩形（对角两角投影取 min/max）。</summary>
+        private static bool TryProjectCellSpan(WorldGeneration world, Camera cam, int x0, int y0, int x1, int y1, out Rect rect)
+        {
+            rect = default(Rect);
+            Vector2 a, b;
+            if (!TryProjectCellOffset(world, cam, x0, y0, -0.5f, -0.5f, out a)) return false;
+            if (!TryProjectCellOffset(world, cam, x1, y1, 0.5f, 0.5f, out b)) return false;
+            float minX = Mathf.Min(a.x, b.x), maxX = Mathf.Max(a.x, b.x);
+            float minY = Mathf.Min(a.y, b.y), maxY = Mathf.Max(a.y, b.y);
+            rect = new Rect(minX, minY, maxX - minX, maxY - minY);
+            return true;
         }
     }
 

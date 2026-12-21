@@ -20,14 +20,28 @@ namespace Live.Modules.World
         internal ushort New;
     }
 
+    /// <summary>液体格一次改动（FluidManager.fluid[x,y]）：0 = 空（不是水），1..7 = 液体的 id（见 FluidManager.LiquidName）。</summary>
+    internal struct TerraformFluidEdit
+    {
+        internal int X;
+        internal int Y;
+        internal byte Old;
+        internal byte New;
+    }
+
     /// <summary>
     /// 一笔（一次按下到松开，或一次直线 / 矩形确认）的全部改动。
-    /// Seen 保证同一格在一笔里只记录第一次碰到的旧 id —— 来回拖动同一格不能把旧值覆盖成中途值。
+    /// Seen / FluidSeen 保证同一格在一笔里只记录第一次碰到的旧 id —— 来回拖动同一格不能把旧值覆盖成中途值。
+    /// 方块改动在 Edits，液体改动在 FluidEdits（同一笔不可能同时改两种：绘制对象在按下时定死）。
     /// </summary>
     internal sealed class TerraformStroke
     {
         internal readonly List<TerraformEdit> Edits = new List<TerraformEdit>();
         internal readonly HashSet<long> Seen = new HashSet<long>();
+        internal readonly List<TerraformFluidEdit> FluidEdits = new List<TerraformFluidEdit>();
+        internal readonly HashSet<long> FluidSeen = new HashSet<long>();
+
+        internal int TotalEdits => Edits.Count + FluidEdits.Count;
     }
 
     /// <summary>

@@ -1,3 +1,4 @@
+using System;
 using Live.Core;
 using UnityEngine;
 
@@ -176,7 +177,7 @@ namespace Live.GUI
             float caretScroll = 0f;
             if (editing)
             {
-                caretScroll = DrawEditField(ctx, field, ctx.EditBuffer);
+                caretScroll = DrawEditField(ctx, owner, setting, field, mouse);
             }
             else
             {
@@ -191,6 +192,8 @@ namespace Live.GUI
                     ctx.EditBuffer = setting.EditText;
                     ctx.EditCaret = ctx.EditBuffer.Length;
                     ctx.EditFrame = Time.frameCount;
+                    ctx.EditIme = ImeTextInput.Available;
+                    ctx.EditFocusPending = ctx.EditIme;
                     ClickGuiManager.SelectAll = true; // 全选：第一次输入即替换旧值
                     editing = true;
                 }
@@ -276,7 +279,7 @@ namespace Live.GUI
             float caretScroll = 0f;
             if (editing)
             {
-                caretScroll = DrawEditField(ctx, field, ctx.EditBuffer);
+                caretScroll = DrawEditField(ctx, owner, setting, field, mouse);
             }
             else
             {
@@ -297,6 +300,8 @@ namespace Live.GUI
                 ctx.EditBuffer = setting.Value ?? string.Empty;
                 ctx.EditCaret = ctx.EditBuffer.Length;
                 ctx.EditFrame = Time.frameCount;
+                ctx.EditIme = ImeTextInput.Available;
+                ctx.EditFocusPending = ctx.EditIme;
                 ClickGuiManager.SelectAll = false;
                 caretScroll = 0f;
             }
@@ -314,16 +319,50 @@ namespace Live.GUI
         }
 
         /// <summary>
-        /// 编辑态输入框的绘制（TextSetting 与滑条数值共用）：底色 + 强调描边 + 缓冲区 + 闪烁 caret。
-        /// 返回 caret 的横向滚动量，供「编辑中点击」把鼠标 x 换算回字符索引。
+        /// 编辑态输入框的绘制（TextSetting 与滑条数值共用）：底色 + 强调描边 + 文本。
+        /// 正常走 IMGUI 原生 GUI.TextField（中文输入法）：文字、选区、光标、IME 预编辑/候选窗都由 Unity 画，
+        /// 返回的字符串写回 ctx.EditBuffer；只有 IMGUI 不可用时才退回旧的 Event.character 自绘路径（闪烁 caret）。
+        /// 返回 caret 的横向滚动量（IMGUI 路径恒为 0，只供旧自绘路径的「编辑中点击定位」用）。
         /// </summary>
-        private static float DrawEditField(GuiContext ctx, Rect field, string buffer)
+        private static float DrawEditField(GuiContext ctx, string owner, Live.Core.Setting setting, Rect field, Vector2 mouse)
         {
+            // 记录输入框在 GUI 屏幕坐标下的矩形（mouse 是组内局部坐标，ctx.Mouse 是屏幕 GUI 坐标，
+            // 两者之差就是当前组的原点）：ClickGuiManager.HandleClickAway 用它判断「点在自己身上」，
+            // 点在框内时不提交、交给 IMGUI 定位光标。
+            Vector2 origin = ctx.Mouse - mouse;
+            ctx.EditFieldScreen = new Rect(field.x + origin.x, field.y + origin.y, field.width, field.height);
+
             Draw.Fill(field, Theme.WithAlpha(Color.black, 0.6f));
             Draw.Border(field, Theme.Accent, Theme.OutlineWidth);
 
-            string text = buffer ?? string.Empty;
+            string text = ctx.EditBuffer ?? string.Empty;
             Rect textRect = ValueTextRect(field);
+
+            if (ctx.EditIme && ImeTextInput.Available)
+            {
+                string id = "Live.Settings." + owner + "/" + setting.Key;
+                string next = ImeTextInput.Field(id, field, text, true, ref ctx.EditFocusPending);
+                // TextField 画完后才知道焦点有没有交接成功：成功则 HandleKeyboard 把按键全让给 IMGUI，
+                // 失败（例如该 Game 的 IMGUI 焦点机制异常）则退回旧的 Event.character 键盘路径。
+                ctx.EditImeFocused = ImeTextInput.HasFocus(id);
+                if (!string.Equals(next, text, StringComparison.Ordinal))
+                {
+                    ctx.EditBuffer = next ?? string.Empty;
+                    ctx.EditCaret = ctx.EditBuffer.Length;
+                    ClickGuiManager.SelectAll = false;
+                }
+                return 0f;
+            }
+
+            if (ctx.EditIme)
+            {
+                // IMGUI 在本趟抛过异常被禁用：退回旧的键盘路径（HandleKeyboard 同样看 ImeTextInput.Available）。
+                ctx.EditIme = false;
+                ctx.EditFocusPending = false;
+                ctx.EditImeFocused = false;
+            }
+
+            // ── 兜底：旧的 Event.character 自绘路径（IMGUI 不可用） ──
             // 编辑中：Ctrl+A 全选时整行铺强调色底，文字仍静态绘制（滚动会和光标打架）。
             if (ClickGuiManager.SelectAll)
                 Draw.Fill(textRect, Theme.WithAlpha(Theme.Accent, 0.35f));

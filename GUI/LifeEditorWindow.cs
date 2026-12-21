@@ -188,6 +188,10 @@ namespace Live.GUI
         private float _scroll;
         private float _contentHeight;
 
+        // 垂直滚动条拖拽：_scrollDragging 为按住滑块中，_scrollGrab = 起抓时指针到滑块顶端的像素偏移（与 _dragStartFrame 配对）。
+        private bool _scrollDragging;
+        private float _scrollGrab;
+
         private int _clickFrame = -1;
         private int _wheelFrame = -1;
         private int _escFrame = -1;
@@ -231,6 +235,7 @@ namespace Live.GUI
                 _dragRow = null;
                 _dragging = false;
                 _dragStartFrame = -1;
+                _scrollDragging = false;
                 _rowsBody = null;          // 下次绘制重建行（换局/读档后 Limb 实例会变）
                 _rowsLimbCount = -1;
                 _rowsLimbFirst = null;
@@ -262,6 +267,7 @@ namespace Live.GUI
             _dragRow = null;
             _dragging = false;
             _dragStartFrame = -1;
+            _scrollDragging = false;
             _closeGuiPending = false;
             ReleaseHolds();          // 关窗即停止保持：不在玩家看不见的时候继续改身体
             HudLayer.Unregister(this);
@@ -347,6 +353,10 @@ namespace Live.GUI
         {
             _scroll = Mathf.Clamp(_scroll, 0f, Mathf.Max(0f, _contentHeight - content.height));
 
+            // 滚动条交互先于内容控件（标题栏/滑条/按钮）：抓取带贴在内容区右缘，先命中并 e.Use()，
+            // 否则贴着边缘的按下会先被行内控件吃掉，滚动条永远收不到 MouseDown。
+            HandleScrollBar(content);
+
             GD.Fill(content, Theme.WithAlpha(Color.black, 0.25f));
             GD.Border(content, Theme.WithAlpha(Theme.TextDim, 0.35f), Theme.OutlineWidth);
 
@@ -374,18 +384,90 @@ namespace Live.GUI
             if (_contentHeight > content.height) DrawScrollBar(content);
         }
 
+        /// <summary>滚动条几何（屏幕坐标）：滑块高按可见比例、至少 RowHeight*0.8，并夹在内容高度内；span 为滑块行程。</summary>
+        private void ScrollGeometry(Rect content, out float thumbHeight, out float span, out float maxScroll)
+        {
+            maxScroll = Mathf.Max(0f, _contentHeight - content.height);
+            float ratio = Mathf.Clamp01(content.height / Mathf.Max(1f, _contentHeight));
+            thumbHeight = Mathf.Min(content.height, Mathf.Max(Theme.RowHeight * 0.8f, content.height * ratio));
+            span = Mathf.Max(1f, content.height - thumbHeight);
+        }
+
+        /// <summary>
+        /// 垂直滚动条交互：抓取带 = max(轨道宽, 8*Scale)，先于内容控件命中并 e.Use()。
+        /// 滑块：MouseDown 抓住，之后每趟用 Input.GetMouseButton(0)/_mouse 轮询续拖（本游戏 OnGUI 的
+        /// MouseDrag/MouseUp 事件不可靠，理由同字段 _dragStartFrame 的注释），指针移出内容区/窗口也继续跟随，松手结束。
+        /// 轨道空白：翻一页（page = 可见内容高度减一行），方向由点击在滑块上方/下方决定。
+        /// </summary>
+        private void HandleScrollBar(Rect content)
+        {
+            if (GuiVisible())
+            {
+                _scrollDragging = false;
+                return;
+            }
+            Event e = Event.current;
+            if (e == null) return;
+
+            float thumbHeight, span, maxScroll;
+            ScrollGeometry(content, out thumbHeight, out span, out maxScroll);
+
+            if (_scrollDragging)
+            {
+                if (e.type == EventType.MouseUp || (Time.frameCount != _dragStartFrame && !Input.GetMouseButton(0)))
+                {
+                    _scrollDragging = false;
+                    _dragStartFrame = -1;
+                    return;
+                }
+                if (maxScroll <= 0f)
+                {
+                    _scrollDragging = false;
+                    return;
+                }
+                float t = Mathf.Clamp01((_mouse.y - _scrollGrab - content.y) / span);
+                _scroll = Mathf.Clamp(t * maxScroll, 0f, maxScroll);
+                if (e.type == EventType.MouseDrag || e.type == EventType.MouseDown) e.Use();
+                return;
+            }
+
+            if (maxScroll <= 0f) return;
+            if (e.type != EventType.MouseDown || e.button != 0) return;
+            if (_clickFrame == Time.frameCount) return;
+
+            float zone = Mathf.Max(Theme.ScrollTrackWidth, 8f * Theme.Scale);
+            Rect zoneHit = new Rect(content.xMax - zone, content.y, zone, content.height);
+            if (!zoneHit.Contains(_mouse)) return;
+
+            float tt = Mathf.Clamp01(_scroll / maxScroll);
+            float thumbY = content.y + span * tt;
+            Rect thumbHit = new Rect(content.xMax - zone, thumbY, zone, thumbHeight);
+            _clickFrame = Time.frameCount;
+            if (thumbHit.Contains(_mouse))
+            {
+                _scrollDragging = true;
+                _dragStartFrame = Time.frameCount;
+                _scrollGrab = _mouse.y - thumbY;
+            }
+            else
+            {
+                float page = Mathf.Max(Theme.RowHeight, content.height - Theme.RowHeight);
+                _scroll = Mathf.Clamp(_scroll + (_mouse.y < thumbY ? -page : page), 0f, maxScroll);
+            }
+            e.Use();
+        }
+
         private void DrawScrollBar(Rect content)
         {
             float trackWidth = Theme.ScrollTrackWidth;
             float x = content.xMax - trackWidth;
             GD.Fill(new Rect(x, content.y, trackWidth, content.height), Theme.WithAlpha(Color.black, 0.35f));
 
-            float ratio = Mathf.Clamp01(content.height / Mathf.Max(1f, _contentHeight));
-            float thumbHeight = Mathf.Max(Theme.RowHeight * 0.8f, content.height * ratio);
-            float maxScroll = Mathf.Max(1e-3f, _contentHeight - content.height);
-            float t = Mathf.Clamp01(_scroll / maxScroll);
-            GD.Fill(new Rect(x, content.y + (content.height - thumbHeight) * t, trackWidth, thumbHeight),
-                Theme.WithAlpha(Theme.Accent, 0.85f));
+            float thumbHeight, span, maxScroll;
+            ScrollGeometry(content, out thumbHeight, out span, out maxScroll);
+            float t = maxScroll <= 0f ? 0f : Mathf.Clamp01(_scroll / maxScroll);
+            GD.Fill(new Rect(x, content.y + span * t, trackWidth, thumbHeight),
+                Theme.WithAlpha(Theme.Accent, _scrollDragging ? 1f : 0.85f));
         }
 
         private float DrawSections(List<Section> sections, int depth, float width, Vector2 local, float y)

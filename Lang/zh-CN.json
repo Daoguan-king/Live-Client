@@ -1136,5 +1136,19 @@
   "ime_ugui_warn": "注意：启用 uGUI 测试会临时放开游戏输入（EventSystem 需要启用：点击/按键会传给游戏，模块快捷键也可能触发）；停用或关窗即恢复。",
   "ime_clipboard_hint": "或按 Ctrl+V",
   "ime_off": "未启用",
-  "ime_scheme_f_box": "原生 EDIT 覆盖在此处"
+  "ime_scheme_f_box": "原生 EDIT 覆盖在此处",
+  "uiextras_click_hint_1": "这只是版本，没必要点:)",
+  "uiextras_click_hint_2": "真的没必要",
+  "uiextras_click_hint_3": "不要点了",
+  "uiextras_click_hint_4": "真的不要再点了:(",
+  "uiextras_click_hint_5": "哈哈哈！你发现彩蛋了！",
+  "uiextras_festival_christmas": "真拿你没办法，圣诞快乐！",
+  "uiextras_festival_newyear": "真拿你没办法，新年快乐！",
+  "uiextras_festival_halloween": "真拿你没办法，万圣节快乐！",
+  "terraform_kind": "绘制对象",
+  "terraform_kind_block": "方块",
+  "terraform_kind_liquid": "液体",
+  "terraform_liquid_list": "液体（水 / 岩浆 …）",
+  "terraform_selected_liquid": "当前液体",
+  "terraform_freeze_fluid": "凝固液体模拟（勾选后已画液体不被冲走）"
 }

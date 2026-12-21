@@ -133,9 +133,31 @@ namespace Live.GUI
                 return;
             }
 
+            // 编辑态走 IMGUI 原生 TextField（中文输入法）时：字符、退格、方向键、Ctrl+A/V 全部交给
+            // Unity 的 TextField 自己处理（它在同一趟稍后绘制时收到这个 KeyDown），这里只截 Enter 提交 /
+            // Esc 取消。输入法组合期间（Input.compositionString 非空）连这两个键也不能碰——那是输入法的
+            // 选字/取消键，必须原样放行。
+            if (_ctx.EditIme && ImeTextInput.Available && _ctx.EditImeFocused)
+            {
+                if (ImeTextInput.IsComposing()) return;
+                if (e.keyCode == KeyCode.Escape)
+                {
+                    CancelEdit();
+                    e.Use();
+                    return;
+                }
+                if (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter)
+                {
+                    CommitEdit();
+                    e.Use();
+                    return;
+                }
+                return;
+            }
+
             if (e.control || e.command)
             {
-                // IMGUI 的 char 事件带不来中文，粘贴必须走系统剪贴板这条独立通道。
+                // 旧自绘兜底路径：IMGUI 的 char 事件带不来中文，粘贴必须走系统剪贴板这条独立通道。
                 if (e.keyCode == KeyCode.A)
                 {
                     SelectAll = true;
@@ -246,7 +268,10 @@ namespace Live.GUI
             if (e.type != EventType.MouseDown) return;
             if (Time.frameCount == _ctx.EditFrame && Time.frameCount == _ctx.CaptureFrame) return;
 
-            if (_ctx.EditTarget != null && Time.frameCount != _ctx.EditFrame) CommitEdit();
+            // 点在自己正在编辑的输入框上不提交：交给 IMGUI TextField 定位光标/选区，否则每次点击都会
+            // 先把缓冲区提交再按 Enter 重新开编辑（输入到一半的非法数值会被丢弃）。
+            if (_ctx.EditTarget != null && Time.frameCount != _ctx.EditFrame && !_ctx.EditFieldScreen.Contains(_ctx.Mouse))
+                CommitEdit();
             if (_ctx.Capture != CaptureKind.None && Time.frameCount != _ctx.CaptureFrame)
             {
                 _ctx.Capture = CaptureKind.None;
@@ -274,7 +299,12 @@ namespace Live.GUI
             _ctx.EditTarget = null;
             _ctx.EditBuffer = string.Empty;
             _ctx.EditCaret = 0;
+            _ctx.EditIme = false;
+            _ctx.EditFocusPending = false;
+            _ctx.EditImeFocused = false;
+            _ctx.EditFieldScreen = new Rect(0f, 0f, 0f, 0f);
             SelectAll = false;
+            ImeTextInput.Release();   // IMGUI 失焦：GUIUtility.keyboardControl = 0
         }
 
         /// <summary>

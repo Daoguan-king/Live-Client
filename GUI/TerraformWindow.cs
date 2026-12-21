@@ -36,6 +36,9 @@ namespace Live.GUI
             internal Rect Bounds;
             internal Rect Title;
             internal Rect Close;
+            internal Rect KindLabel;
+            internal Rect KindBlock;
+            internal Rect KindLiquid;
             internal Rect GroupPrev;
             internal Rect GroupLabel;
             internal Rect GroupNext;
@@ -74,8 +77,11 @@ namespace Live.GUI
         private int _wheelFrame = -1;
         private int _keyFrame = -1;
         private bool _dragSize;
-        /// <summary>开始拖的那一帧（滑条 / 标题栏共用）：该帧内不判「已松手」，保护极快的点按。</summary>
+        /// <summary>开始拖的那一帧（滑条 / 标题栏 / 列表滚动条共用）：该帧内不判「已松手」，保护极快的点按。</summary>
         private int _dragStartFrame = -1;
+        /// <summary>列表滚动条：_scrollDrag 为按住滑块中，_scrollGrab = 起抓时指针到滑块顶端的像素偏移（与 _dragStartFrame 配对）。</summary>
+        private bool _scrollDrag;
+        private float _scrollGrab;
 
         // ── 列表状态（分类：-1 = 全部，0..GroupCount-1 = BlockTable 分组）──
         private int _group = -1;
@@ -84,6 +90,7 @@ namespace Live.GUI
         private int _builtGroup = int.MinValue;
         private int _builtVersion = int.MinValue;
         private int _builtLang = int.MinValue;
+        private int _builtLiquid = int.MinValue;
 
         private static bool _errorLogged;
 
@@ -125,6 +132,7 @@ namespace Live.GUI
                 _open = true;
                 _dragging = false;
                 _dragSize = false;
+                _scrollDrag = false;
                 _dragStartFrame = -1;
                 _group = -1;
                 _listScroll = 0;
@@ -151,6 +159,8 @@ namespace Live.GUI
             _open = false;
             _dragging = false;
             _dragSize = false;
+            _scrollDrag = false;
+            _scrollGrab = 0f;
             _dragStartFrame = -1;
             _closeGuiPending = false;
 
@@ -220,8 +230,8 @@ namespace Live.GUI
             float row = Theme.OptionRowHeight;
             float inner = Mathf.Max(1f, width - pad * 2f);
             float height = Theme.TitleBarHeight + pad
-                         + row * 2f                  // 分类行 + 画笔大小行
-                         + row * ListRows            // 方块列表
+                         + row * 3f                  // 对象行（方块 | 液体）+ 分类行 + 画笔大小行
+                         + row * ListRows            // 方块 / 液体列表
                          + pad
                          + row * 5f                  // 形状 / 模式 / 撤销重做 / 当前方块 / 提示
                          + pad;
@@ -240,6 +250,17 @@ namespace Live.GUI
             float left = _x + pad;
             float y = _y + Theme.TitleBarHeight + pad;
 
+            float labelW = Mathf.Min(inner * 0.32f, 104f * scale);
+
+            // 对象行：方块 | 液体
+            r.KindLabel = new Rect(left, y, labelW, row);
+            float kindAreaX = left + labelW + pad;
+            float kindAreaW = Mathf.Max(1f, left + inner - kindAreaX);
+            float kindHalf = (kindAreaW - pad) * 0.5f;
+            r.KindBlock = new Rect(kindAreaX, y, kindHalf, row);
+            r.KindLiquid = new Rect(kindAreaX + kindHalf + pad, y, Mathf.Max(1f, kindAreaW - kindHalf - pad), row);
+            y += row;
+
             float arrowW = Mathf.Max(22f * scale, row * 1.4f);
             r.GroupPrev = new Rect(left, y, arrowW, row);
             r.GroupNext = new Rect(left + inner - arrowW, y, arrowW, row);
@@ -249,7 +270,6 @@ namespace Live.GUI
             r.List = new Rect(left, y, inner, row * ListRows);
             y += row * ListRows + pad;
 
-            float labelW = Mathf.Min(inner * 0.32f, 104f * scale);
             float valueW = 44f * scale;
             float trackH = Mathf.Max(3f * scale, Theme.ScrollTrackWidth * 1.5f);
             r.SizeLabel = new Rect(left, y, labelW, row);
@@ -307,7 +327,8 @@ namespace Live.GUI
                 return;
             }
 
-            PaintGroupRow(r);
+            PaintKind(r, module);
+            PaintGroupRow(r, module);
             PaintList(r, module);
             PaintSize(r, module);
             PaintShape(r, module);
@@ -317,8 +338,31 @@ namespace Live.GUI
             GD.Text(r.Hint, L.K("terraform_hint"), GuiStyles.Left, Theme.TextDim);
         }
 
-        private void PaintGroupRow(Rects r)
+        /// <summary>对象切换行：方块（BlockTable）| 液体（FluidManager.fluid 的 1..7）。</summary>
+        private void PaintKind(Rects r, Terraform module)
         {
+            GD.Text(r.KindLabel, L.K("terraform_kind"), GuiStyles.Left, Theme.TextDim);
+            if (Button(r.KindBlock, L.K("terraform_kind_block"), !module.LiquidMode))
+            {
+                module.SetLiquidMode(false);
+                _listScroll = 0;
+            }
+            if (Button(r.KindLiquid, L.K("terraform_kind_liquid"), module.LiquidMode))
+            {
+                module.SetLiquidMode(true);
+                _listScroll = 0;
+            }
+        }
+
+        private void PaintGroupRow(Rects r, Terraform module)
+        {
+            // 液体没有分组：整行显示「液体」标题，隐藏 < > 切换。
+            if (module.LiquidMode)
+            {
+                GD.Text(r.GroupLabel, L.K("terraform_liquid_list"), GuiStyles.Center, Theme.Text);
+                return;
+            }
+
             int groupCount = Mathf.Max(1, BlockTable.GroupCount);
             if (_group < -1) _group = -1;
             if (_group >= groupCount) _group = groupCount - 1;
@@ -344,7 +388,8 @@ namespace Live.GUI
             GD.Fill(r.List, Theme.WithAlpha(Color.black, 0.35f));
             GD.Border(r.List, Theme.WithAlpha(Theme.TextDim, 0.5f), Theme.OutlineWidth);
 
-            RebuildIds();
+            RebuildIds(module);
+            bool liquidMode = module.LiquidMode;
 
             float rowH = Theme.OptionRowHeight;
             int visible = Mathf.Max(1, Mathf.FloorToInt((r.List.height - Theme.Padding * 2f) / Mathf.Max(1f, rowH)));
@@ -352,9 +397,13 @@ namespace Live.GUI
             int maxScroll = Mathf.Max(0, count - visible);
             _listScroll = Mathf.Clamp(_listScroll, 0, maxScroll);
             bool scrollable = maxScroll > 0;
-            float scrollZone = scrollable ? Mathf.Max(Theme.ScrollTrackWidth * 2f, 8f * Theme.Scale) : 0f;
+            float scrollZone = scrollable ? Mathf.Max(Theme.ScrollTrackWidth, 8f * Theme.Scale) : 0f;
             float rowWidth = Mathf.Max(1f, r.List.width - Theme.Padding * 2f - scrollZone);
             float top = r.List.y + Theme.Padding;
+
+            // 滚动条交互必须先于行点击：命中滑块/轨道时 e.Use()，不会点穿到下面的方块行。
+            HandleListScrollBar(r.List, visible, maxScroll);
+            _listScroll = Mathf.Clamp(_listScroll, 0, maxScroll);
 
             for (int i = 0; i < visible; i++)
             {
@@ -363,22 +412,35 @@ namespace Live.GUI
 
                 int id = _ids[index];
                 Rect line = new Rect(r.List.x + Theme.Padding, top + i * rowH, rowWidth, rowH);
-                bool selected = id == module.BlockId;
+                bool selected = liquidMode ? id == module.LiquidId : id == module.BlockId;
                 bool hot = line.Contains(_mouse);
                 if (selected) GD.Fill(line, Theme.WithAlpha(Theme.Accent, 0.3f));
                 else if (hot) GD.Fill(line, Theme.WithAlpha(Color.white, 0.08f));
 
                 float idW = Mathf.Min(rowWidth * 0.25f, 44f * Theme.Scale);
-                GD.TextScrolled(new Rect(line.x + Theme.Padding, line.y,
-                        Mathf.Max(0f, line.width - idW - Theme.Padding * 2f), line.height),
-                    BlockTable.Label(id), GuiStyles.Left, selected ? Theme.Enabled : Theme.Text,
-                    "Terraform/block/" + id + "/" + index, hot);
+                float textX = line.x + Theme.Padding;
+                string label = liquidMode ? Terraform.LiquidName(id) : BlockTable.Label(id);
+                if (liquidMode)
+                {
+                    // 液体色块：直接取 FluidManager.liquidColors[id]（与游戏内液体渲染同源）。
+                    float sw = Mathf.Min(line.height - 6f * Theme.Scale, 18f * Theme.Scale);
+                    float swY = line.y + (line.height - sw) * 0.5f;
+                    Rect swatch = new Rect(textX, swY, sw, sw);
+                    GD.Fill(swatch, Terraform.LiquidColor(id));
+                    GD.Border(swatch, Theme.WithAlpha(Color.black, 0.6f), Theme.OutlineWidth);
+                    textX = swatch.xMax + Theme.Padding;
+                }
+                GD.TextScrolled(new Rect(textX, line.y,
+                        Mathf.Max(0f, line.xMax - idW - Theme.Padding - textX), line.height),
+                    label, GuiStyles.Left, selected ? Theme.Enabled : Theme.Text,
+                    (liquidMode ? "Terraform/liquid/" : "Terraform/block/") + id + "/" + index, hot);
                 GD.Text(new Rect(line.xMax - idW - Theme.Padding, line.y, idW, line.height),
                     "#" + id, GuiStyles.Right, Theme.TextDim);
 
                 if (Clicked(line))
                 {
-                    module.SetBlockId(id);
+                    if (liquidMode) module.SetLiquidId(id);
+                    else module.SetBlockId(id);
                     return;
                 }
             }
@@ -394,7 +456,7 @@ namespace Live.GUI
             // 滚轮：优先用 ScrollWheel 事件；事件没来也认 Input.mouseScrollDelta 轮询（同一帧两趟只算一次）。
             // 不依赖 MouseDrag / MouseUp。
             Event e = Event.current;
-            if (maxScroll > 0 && _wheelFrame != Time.frameCount && r.List.Contains(Pointer()))
+            if (maxScroll > 0 && !_scrollDrag && _wheelFrame != Time.frameCount && r.List.Contains(Pointer()))
             {
                 float dy = 0f;
                 if (e != null && e.type == EventType.ScrollWheel) dy = e.delta.y;
@@ -410,15 +472,23 @@ namespace Live.GUI
             }
         }
 
-        private void RebuildIds()
+        private void RebuildIds(Terraform module)
         {
             int version = BlockTable.Version;
             int lang = (int)L.Language;
-            if (_builtGroup == _group && _builtVersion == version && _builtLang == lang) return;
+            int liquid = module.LiquidMode ? 1 : 0;
+            if (_builtGroup == _group && _builtVersion == version && _builtLang == lang && _builtLiquid == liquid) return;
             _builtGroup = _group;
             _builtVersion = version;
             _builtLang = lang;
+            _builtLiquid = liquid;
             _ids.Clear();
+
+            if (liquid == 1)
+            {
+                for (int id = Terraform.MinLiquidId; id <= Terraform.MaxLiquidId; id++) _ids.Add(id);
+                return;
+            }
 
             if (_group < 0)
             {
@@ -482,22 +552,94 @@ namespace Live.GUI
 
         private void PaintSelected(Rects r, Terraform module)
         {
-            string text = L.K("terraform_selected") + ": " + BlockTable.Label(module.BlockId) + "  #" + module.BlockId;
-            GD.TextScrolled(r.Selected, text, GuiStyles.Left, Theme.Text, "Terraform/selected/" + module.BlockId,
-                r.Selected.Contains(_mouse));
+            bool liquid = module.LiquidMode;
+            int id = liquid ? module.LiquidId : module.BlockId;
+            string text = L.K(liquid ? "terraform_selected_liquid" : "terraform_selected") + ": " + module.SelectedName();
+            GD.TextScrolled(r.Selected, text, GuiStyles.Left, Theme.Text,
+                "Terraform/selected/" + (liquid ? "liquid/" : "block/") + id, r.Selected.Contains(_mouse));
         }
 
-        private static void DrawScrollBar(Rect area, int scroll, int maxScroll)
+        /// <summary>滚动条几何：滑块高按可见比例（1/(maxScroll+1)），至少 RowHeight*0.8；span = 滑块可走的像素行程。</summary>
+        private static void ScrollBarGeometry(Rect area, int maxScroll, out float thumbH, out float span)
+        {
+            thumbH = area.height;
+            span = 1f;
+            if (maxScroll <= 0) return;
+            float ratio = 1f / (maxScroll + 1f);
+            thumbH = Mathf.Min(area.height, Mathf.Max(Theme.RowHeight * 0.8f, area.height * ratio));
+            span = Mathf.Max(1f, area.height - thumbH);
+        }
+
+        /// <summary>
+        /// 列表滚动条交互（与 gui-core 的 MusicWindow / Window / PickerWindow 同一口径）：
+        /// 抓取带 = max(Theme.ScrollTrackWidth, 8*Scale)，先于行点击处理并 e.Use() 防点穿。
+        /// 滑块：MouseDown 抓住并记 grab 偏移 + 起始帧，之后每趟 OnGUI（含 Repaint）轮询 Input.GetMouseButton(0) + Pointer() 续拖，
+        /// 指针移出列表/窗口也继续跟随，像素位置 clamp 到 0..span 再换算成行号（四舍五入、clamp 到 0..maxScroll）；
+        /// MouseUp 或 (frame != 起始帧 && !GetMouseButton(0)) 收尾。轨道空白：翻一页（可见行数），上方减、下方加。
+        /// </summary>
+        private void HandleListScrollBar(Rect area, int visible, int maxScroll)
+        {
+            Event current = Event.current;
+            if (current == null) return;
+
+            if (maxScroll <= 0)
+            {
+                _scrollDrag = false;
+                return;
+            }
+
+            float thumbH, span;
+            ScrollBarGeometry(area, maxScroll, out thumbH, out span);
+            float t = Mathf.Clamp01((float)_listScroll / maxScroll);
+            float thumbY = area.y + span * t;
+
+            if (_scrollDrag)
+            {
+                if (current.type == EventType.MouseUp || (Time.frameCount != _dragStartFrame && !Input.GetMouseButton(0)))
+                {
+                    _scrollDrag = false;
+                    _dragStartFrame = -1;
+                    return;
+                }
+                float pointerY = Pointer().y;
+                float nt = Mathf.Clamp01((pointerY - _scrollGrab - area.y) / span);
+                _listScroll = Mathf.Clamp(Mathf.RoundToInt(nt * maxScroll), 0, maxScroll);
+                if (current.type != EventType.Repaint) current.Use();
+                return;
+            }
+
+            if (current.type != EventType.MouseDown || current.button != 0) return;
+
+            float zone = Mathf.Max(Theme.ScrollTrackWidth, 8f * Theme.Scale);
+            Rect zoneHit = new Rect(area.xMax - zone, area.y, zone, area.height);
+            if (!zoneHit.Contains(_mouse)) return;
+
+            Rect thumbHit = new Rect(area.xMax - zone, thumbY, zone, thumbH);
+            if (thumbHit.Contains(_mouse))
+            {
+                _scrollDrag = true;
+                _dragStartFrame = Time.frameCount;
+                _scrollGrab = Pointer().y - thumbY;
+            }
+            else
+            {
+                int page = Mathf.Max(1, visible);
+                _listScroll = Mathf.Clamp(_mouse.y < thumbY ? _listScroll - page : _listScroll + page, 0, maxScroll);
+            }
+            current.Use();
+        }
+
+        private void DrawScrollBar(Rect area, int scroll, int maxScroll)
         {
             float trackWidth = Theme.ScrollTrackWidth;
             float x = area.xMax - trackWidth;
             GD.Fill(new Rect(x, area.y, trackWidth, area.height), Theme.WithAlpha(Color.black, 0.35f));
 
-            float ratio = maxScroll <= 0 ? 1f : 1f / (maxScroll + 1f);
-            float thumb = Mathf.Max(Theme.RowHeight * 0.8f, area.height * ratio);
+            float thumbH, span;
+            ScrollBarGeometry(area, maxScroll, out thumbH, out span);
             float t = maxScroll <= 0 ? 0f : Mathf.Clamp01((float)scroll / maxScroll);
-            GD.Fill(new Rect(x, area.y + (area.height - thumb) * t, trackWidth, thumb),
-                Theme.WithAlpha(Theme.Accent, 0.85f));
+            GD.Fill(new Rect(x, area.y + span * t, trackWidth, thumbH),
+                Theme.WithAlpha(Theme.Accent, _scrollDrag ? 1f : 0.85f));
         }
 
         private bool Button(Rect area, string label, bool toggled = false, bool enabled = true)

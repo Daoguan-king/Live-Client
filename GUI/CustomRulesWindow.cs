@@ -73,6 +73,7 @@ namespace Live.GUI
         private Rect _editRect;
         private Action<string> _editApply;
         private bool _editSelectAll;
+        private bool _editFocusPending;   // 进入编辑后首趟把 IMGUI 键盘焦点交给 TextField
 
         private bool _dragging;
         private Vector2 _dragOffset;
@@ -114,6 +115,8 @@ namespace Live.GUI
                 _status = "";
                 _statusError = false;
                 _editId = null;
+                _editFocusPending = false;
+                ImeTextInput.Release();
 
                 HudLayer.Register(this);
                 HudLayer.RequestInput(this);
@@ -137,6 +140,8 @@ namespace Live.GUI
             _openDropdown = null;
             _itemPickerOpen = false;
             _editId = null;
+            _editFocusPending = false;
+            ImeTextInput.Release();
             HudLayer.Unregister(this);
             HudLayer.ReleaseInput(this);
 
@@ -838,12 +843,56 @@ namespace Live.GUI
                 GD.Fill(area, Theme.WithAlpha(Color.black, 0.6f));
                 GD.Border(area, Theme.Accent, Theme.OutlineWidth);
 
+                Rect text = new Rect(area.x + Theme.Padding * 2f, area.y,
+                    Mathf.Max(1f, area.width - Theme.Padding * 4f), area.height);
+
+                if (ImeTextInput.Available)
+                {
+                    // IMGUI 原生 TextField（中文输入法）：字符/退格/方向键/Ctrl+A/V 都由 Unity 处理；
+                    // Enter 提交 / Esc 取消在 TextField 调用前先记下来（TextField 可能把 Esc 这个 char==0
+                    // 的 KeyDown 事件 e.Use() 掉），输入法组合期间不截这两个键。
+                    Event ke = Event.current;
+                    bool submit = ke != null && ke.type == EventType.KeyDown
+                        && (ke.keyCode == KeyCode.Return || ke.keyCode == KeyCode.KeypadEnter);
+                    bool cancel = ke != null && ke.type == EventType.KeyDown && ke.keyCode == KeyCode.Escape;
+
+                    string controlId = "Live.CustomRules." + id;
+                    string next = ImeTextInput.Field(controlId, area, _editBuffer, true, ref _editFocusPending);
+                    if (!string.Equals(next, _editBuffer, StringComparison.Ordinal))
+                    {
+                        _editBuffer = next ?? "";
+                        _editCaret = _editBuffer.Length;
+                        _editSelectAll = false;
+                    }
+
+                    if (!ImeTextInput.IsComposing())
+                    {
+                        if (cancel)
+                        {
+                            _escFrame = Time.frameCount;   // 同一帧的后续 OnGUI 趟不再把 Esc 当成「关窗口」
+                            CancelEdit();
+                            if (ke != null) ke.Use();
+                            return;
+                        }
+                        if (submit)
+                        {
+                            CommitEdit();
+                            if (ke != null) ke.Use();
+                            return;
+                        }
+                        // 焦点没交接成功时兜底：DoTextField 没拿到 keyboardControl 就不会消费按键（事件仍是
+                        // KeyDown），旧的 Event.character 路径接管；焦点正常时字符/退格/方向键已被消费成 Used，
+                        // HandleEditKeys 第一行就返回，不会重复输入。
+                        if (!ImeTextInput.HasFocus(controlId)) HandleEditKeys(area);
+                    }
+                    return;
+                }
+
+                // 兜底：旧的 Event.character 自绘路径（IMGUI 不可用）
                 float caretX = GD.Measure(_editBuffer.Substring(0, Mathf.Clamp(_editCaret, 0, _editBuffer.Length)),
                     GuiStyles.Left).x;
                 float viewWidth = Mathf.Max(1f, area.width - Theme.Padding * 4f);
                 float scroll = Mathf.Max(0f, caretX + Theme.OutlineWidth * 2f - viewWidth);
-                Rect text = new Rect(area.x + Theme.Padding * 2f, area.y,
-                    Mathf.Max(1f, area.width - Theme.Padding * 4f), area.height);
                 GD.TextOffset(text, _editBuffer, GuiStyles.Left, Theme.Text, scroll);
                 GD.Caret(new Rect(text.x + caretX - scroll, area.y + area.height * 0.15f,
                     Mathf.Max(1f, Theme.OutlineWidth), area.height * 0.7f), Theme.Enabled);
@@ -871,6 +920,7 @@ namespace Live.GUI
             _editRect = area;
             _editApply = apply;
             _editSelectAll = true;
+            _editFocusPending = ImeTextInput.Available;
         }
 
         private void HandleEditKeys(Rect area)
@@ -886,6 +936,7 @@ namespace Live.GUI
                     e.Use();
                     return;
                 case KeyCode.Escape:
+                    _escFrame = Time.frameCount;
                     CancelEdit();
                     e.Use();
                     return;
@@ -941,6 +992,8 @@ namespace Live.GUI
             _editId = null;
             _editApply = null;
             _editBuffer = "";
+            _editFocusPending = false;
+            ImeTextInput.Release();
             apply(value);
         }
 
@@ -950,6 +1003,8 @@ namespace Live.GUI
             _editApply = null;
             _editBuffer = "";
             _editSelectAll = false;
+            _editFocusPending = false;
+            ImeTextInput.Release();
         }
 
         private void HandleEditOutsideClick()

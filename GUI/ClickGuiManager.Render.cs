@@ -13,6 +13,9 @@ namespace Live.GUI
     {
         public void Render()
         {
+            // 上一次编辑可能是在 OnGUI 之外（Update 里按开关键关界面）结束的：这里补做 IMGUI 失焦。
+            ImeTextInput.Flush();
+
             // 自愈兜底：任何路径把 _broken 留下而 Visible 仍为真，都在这里收敛。
             // 「界面不画但 Visible=true」会让 Plugin 持续把 GameInputBlocker.Blocked 置真，
             // 游戏侧输入被整条 return false 掉 —— 玩家看到画面在动、键鼠全无反应。
@@ -167,6 +170,7 @@ namespace Live.GUI
                 }
 
                 for (int i = 0; i < _windows.Count; i++) _windows[i].Layout(ctx);
+                ReserveInterfaceVersionRow(); // 界面设置窗口在动作按钮列表之后为版号预留独占一行（窗口同步加高）
                 if (_moduleDebug != null) _moduleDebug.Layout(ctx);
 
                 // 模态提示期间所有普通窗口都不可交互（照常绘制）；「模块调试」浮窗在最上层，悬停时不让下层窗口抢输入。
@@ -185,11 +189,13 @@ namespace Live.GUI
                 }
                 ctx.Current = null;
 
+                // 版号属于界面设置窗口内容：紧跟窗口循环绘制（在「模块调试」浮窗之下，浮窗重叠时仍压住它）。
+                DrawVersionBadge(ctx);
+
                 if (_moduleDebug != null) _moduleDebug.Render(ctx);
                 if (!welcome && ImeTestWindow.IsOpen) ImeTestWindow.Draw();
 
                 DrawFooter(ctx);
-                DrawVersionBadge(ctx);
 
                 SeasonalTheme.DrawOverlay(ctx, _windows);
 
@@ -215,37 +221,127 @@ namespace Live.GUI
 
         // ───────────────────────────── 版本小字 + 5 连击彩虹 ─────────────────────────────
 
-        /// <summary>界面设置窗口右下角版本小字（v1.3.1）的命中矩形；窗口折叠或不显示时返回空矩形。</summary>
+        /// <summary>
+        /// 为界面设置窗口的版号预留独占一行（在所有窗口 Layout 之后调用）：
+        /// Window.Layout 每趟都按「设置项 + 动作按钮」重算 ContentHeight / ViewHeight / Bounds，
+        /// 这里把三者各加一行 Theme.RowHeight —— 窗口高度随之加高，版号行排在最后一个动作按钮下方；
+        /// 若加高后底部压到页脚保留带，则把窗口整体上移回安全区（与 Window.ClampPosition 同语义）。
+        /// 不改 Window.cs；每趟 Layout 之后调用一次，Layout 每趟都会重算原始值，不会累加。
+        /// </summary>
+        private void ReserveInterfaceVersionRow()
+        {
+            GuiWindow window = _interfaceWindow;
+            if (window == null || window.Collapsed) return;
+
+            float row = Theme.RowHeight;
+            window.ContentHeight += row;
+            window.ViewHeight += row;
+
+            Rect bounds = window.Bounds;
+            float height = bounds.height + row;
+            float maxY = Mathf.Max(0f, Screen.height - height - Theme.FooterReserve);
+            float y = Mathf.Min(bounds.y, maxY);
+            if (y != window.Y) window.Y = y;
+            window.Bounds = new Rect(bounds.x, y, bounds.width, height);
+        }
+
+        /// <summary>
+        /// 版号独占行的完整屏幕矩形：位于内容末尾（设置项 + 全部动作按钮之后）、随 Scroll 移动。
+        /// 行高 = Theme.RowHeight；行顶 = Bounds.y + TitleBarHeight + (ContentHeight - RowHeight - Scroll)，
+        /// 恰等于最后一个动作按钮的底边（同一 Scroll 偏移），因此永不与任何按钮重叠。窗口折叠时为空矩形。
+        /// </summary>
+        private Rect VersionRowRect()
+        {
+            GuiWindow window = _interfaceWindow;
+            if (window == null || window.Collapsed) return new Rect(0f, 0f, 0f, 0f);
+
+            float row = Theme.RowHeight;
+            float localTop = window.ContentHeight - row - Mathf.Max(0f, window.Scroll);
+            return new Rect(window.Bounds.x, window.Bounds.y + Theme.TitleBarHeight + localTop,
+                window.Bounds.width, row);
+        }
+
+        /// <summary>版号行的可见部分（5 连击命中矩形）：与内容视口求交，完全滚出视口时返回空矩形。</summary>
         private Rect VersionBadgeRect()
         {
-            if (_interfaceWindow == null || _interfaceWindow.ViewHeight <= 0f) return new Rect(0f, 0f, 0f, 0f);
-            Rect bounds = _interfaceWindow.Bounds;
-            if (bounds.width <= 0f || bounds.height <= 0f) return new Rect(0f, 0f, 0f, 0f);
+            GuiWindow window = _interfaceWindow;
+            if (window == null || window.Collapsed) return new Rect(0f, 0f, 0f, 0f);
 
-            int fontSize = Mathf.Max(6, GuiStyles.BaseSize - 2);
-            GUIStyle style = GuiStyles.Get(TextAnchor.MiddleRight, fontSize);
-            string text = "v" + LivePlugin.Version;
-            Vector2 measured = Draw.Measure(text, style);
-            float height = Mathf.Max(Theme.RowHeight, measured.y + Theme.TextInset * 2f);
-            float width = Mathf.Max(measured.x + Theme.Padding * 4f, 40f * Theme.Scale);
-            return new Rect(bounds.xMax - width - Theme.Padding, bounds.yMax - height, width, height);
+            Rect row = VersionRowRect();
+            float bodyTop = window.Bounds.y + Theme.TitleBarHeight;
+            float bodyBottom = window.Bounds.y + Theme.TitleBarHeight + window.ViewHeight;
+            float top = Mathf.Max(row.y, bodyTop);
+            float bottom = Mathf.Min(row.yMax, bodyBottom);
+            if (bottom - top <= 0.5f) return new Rect(0f, 0f, 0f, 0f);
+
+            // 命中矩形 = 版号独占行在视口内的可见部分（整行宽，不缩小到文字本身）。
+            return new Rect(row.x, top, row.width, bottom - top);
         }
 
         private void DrawVersionBadge(GuiContext ctx)
         {
-            Rect rect = VersionBadgeRect();
-            if (rect.width <= 0f || rect.height <= 0f) return;
+            GuiWindow window = _interfaceWindow;
+            if (window == null || window.Collapsed) return;
+
+            Rect row = VersionRowRect();
+            Rect visible = VersionBadgeRect();
+            if (row.width <= 0f || visible.width <= 0f || visible.height <= 0f) return;
 
             int fontSize = Mathf.Max(6, GuiStyles.BaseSize - 2);
             GUIStyle style = GuiStyles.Get(TextAnchor.MiddleRight, fontSize);
-            bool hovered = rect.Contains(ctx.Mouse) && !ctx.MouseConsumed;
-            Draw.Text(new Rect(rect.x, rect.y, Mathf.Max(0f, rect.width - Theme.Padding * 2f), rect.height),
-                "v" + LivePlugin.Version, style, hovered ? Theme.Text : Theme.WithAlpha(Theme.TextDim, 0.9f));
+            bool hovered = visible.Contains(ctx.Mouse) && !ctx.MouseConsumed
+                && (_moduleDebug == null || !_moduleDebug.Contains(ctx.Mouse));
+            // 可滚动时右侧让出滚动条轨道宽度（版号不压滚动条）；不可滚动时为 0。
+            float scrollbar = window.ContentHeight > window.ViewHeight + 0.5f ? Theme.ScrollTrackWidth : 0f;
+
+            // 用窗口内容视口做组剪切：行只露出一部分（滚动中）时不会画到窗口外。
+            Rect bodyRect = new Rect(window.Bounds.x, window.Bounds.y + Theme.TitleBarHeight,
+                window.Bounds.width, window.ViewHeight);
+            UGUI.BeginGroup(bodyRect);
+            try
+            {
+                float localTop = row.y - bodyRect.y;
+                float textWidth = Mathf.Max(1f, bodyRect.width - Theme.Padding * 3f - scrollbar);
+                Draw.Text(new Rect(Theme.Padding, localTop, textWidth, row.height),
+                    "v" + LivePlugin.Version, style, hovered ? Theme.Text : Theme.WithAlpha(Theme.TextDim, 0.9f));
+            }
+            finally
+            {
+                UGUI.EndGroup();
+            }
+        }
+
+        /// <summary>第 1–4 次点击的逐次提示语言键（第 5 次见 RainbowEggKey）。</summary>
+        private static string VersionClickHintKey(int count)
+        {
+            switch (count)
+            {
+                case 1: return "uiextras_click_hint_1";
+                case 2: return "uiextras_click_hint_2";
+                case 3: return "uiextras_click_hint_3";
+                default: return "uiextras_click_hint_4";
+            }
         }
 
         /// <summary>
-        /// 版本小字 5 连击（相邻两次间隔 &lt; 1.5 秒）→ 切换彩虹界面模式（Theme.ToggleRainbow，不写配置）。
-        /// 在任何窗口渲染之前消费这次点击，避免点穿到版本小字下面的「全部展开」按钮。
+        /// 第 5 次点击（切换彩虹）的提示键：节日彩蛋生效日期显示节日版问候（圣诞/新年/万圣节），
+        /// 其余日期显示「哈哈哈！你发现彩蛋了！」。节日当天前 4 次仍显示逐次提示（方案一）。
+        /// </summary>
+        private static string RainbowEggKey()
+        {
+            switch (SeasonalTheme.Current)
+            {
+                case SeasonalTheme.Festival.Christmas: return "uiextras_festival_christmas";
+                case SeasonalTheme.Festival.NewYear: return "uiextras_festival_newyear";
+                case SeasonalTheme.Festival.Halloween: return "uiextras_festival_halloween";
+                default: return "uiextras_click_hint_5";
+            }
+        }
+
+        /// <summary>
+        /// 版号行 5 连击（相邻两次间隔 &lt; 1.5 秒，超时重新从第 1 次计；满 5 次计数归零）→
+        /// 切换彩虹界面模式（Theme.ToggleRainbow，不写配置），并按点击次数在右下角弹 toast
+        /// （Notifications.ShowInfo）。命中矩形就是版号独占行（VersionBadgeRect），不经过任何按钮。
         /// </summary>
         private void TryHandleVersionClick(GuiContext ctx)
         {
@@ -271,6 +367,11 @@ namespace Live.GUI
                 _versionClickCount = 0;
                 _versionLastClickTime = -10f;
                 Theme.ToggleRainbow();
+                Notifications.ShowInfo(L.K(RainbowEggKey()));
+            }
+            else
+            {
+                Notifications.ShowInfo(L.K(VersionClickHintKey(_versionClickCount)));
             }
         }
 

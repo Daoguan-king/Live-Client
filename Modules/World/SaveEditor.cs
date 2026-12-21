@@ -145,6 +145,7 @@ namespace Live.Modules.World
         private int _wheelFrame = -1;
         private int _inputFrame = -1;
         private int _escFrame = -1;
+        private bool _editFocusPending;   // 进入编辑后首趟把 IMGUI 键盘焦点交给 SaveEditor.edit
 
         private readonly List<SaveField> _rows = new List<SaveField>();
         private readonly List<string> _limbs = new List<string>();
@@ -298,6 +299,8 @@ namespace Live.Modules.World
         {
             _selected = null;
             _edit.Focus = false;
+            _editFocusPending = false;
+            ImeTextInput.Release();
             _edit.Text = "";
         }
 
@@ -353,6 +356,8 @@ namespace Live.Modules.World
             _pending = Pending.None;
             _closeGuiPending = false;
             _edit.Focus = false;
+            _editFocusPending = false;
+            ImeTextInput.Release();
             _selected = null;
             _hint = "";
             HudLayer.Unregister(this);
@@ -775,6 +780,8 @@ namespace Live.Modules.World
                 else _itemIndex = picked;
                 _selected = null;
                 _edit.Focus = false;
+                _editFocusPending = false;
+                ImeTextInput.Release();
                 _edit.Text = "";
                 BuildRows();
                 _fieldScroll = 0;
@@ -1596,21 +1603,38 @@ namespace Live.Modules.World
 
             GD.Fill(box, Theme.WithAlpha(Color.black, 0.55f));
             GD.Border(box, _edit.Focus ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f), Theme.OutlineWidth);
-            GD.TextScrolled(new Rect(box.x + Theme.Padding, box.y,
-                    Mathf.Max(0f, box.width - Theme.Padding * 2f), box.height),
-                _edit.Text, GuiStyles.Left, Theme.Text, "SaveEditor.edit", !_edit.Focus && box.Contains(_mouse));
+            Rect textRect = new Rect(box.x + Theme.Padding, box.y,
+                Mathf.Max(0f, box.width - Theme.Padding * 2f), box.height);
 
-            if (_edit.Focus && Event.current != null && Event.current.type == EventType.Repaint)
+            if (_edit.Focus && ImeTextInput.Available)
             {
-                float caretX = box.x + Theme.Padding + GD.Measure(_edit.Text ?? "", GuiStyles.Left).x;
-                caretX = Mathf.Min(caretX, box.xMax - Mathf.Max(1f, Theme.OutlineWidth));
-                GD.Caret(new Rect(caretX, box.y + Theme.TextInset,
-                    Mathf.Max(1f, Theme.OutlineWidth), Mathf.Max(1f, box.height - Theme.TextInset * 2f)), Theme.Enabled);
+                // IMGUI 原生 TextField（中文输入法）：文本/数字都交给 Unity 接收，返回串写回 _edit.Text；
+                // 提交仍走 ApplySelected → SaveField.Apply 的解析/钳制逻辑（见 HandleKeys 的 Enter 与「应用」按钮）。
+                string next = ImeTextInput.Field("Live.SaveEditor.edit", box, _edit.Text, true,
+                    ref _editFocusPending, MaxEditLength);
+                if (!string.Equals(next, _edit.Text, StringComparison.Ordinal))
+                    _edit.Text = next ?? "";
+            }
+            else
+            {
+                ImeTextInput.Blur("Live.SaveEditor.edit");
+                GD.TextScrolled(textRect, _edit.Text, GuiStyles.Left, Theme.Text, "SaveEditor.edit",
+                    !_edit.Focus && box.Contains(_mouse));
+
+                // 兜底：旧自绘路径的闪烁 caret（IMGUI 不可用）
+                if (_edit.Focus && Event.current != null && Event.current.type == EventType.Repaint)
+                {
+                    float caretX = box.x + Theme.Padding + GD.Measure(_edit.Text ?? "", GuiStyles.Left).x;
+                    caretX = Mathf.Min(caretX, box.xMax - Mathf.Max(1f, Theme.OutlineWidth));
+                    GD.Caret(new Rect(caretX, box.y + Theme.TextInset,
+                        Mathf.Max(1f, Theme.OutlineWidth), Mathf.Max(1f, box.height - Theme.TextInset * 2f)), Theme.Enabled);
+                }
             }
 
-            if (Clicked(box))
+            if (!_edit.Focus && Clicked(box))
             {
                 _edit.Focus = true;
+                _editFocusPending = ImeTextInput.Available;
                 _edit.Text = field.Display(node);
             }
 
@@ -1628,6 +1652,8 @@ namespace Live.Modules.World
             if (field.Type == SaveFieldType.Bool)
             {
                 _edit.Focus = false;
+                _editFocusPending = false;
+                ImeTextInput.Release();
                 _edit.Text = "";
                 ToggleBool(field, node);
                 return;
@@ -1635,6 +1661,7 @@ namespace Live.Modules.World
 
             _edit.Text = field.Display(node);
             _edit.Focus = true;   // 点一行就能直接改：不必再点一次输入框
+            _editFocusPending = ImeTextInput.Available;
             _pending = Pending.None;
         }
 
@@ -1763,12 +1790,17 @@ namespace Live.Modules.World
             ClickGuiManager gui = LivePlugin.Instance == null ? null : LivePlugin.Instance.ClickGui;
             bool guiVisible = gui != null && gui.Visible;
 
-            if (!guiVisible && Input.GetKeyDown(KeyCode.Escape))
+            // 输入法组合中（Input.compositionString 非空）的 Esc/Enter 属于候选窗，不能拿来取消聚焦/应用。
+            bool composing = ImeTextInput.IsComposing();
+
+            if (!guiVisible && Input.GetKeyDown(KeyCode.Escape) && !composing)
             {
                 _escFrame = Time.frameCount;
                 if (_edit.Focus)
                 {
                     _edit.Focus = false;
+                    _editFocusPending = false;
+                    ImeTextInput.Release();
                     RestoreEditText();
                 }
                 else
@@ -1781,23 +1813,29 @@ namespace Live.Modules.World
             if (!_edit.Focus) return;
             if (_inputFrame == Time.frameCount) return;
             _inputFrame = Time.frameCount;
+            if (composing) return;
 
-            bool numeric = _selected != null && _selected.Type != SaveFieldType.Text;
-            string buffer = _edit.Text ?? "";
-            string typed = Input.inputString;
-            for (int i = 0; i < typed.Length; i++)
+            // IMGUI 路径下字符/数字/退格/光标全由 TextField 自己处理（返回串已写回 _edit.Text）；
+            // 只有 IMGUI 不可用时才走旧的 Input.inputString 兜底通道。
+            if (!ImeTextInput.Available)
             {
-                char c = typed[i];
-                if (c < ' ' || c == (char)127) continue;   // 回车/退格走下面的按键判据，不混进文本
-                if (numeric && !(char.IsDigit(c) || c == '-' || c == '.' || c == '+' || c == 'e' || c == 'E'))
-                    continue;
-                if (buffer.Length >= MaxEditLength) break;
-                buffer += c;
-            }
+                bool numeric = _selected != null && _selected.Type != SaveFieldType.Text;
+                string buffer = _edit.Text ?? "";
+                string typed = Input.inputString;
+                for (int i = 0; i < typed.Length; i++)
+                {
+                    char c = typed[i];
+                    if (c < ' ' || c == (char)127) continue;   // 回车/退格走下面的按键判据，不混进文本
+                    if (numeric && !(char.IsDigit(c) || c == '-' || c == '.' || c == '+' || c == 'e' || c == 'E'))
+                        continue;
+                    if (buffer.Length >= MaxEditLength) break;
+                    buffer += c;
+                }
 
-            if (Input.GetKeyDown(KeyCode.Backspace) && buffer.Length > 0)
-                buffer = buffer.Substring(0, buffer.Length - 1);
-            _edit.Text = buffer;
+                if (Input.GetKeyDown(KeyCode.Backspace) && buffer.Length > 0)
+                    buffer = buffer.Substring(0, buffer.Length - 1);
+                _edit.Text = buffer;
+            }
 
             if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) ApplySelected();
         }
