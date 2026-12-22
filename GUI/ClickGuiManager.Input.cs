@@ -37,6 +37,24 @@ namespace Live.GUI
             return null;
         }
 
+        /// <summary>
+        /// 指针是否落在 ClickGUI 当前绘制、可交互的窗口上（HUD 悬浮窗的「点击不穿透」门禁用）。
+        /// 只读。命中口径与 <see cref="FindTarget"/> 一致：窗口 Bounds 包含该点即算。
+        /// 折叠窗口不排除：折叠后仍画着标题栏（Bounds 高度 = 标题栏高度），点它命中的是 ClickGUI 而不是下面的 HUD。
+        /// 另查「模块调试」浮窗：它不在 _windows 里，但画在普通窗口之上且自己吃鼠标。
+        /// </summary>
+        internal bool IsPointerOverWindow(Vector2 screenPos)
+        {
+            if (!Visible) return false;
+            for (int i = _windows.Count - 1; i >= 0; i--)
+            {
+                Rect bounds = _windows[i].Bounds;
+                if (bounds.width > 0f && bounds.height > 0f && bounds.Contains(screenPos)) return true;
+            }
+            if (_moduleDebug != null && _moduleDebug.Contains(screenPos)) return true;
+            return false;
+        }
+
         // ───────────────────────────── 光标 ─────────────────────────────
 
         private static void ApplyCursor()

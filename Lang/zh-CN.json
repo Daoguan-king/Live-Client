@@ -1075,6 +1075,7 @@
   "timer_time_scale": "时间流速",
   "timer_time_freeze": "时间静止",
   "timer_freeze_key": "时间静止快捷键",
+  "timer_exclude_natural": "排除游戏自然加速场景",
   "moduledebug_title": "模块调试",
   "moduledebug_empty": "没有带调试选项的模块",
   "welcome_title": "温馨提示",

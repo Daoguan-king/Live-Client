@@ -374,6 +374,13 @@ namespace Live.Modules.Player
             if (current == null) return;
 
             Vector2 mouse = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
+
+            // 起拖防穿透：指针落在画在 HUD 之上的 ClickGUI 窗口上时，这一下属于 ClickGUI，HUD 不起拖、不消费事件。
+            // 已在拖拽中的帧不受限（拖到 ClickGUI 窗口上方仍跟手，松手正常结束）。
+            if (!_dragging && current.type == EventType.MouseDown && current.button == 0 && rect.Contains(mouse)
+                && HudLayer.PointerOverClickGui(mouse))
+                return;
+
             if (current.type == EventType.MouseDown && current.button == 0 && rect.Contains(mouse))
             {
                 _dragging = true;

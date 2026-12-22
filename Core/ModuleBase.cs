@@ -62,7 +62,11 @@ namespace Live.Core
                     Faulted = false;
                 }
 
-                // M1：先成功再置位；OnEnable 抛出时回滚为未启用并继续向上抛，由 ModuleManager 记录/标故障。
+                // 一次性模块（Blink / Immortal / Baritone 健康检查）在 OnEnable 内部走 Manager.SetEnabled(this, false) 自关：
+                // 自关路径要求此刻 Enabled 已经为 true，否则 ModuleManager 的「未启用且未故障」早退会把自关请求丢掉。
+                // 因此先置位再调用 OnEnable；OnEnable 抛出时回滚为未启用并继续向上抛（M1），由 ModuleManager 记录/标故障。
+                Enabled = true;
+                Faulted = false;
                 try { OnEnable(); }
                 catch
                 {
@@ -70,8 +74,7 @@ namespace Live.Core
                     Faulted = false;
                     throw;
                 }
-                Enabled = true;
-                Faulted = false;
+                // 不在这里重写 Enabled：OnEnable 内已经自关的模块必须保持关闭（Enabled=false）。
                 return;
             }
 

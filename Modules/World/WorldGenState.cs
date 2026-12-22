@@ -72,10 +72,20 @@ namespace Live.Modules.World
         private static readonly FieldInfo Instantiating = Resolve(InstantiatingName);
 
         /// <summary>
-        /// 跳层前的 Item 快照（实例 id → 组件引用）：完成后「同一个实例」还在 = 游戏 Clear 没清掉的旧世界残留。
-        /// 存引用而不是只存 id：GetInstanceID 理论上可能在对象销毁后被复用，靠 ReferenceEquals 兜住这种情形。
+        /// 跳层前的 Item 快照（实例 id → 组件引用），仅用于计数/诊断。
+        /// 清理本身改看 _beforeItems 的直接引用：不依赖完成时 Item.allItems 的内容。
         /// </summary>
         private readonly Dictionary<int, Item> _before = new Dictionary<int, Item>();
+
+        /// <summary>
+        /// 跳层前 Item 的直接引用快照（与 _before 同一批对象）。IL 复核（2026-12，Assembly-CSharp.dll）：
+        ///   · WorldGeneration/&lt;Clear&gt;d__172::MoveNext IL_007f-00dc 是遍历 Item.allItems，只 Destroy
+        ///     「transform.parent == null」或「parent.name == "DOSPAWN"」的物品（并不调用 allItems.Clear）」；
+        ///   · Item::Start IL_0048 把自身 Add 进 allItems，Item::OnDestroy IL_0000 把自身 Remove；
+        ///   · 完成时再遍历 allItems 等于依赖这份列表的簿记在完成那一刻是否还留着旧对象；直接持有引用后，只要捕获时
+        ///     拿到过的旧对象还活着（Unity != null）就能被识别并清掉，不再看完成时 allItems 里有什么。
+        /// </summary>
+        private readonly List<Item> _beforeItems = new List<Item>();
 
         private readonly float _started;
 
@@ -205,11 +215,13 @@ namespace Live.Modules.World
         }
 
         /// <summary>
-        /// 跳层前的物品实例 id 快照：完成后核对「同一实例是否还活着」（新世界物品必是新实例，绝不误伤；坐标与 id 每层都会重复）。
+        /// 跳层前的物品快照：实例 id 字典 + 直接引用列表（同一批对象）。必须在启动 RegenerateWorld 之前取。
+        /// 新世界的物品必是新实例，完成时对照的只是这份旧实例名单，绝不误伤新世界物品。
         /// </summary>
         internal void CaptureItems()
         {
             _before.Clear();
+            _beforeItems.Clear();
             List<Item> all = Item.allItems;
             if (all == null) return;
             for (int i = 0; i < all.Count; i++)
@@ -217,42 +229,44 @@ namespace Live.Modules.World
                 Item item = all[i];
                 if (item == null) continue;
                 _before[item.GetInstanceID()] = item;
+                _beforeItems.Add(item);
             }
-            LivePlugin.Log?.LogInfo("[World] SkipLayer: item snapshot taken (" + _before.Count + " instance(s))");
+            LivePlugin.Log?.LogInfo("[World] SkipLayer: item snapshot taken (" + _beforeItems.Count + " instance(s))");
         }
 
         /// <summary>
-        /// 补偿清理：只销毁「跳层前存在 + 跳层后仍存在 + 不在玩家身上」的物品（Clear 漏掉的那批）；销毁走 Object.Destroy。
+        /// 补偿清理：遍历跳层前的直接引用快照，只销毁「旧实例仍然活着（Unity != null）+ 不在玩家身上」的物品；
+        /// 销毁走 Object.Destroy。已销毁的旧物品（Unity == null）归游戏 Clear，跳过且不计数；不再读完成时的 Item.allItems。
         /// </summary>
         internal int CleanLeftovers()
         {
-            if (_before.Count == 0) return 0;
+            if (_beforeItems.Count == 0)
+            {
+                _before.Clear();
+                return 0;
+            }
             PlayerCamera camera = PlayerCamera.main;
             Body body = camera != null ? camera.body : null;
             if (body == null || body.transform == null)
             {
                 // 拿不到玩家就没法区分「随身」与「遗留」：宁可不清，也不能把玩家的背包一起烧了。
                 _before.Clear();
+                _beforeItems.Clear();
                 LivePlugin.Log?.LogWarning("[World] SkipLayer: cleanup skipped, player body missing");
-                return 0;
-            }
-            List<Item> all = Item.allItems;
-            if (all == null || all.Count == 0)
-            {
-                _before.Clear();
                 return 0;
             }
 
             int removed = 0;
-            Item[] snapshot = all.ToArray();
-            for (int i = 0; i < snapshot.Length; i++)
+            for (int i = 0; i < _beforeItems.Count; i++)
             {
-                Item item = snapshot[i];
-                if (item == null || !IsLeftover(item) || PlayerCarry.IsCarriedBy(item, body)) continue;
+                Item item = _beforeItems[i];
+                if (item == null) continue;                        // 已被游戏 Clear 销毁（Unity 重载的 == null）
+                if (PlayerCarry.IsCarriedBy(item, body)) continue; // 玩家身上的旧物品不动
                 UnityEngine.Object.Destroy(item.gameObject);
                 removed++;
             }
             _before.Clear();
+            _beforeItems.Clear();
             return removed;
         }
 
@@ -260,19 +274,7 @@ namespace Live.Modules.World
         internal void DiscardItems()
         {
             _before.Clear();
-        }
-
-        /// <summary>
-        /// 是不是「跳层前就在、现在还在」的同一个实例。三道判据缺一不可：实例 id 在快照里；快照里记的组件还活着
-        /// （original == null ⇒ 已被游戏 Clear 销毁，不是残留）；就是同一个托管对象（ReferenceEquals，同 id 但换了
-        /// 包装器时宁可漏清，也不误删新世界的物品）。
-        /// </summary>
-        private bool IsLeftover(Item item)
-        {
-            Item original;
-            if (!_before.TryGetValue(item.GetInstanceID(), out original)) return false;
-            if (original == null) return false;
-            return ReferenceEquals(original, item);
+            _beforeItems.Clear();
         }
 
         /// <summary>日志用闩快照，便于用户复现后直接判断卡在哪一段。</summary>

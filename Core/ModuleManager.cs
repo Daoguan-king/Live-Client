@@ -96,12 +96,26 @@ namespace Live.Core
 
             // M1 + H4：OnEnable 失败由 ModuleBase 回滚 Enabled=false，这里标 Faulted 并记录；
             // OnDisable 异常已由 ModuleBase 记 Error。两种情况都必须照常触发 StateChanged（toast/标脏）。
+            int changesBefore = _stateChangeCount;
             try { module.SetEnabled(enabled); }
             catch (Exception e)
             {
                 if (enabled) module.Faulted = true;
                 LivePlugin.Log?.LogError("[Module] " + module.DisplayName + (enabled ? " 启用失败，已回滚: " : " 停用失败: ") + e);
             }
+            // 一次性模块在 OnEnable 内自关：内层 SetEnabled(this,false) 已经触发过本模块的 StateChanged（toast/标脏各一次），
+            // 外层再补发只会重复弹一条相同通知。故障路径 Faulted=true 仍然补发（文案是「因异常已停用」）。
+            if (_stateChangeCount != changesBefore && ReferenceEquals(_lastStateChanged, module) && !module.Enabled && !module.Faulted) return;
+            RaiseStateChanged(module);
+        }
+
+        private ModuleBase _lastStateChanged;
+        private int _stateChangeCount;
+
+        private void RaiseStateChanged(ModuleBase module)
+        {
+            _lastStateChanged = module;
+            _stateChangeCount++;
             StateChanged?.Invoke(module);
         }
 
@@ -182,7 +196,7 @@ namespace Live.Core
             }
             // H4：不再把 Enabled 写 0（用户意图与运行态分离，故障不落盘、OnDisable 不在这里被吞异常）。
             module.Faulted = true;
-            StateChanged?.Invoke(module);
+            RaiseStateChanged(module);
         }
 
         public void DisableAll()

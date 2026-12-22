@@ -1075,6 +1075,7 @@
   "timer_time_scale": "Time scale",
   "timer_time_freeze": "Time freeze",
   "timer_freeze_key": "Time freeze key",
+  "timer_exclude_natural": "Ignore natural game speed-ups",
   "moduledebug_title": "Module Debug",
   "moduledebug_empty": "No modules with debug options",
   "welcome_title": "Notice",

@@ -67,7 +67,8 @@ namespace Live
             ModuleRegistry.RegisterAll(Modules);
 
             _store = new ConfigStore(Config, Modules);
-            _store.LoadAll();
+            // 注意：_store.LoadAll() 会按配置直接 SetEnabled→OnEnable（如 Baritone 的健康检查要数补丁），
+            // 必须等下面的 _harmony.PatchAll 全部挂完之后再恢复，否则启动时启用的模块会看到「补丁还没挂」而被拒绝启用。
 
             ClickGui = new ClickGuiManager(Modules, Config);
             ClickGui.LoadState();
@@ -134,6 +135,9 @@ namespace Live
                 }
             }
             Logger.LogInfo("输入拦截补丁已挂载，覆盖 " + _harmony.GetPatchedMethods().Count() + " 个方法" + (failed > 0 ? "，失败 " + failed + " 个补丁类" : ""));
+
+            // 补丁挂完再按配置恢复模块开关（OnEnable 里做补丁健康检查的模块才看得见已挂的补丁）。
+            _store.LoadAll();
 
             Logger.LogInfo("Live " + Version + " 已加载，模块 " + Modules.Modules.Count + " 个");
         }

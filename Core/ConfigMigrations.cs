@@ -33,7 +33,7 @@ namespace Live.Core
         /// <summary>
         /// 当前配置 schema 版本。改字段语义 / 改模块内部名时 +1（改名同时要在 ModuleAliases 登记）。
         /// </summary>
-        internal const int CurrentSchema = 2;
+        internal const int CurrentSchema = 3;
 
         // L2：写进 cfg 的注释跟随当前界面语言（英文玩家不再只看到中文）。
         private static string SchemaDescription
@@ -177,7 +177,9 @@ namespace Live.Core
                 ModuleBase ninja = null;
                 for (int i = 0; i < all.Count; i++)
                     if (all[i] != null && all[i].Name == "Ninja") { ninja = all[i]; break; }
-                if (ninja != null && !(ninja is IConfigMigration))
+                // schema 2→3（SoundPlayer 音量改百分数）：Ninja 的 1→2 默认值抬升只应在 fromSchema < 2 时执行，
+                // 否则 schema 2 用户已经把 drone/follow 主动关掉，升级到 3 又会被强行打开。
+                if (ninja != null && fromSchema < 2 && !(ninja is IConfigMigration))
                 {
                     int bumped = 0;
                     IReadOnlyList<Setting> settings = ninja.Settings;

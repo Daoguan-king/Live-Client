@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Live.Core;
+using UnityEngine;
 
 namespace Live.GUI.Hud
 {
@@ -33,6 +34,19 @@ namespace Live.GUI.Hud
 
         /// <summary>M2：EditMode 的唯一写入口（Plugin.SyncInputLock 调用），外部只读。</summary>
         internal static void SyncEditMode(bool enabled) => EditMode = enabled;
+
+        /// <summary>
+        /// 指针是否落在置顶的 ClickGUI 窗口上（GUI 屏幕坐标：左上原点，与 Event.current.mousePosition 同量纲）。
+        /// HudLayer.Render 在 Plugin.OnGUI 里先于 ClickGui.Render 执行，所以 HUD 画在 ClickGUI 之下：
+        /// 悬浮 HUD 起拖/接点击前必须过这道门禁，否则点在 ClickGUI 窗口上会同时穿透拖动下面的 HUD。
+        /// 只读；无插件实例（未初始化/已销毁）时按「不在其上」处理。
+        /// </summary>
+        internal static bool PointerOverClickGui(Vector2 screenGuiPos)
+        {
+            LivePlugin plugin = LivePlugin.Instance;
+            ClickGuiManager clickGui = plugin == null ? null : plugin.ClickGui;
+            return clickGui != null && clickGui.IsPointerOverWindow(screenGuiPos);
+        }
 
         /// <summary>
         /// 申请了鼠标/键盘的 HUD 元素集合：Plugin 在 <see cref="WantsInput"/> 为真时阻断游戏输入并打开 EditMode。

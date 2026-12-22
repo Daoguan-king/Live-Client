@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
+using BepInEx.Configuration;
 using Live.Core;
 using Live.GUI;
 using Live.Modules.Misc.Music;
@@ -25,7 +27,7 @@ namespace Live.Modules.Misc
     /// 「让角色说歌词」关掉时只画 HUD 字幕，不调用 Talker.Talk（没有嘴型/说话音效）。
     /// 说话通道不可用（无角色/昏迷/脑损伤）时由本类 OnGui 画 HUD 字幕条兜底，窗口里明确标注原因。
     /// </summary>
-    public sealed class SoundPlayer : ModuleBase
+    public sealed class SoundPlayer : ModuleBase, IConfigMigration
     {
         /// <summary>音频解码失败时最多提示几次，避免「自动下一首」把日志/Toast 刷爆。</summary>
         private const int MaxLoadFailureToasts = 3;
@@ -94,7 +96,9 @@ namespace Live.Modules.Misc
         public SoundPlayer()
         {
             _folder = Add(new TextSetting("folder", L.K("music_folder"), MusicLibrary.DefaultFolder));
-            _volume = Add(new SliderSetting("volume", L.K("music_volume"), 0.8, 0, 1, 2));
+            // 1.4.0：音量设置项统一为百分数（0–100，默认 80%，整数），与 game_bgm_volume 一致。
+            // 内部接口 VolumeValue/SetVolume 仍是 0..1，MusicWindow 与 AudioSource 无需感知单位。
+            _volume = Add(new SliderSetting("volume", L.K("music_volume"), 80, 0, 100, 0, "%"));
             _loop = Add(new BoolSetting("loop", L.K("music_loop"), false));
             _shuffle = Add(new BoolSetting("shuffle", L.K("music_shuffle"), false));
             _speak = Add(new BoolSetting("speak", L.K("music_speak"), true));
@@ -134,6 +138,30 @@ namespace Live.Modules.Misc
         public override ModuleCategory Category
         {
             get { return ModuleCategory.Misc; }
+        }
+
+        /// <summary>
+        /// 配置 schema 3：音量设置项从 0..1 小数改成 0..100 百分数（默认 80%）。
+        /// 由 ConfigMigrations.MigrateSchemaValues 在模块配置 Restore 之后调用；
+        /// 只处理 schema &lt; 3 的旧配置（fromSchema ≥ 3 不再迁移，避免把新版的 1% 当成旧版 100%）。
+        /// 段名同 ConfigStore："Module." + EscapeKey(Name) = "Module.SoundPlayer"。
+        /// 旧文件里 volume 是 0..1 小数（如 0.8）：≤ 1.0 视为旧单位 → ×100；&gt; 1 视为已是百分数不动。
+        /// 通过 _volume.Value 赋值触发 Changed → ConfigStore 去抖落盘（与 Ninja 迁移同一路径）。
+        /// </summary>
+        public void MigrateConfig(ConfigFile config, int fromSchema)
+        {
+            if (fromSchema >= 3 || config == null) return;
+            string section = ConfigMigrations.SectionNameOf(this);
+            string raw = config.Bind<string>(section, "volume", "").Value;
+            if (string.IsNullOrEmpty(raw)) return;
+            if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)) return;
+            if (value < 0.0 || value > 1.0) return;   // 已是百分数（或坏值）：不动
+
+            double percent = Math.Round(value * 100.0);
+            if (Math.Abs(_volume.Value - percent) > 1e-9) _volume.Value = percent;
+            LivePlugin.Log?.LogInfo("[Config] SoundPlayer 音量迁移：旧小数 " +
+                                    value.ToString("R", CultureInfo.InvariantCulture) + " → " +
+                                    percent.ToString("R", CultureInfo.InvariantCulture) + "%");
         }
 
         // ───────────────────────────── 生命周期 ─────────────────────────────
@@ -309,9 +337,10 @@ namespace Live.Modules.Misc
             get { return _shuffle.Value; }
         }
 
+        /// <summary>音量（0..1）：设置项以百分数保存，这里换算给窗口与 AudioSource。</summary>
         internal float VolumeValue
         {
-            get { return _volume.ValueF; }
+            get { return _volume.ValueF / 100f; }
         }
 
         internal LyricSheet Sheet
@@ -486,9 +515,10 @@ namespace Live.Modules.Misc
             _bgmDuck.Apply(active, _gameBgm.ValueF / 100f);
         }
 
+        /// <summary>窗口拖拽传入 0..1；设置项按百分数保存（Clamp01 后再 ×100）。</summary>
         internal void SetVolume(float value)
         {
-            _volume.Value = Mathf.Clamp01(value);
+            _volume.Value = Mathf.Clamp01(value) * 100f;
         }
 
         internal void ToggleLoop()
@@ -683,7 +713,7 @@ namespace Live.Modules.Misc
 
         private void OnVolumeChanged()
         {
-            if (_source != null) _source.volume = _volume.ValueF;
+            if (_source != null) _source.volume = VolumeValue;
         }
 
         private void OnLoopChanged()
@@ -737,7 +767,7 @@ namespace Live.Modules.Misc
                 _source.playOnAwake = false;
                 _source.spatialBlend = 0f;   // 2D：不随距离衰减
                 _source.ignoreListenerPause = true;   // 暂停菜单 AudioListener.pause 不该切掉音乐
-                _source.volume = _volume.ValueF;
+                _source.volume = VolumeValue;
                 _source.loop = _loop.Value;
 
                 _bgmDuckHost = _host.AddComponent<BgmDuckLateUpdate>();
@@ -955,7 +985,7 @@ namespace Live.Modules.Misc
             _source.clip = _clip;
             // 跳转后的 FLAC 尾段只能从 clip 开头播；整首循环由 OnUpdate 在本段播完时回到 0。
             _source.loop = _loop.Value && _clipOffset <= 0.001f;
-            _source.volume = _volume.ValueF;
+            _source.volume = VolumeValue;
             _source.time = 0f;
             _source.Play();
 

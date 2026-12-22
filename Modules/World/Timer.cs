@@ -58,6 +58,7 @@ namespace Live.Modules.World
         private readonly SliderSetting _speed;
         private readonly BoolSetting _freeze;
         private readonly KeybindSetting _freezeKey;
+        private readonly BoolSetting _exclude;
 
         private static Timer _instance;
 
@@ -66,11 +67,22 @@ namespace Live.Modules.World
         private bool _captured;
         private bool _applied;
 
+        /// <summary>
+        /// 1.4.0：自然加速接管标志。exclude_natural 开启且游戏经 PlayerCamera.SetTimeScale 应用了
+        /// UnconsciousFast(25x)/DyingFast(3.5x) 时为 true；期间 Apply()（每帧 OnUpdate 与所有 Reassert）直接返回，
+        /// 不压回目标值，也不动 _baseScale/_lastApplied/_applied。游戏把速度设回 Normal(1x) 或其他非自然档位时清掉，
+        /// Timer 随后重新写回目标值。
+        /// </summary>
+        private bool _naturalOverride;
+
         public Timer()
         {
             _speed = Add(new SliderSetting("speed", L.K("timer_time_scale"), 1.0, MinScale, MaxScale, 1, "x"));
             _freeze = Add(new BoolSetting("freeze", L.K("timer_time_freeze"), false));
             _freezeKey = Add(new KeybindSetting("freezeKey", L.K("timer_freeze_key"), KeyCode.None));
+            // 默认开：让昏迷/濒死/睡眠等游戏自己的自动加速保持原样（用户 1.4.0 反馈的默认痛点）。
+            _exclude = Add(new BoolSetting("exclude_natural", L.K("timer_exclude_natural"), true));
+            _exclude.Changed += OnExcludeChanged;
         }
 
         public override string Name => "Timer";
@@ -88,6 +100,7 @@ namespace Live.Modules.World
             _instance = this;
             _captured = false;
             _applied = false;
+            _naturalOverride = false;
             TryCaptureBase();
         }
 
@@ -96,7 +109,8 @@ namespace Live.Modules.World
             if (ReferenceEquals(_instance, this)) _instance = null;
             try
             {
-                if (_applied && _captured && !PauseHandler.paused)
+                // 自然加速接管期间（昏迷/濒死等）timeScale 属于游戏，禁用时不能把 _baseScale 写回去盖掉它。
+                if (!_naturalOverride && _applied && _captured && !PauseHandler.paused)
                 {
                     // 可接管状态下无条件还原基准值；不可接管（过场/生成/死亡等）时只在当前值仍是
                     // 我们最后写入的目标值时才还原，避免冲掉游戏自己写进去的值。暂停中（游戏持有 0）不写。
@@ -114,6 +128,7 @@ namespace Live.Modules.World
             {
                 _applied = false;
                 _captured = false;
+                _naturalOverride = false;
             }
         }
 
@@ -132,6 +147,12 @@ namespace Live.Modules.World
             {
                 WorldLog.Once("Timer.Update", e);
             }
+        }
+
+        private void OnExcludeChanged()
+        {
+            if (!_exclude.Value) _naturalOverride = false;
+            Reassert();
         }
 
         private void TryCaptureBase()
@@ -170,6 +191,13 @@ namespace Live.Modules.World
 
         private void Apply()
         {
+            // 自然加速期间不覆盖游戏速度；用户关掉开关后立刻释放接管并照常写回目标值。
+            if (_naturalOverride)
+            {
+                if (_exclude.Value) return;
+                _naturalOverride = false;
+            }
+
             if (!CanControl())
             {
                 HandleLossOfControl();
@@ -214,6 +242,46 @@ namespace Live.Modules.World
             }
         }
 
+        /// <summary>
+        /// 哪些 SpeedType 算「游戏自然加速」（IL 取证，Assembly-CSharp.dll）：
+        ///   · UnconsciousFast(3)=25x 与 DyingFast(4)=3.5x 只由 PlayerCamera::HandleUnconsciousScreen 传入
+        ///     （IL_0121 ldc.i4.4 濒死；IL_012f ldc.i4.3 昏迷/睡眠黑屏），没有其他调用方 → 纯自然加速；
+        ///   · Fast(1)=5x、SuperFast(2)=20x 由 PlayerCamera::HandleInput 的 speed2/speed3 手动速度键传入
+        ///     （IL_0213 / IL_022d）；PlayerCamera::AutoTimeScaleSet 也转发任意档位，但全程序集无调用方。
+        ///     二者属玩家手动档位，不算自然加速；
+        ///   · Normal(0) 是多处恢复动作（HandleUnconsciousScreen 苏醒分支、OnBecameConscious、PauseHandler 解除暂停、
+        ///     HandleInput 左右移动等）→ 清 _naturalOverride 让 Timer 重新接管；
+        ///   · Slowmo(5)/Paused(6) 也不是自然加速（阅读笔记慢动作 / 暂停）。
+        /// 因此仅凭 SpeedType 即可区分自然加速与手动档位（无需调用栈）。
+        /// </summary>
+        internal static bool IsNaturalSpeed(PlayerCamera.SpeedType speed)
+            => speed == PlayerCamera.SpeedType.UnconsciousFast || speed == PlayerCamera.SpeedType.DyingFast;
+
+        /// <summary>
+        /// PlayerCamera::SetTimeScale 的 Prefix 后记录：<paramref name="applied"/> 表示原函数守卫已放行
+        /// （暂停/自毁/死亡画面/forceNoMovement 且 !force 时原函数直接 return，此时不改状态）。
+        /// </summary>
+        internal static void NoteGameSpeedRequest(PlayerCamera.SpeedType speed, bool applied)
+        {
+            Timer timer = _instance;
+            if (timer == null || !timer.Enabled || !applied) return;
+            try
+            {
+                if (timer._exclude.Value && IsNaturalSpeed(speed))
+                {
+                    timer._naturalOverride = true;
+                    return;
+                }
+                // 非自然档位（Normal 恢复、玩家手动速度键、慢动作、暂停）：退出自然加速接管，
+                // 随后的 Reassert 会把 Timer 目标值写回。
+                timer._naturalOverride = false;
+            }
+            catch (Exception e)
+            {
+                WorldLog.Once("Timer.NoteSpeed", e);
+            }
+        }
+
         /// <summary>PlayerCamera::SetTimeScale / WorldGeneration::Update 后置补丁的入口。</summary>
         internal static void Reassert()
         {
@@ -239,9 +307,26 @@ namespace Live.Modules.World
     [HarmonyPatch(typeof(PlayerCamera), "SetTimeScale")]
     internal static class TimerSetTimeScalePatch
     {
-        [HarmonyPostfix]
-        private static void Postfix()
+        /// <summary>Prefix 记录：SpeedType 档位 + 原函数守卫是否放行（复制 IL_0000-IL_0027 的判据）。</summary>
+        private struct CallState
         {
+            public PlayerCamera.SpeedType Speed;
+            public bool Applied;
+        }
+
+        private static bool Prefix(PlayerCamera __instance, PlayerCamera.SpeedType speed, bool force,
+            out CallState __state)
+        {
+            bool blocked = PauseHandler.paused || __instance == null || __instance.selfDestructActive
+                           || __instance.didDeathScreen
+                           || (__instance.body != null && __instance.body.forceNoMovement);
+            __state = new CallState { Speed = speed, Applied = force || !blocked };
+            return true;
+        }
+
+        private static void Postfix(CallState __state)
+        {
+            Timer.NoteGameSpeedRequest(__state.Speed, __state.Applied);
             Timer.Reassert();
         }
     }

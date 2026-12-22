@@ -224,7 +224,7 @@ namespace Live.Modules.World
 
         private void Finish(WorldGeneration world)
         {
-            // 先补清（跳层前的实例 id 快照），再失效缓存 / 恢复写入：CleanLeftovers 与 Stop 都会丢弃快照。
+            // 先补清（跳层前的 Item 直接引用快照，不读完成时的 Item.allItems），再失效缓存 / 恢复写入：CleanLeftovers 与 Stop 都会丢弃快照。
             int cleaned = 0;
             if (_cleanItems.Value)
             {
