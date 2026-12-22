@@ -41,6 +41,9 @@ Config lives in `BepInEx/config/com.live.casualties.cfg`; language tables can be
 - **Music window hotkey**: new `window_key` setting (lang key `music_window_key`) toggles the MusicWindow from anywhere; ignored while rebinding / editing text / during the first-run notice, skipped with one log line if it collides with the module toggle key, and swallows Space/Esc on the opening frame.
 - **Macro delete is undoable**: a removed rule is marked pending (not yet written) and can be restored with Undo remove (`customrules_undo_remove` / `customrules_removed_pending` / `customrules_undo_done`); `custom.json` is written atomically with deferred load and 5 s retry.
 - **Audit round 2 (same 1.4.0 build)**: data safety (atomic tmp + `File.Replace` saves, read-back verify, guarded fragile-creature restore, per-slot caches), core (Faulted vs user intent `Running = Enabled && !Faulted`, batched config save, `ReflectionTypeLoadException` diagnostics, enum text+index persistence), reflection fail-loud/retry families, performance (Repaint gating on 7 render modules, single BuildingEntity scan per tick, 300-hit Search cap and more), and correctness fixes (Timer freeze across layer skip, `GravityArbiter`, alive gates, VisionMask unification, music auto-skip on failure). Language keys: 1126 (zh/en).
+- **Volume in percent**: the music `volume` setting is now 0–100% (default 80%), matching the game-BGM volume; old fractional configs migrate ×100 via ConfigMigrations schema 2→3 + SoundPlayer's `IConfigMigration`. Language keys: 1127 per language.
+- **Timer `exclude_natural`** (default on, key `timer_exclude_natural`): leaves the game's own natural speed-ups alone (UnconsciousFast 25x / DyingFast 3.5x are not overridden); waking up or any non-natural speed clears the override and Timer takes control again.
+- **Fixes**: one-shot modules (Blink / Immortal / Baritone) self-disable safely (`SetEnabled(true)` sets `Enabled` before `OnEnable`, rolls back on exception); Skip-layer `CleanLeftovers` walks the captured item references; floating HUDs (Radar / Status HUD / Injection HUD) no longer get dragged through ClickGUI windows (`IsPointerOverWindow` / `PointerOverClickGui` gate); `Plugin` loads config only after `PatchAll` (fixes Baritone health check refusing to enable at startup); schema 3 migration only runs the legacy Ninja 1→2 bump when `fromSchema < 2`.
 ## 1.3.0 highlights
 
 - **New categories**: Medical (7 modules moved/added) and Macro.
@@ -80,6 +83,7 @@ Config lives in `BepInEx/config/com.live.casualties.cfg`; language tables can be
 《Casualties Unknown》的 BepInEx 5 模组：**80 个模块 / 8 个分类**，Wurst 风格界面（`R-SHIFT` 开关），中英双语。
 
 - 安装：先装 BepInEx 5，把 `Live.dll` 放进 `BepInEx/plugins/Live/`，进游戏按 `R-SHIFT`。
+- 1.4.0 增补二：音量改 0–100%（默认 80%，旧小数配置自动 ×100 迁移）；时间控制器新增 `exclude_natural`（默认开，不压回昏迷/濒死的自然加速）；一次性模块自关修复（Blink/Immortal/Baritone）；跳层清旧物改用捕获的直接引用；HUD 悬浮窗与 ClickGUI 重叠时不再穿透拖动；插件改为 PatchAll 之后再读配置。
 - 1.4.0 增补（第二版审计并入同版，未另开版本号）：音响新增「打开/关闭音乐窗口快捷键」`window_key`；宏删除可撤销；数据安全（存档原子替换 + 回读校验、宏配置原子写）、核心故障态与批量保存、反射失败重试、渲染/寻路性能与多项正确性修复；未做项见已知限制。
 - 1.4.0 新增：时间控制器（时间流速 0.1–25x / 时间静止）、创世神（自由编辑地形）；音响支持随机播放、游戏 BGM 独立音量与进度条拖动；界面设置新增「模块调试」、版号小字、彩虹与节日彩蛋、首启开源提示；中文输入改用 IMGUI 原生文本框（ImeTextInput，测试窗已移除）；滑条/滚动条与拖动改为 Input 轮询；忍者现在也挡得住冷冻无人机；创世神可绘制液体。
 - 1.3.0 新增：医疗分类（7 个）、宏（参数化自定义规则）、杀意感知、刷生物、存档修改器、人生修改器、忍者、无中生有、抗干扰；所有列表统一成可搜索面板；寻路默认不走岩浆；音响支持 FLAC 与内嵌歌词。

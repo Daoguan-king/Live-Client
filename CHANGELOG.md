@@ -14,6 +14,10 @@
 - **宏：删除可撤销**：删掉的规则先标记为「已删除（尚未写入文件，可撤销）」，点「撤销删除」即可恢复（`customrules_undo_remove` / `customrules_removed_pending` / `customrules_undo_done`）。
 - 语言键 zh / en 各 1126。
 
+- **音响音量改百分数**：`volume` 0–100%（默认 80%），与「游戏 BGM 音量」（也是 %）统一；旧的小数配置经 ConfigMigrations schema 2→3 + SoundPlayer 的 `IConfigMigration` ×100 自动迁移。
+- **时间控制器 `exclude_natural`**（默认开，新键 `timer_exclude_natural`）：排除游戏自然加速场景——UnconsciousFast 25x / DyingFast 3.5x 不压回，醒来或任意非自然档清掉覆盖标志后重新接管。
+- 语言键 zh / en 各 1127。
+
 ### 修复
 
 - **滑条拖动**：游戏的 `MouseDrag` / `MouseUp` 事件投递不可靠，过去按下后只跳一下就不再跟手。现在只把 `MouseDown` 当起拖，续拖改为轮询 `Input.GetMouseButton(0)` 与 `Input.mousePosition`，覆盖设置弹层、颜色三通道、窗口标题栏、选择器、MusicWindow、LifeEditorWindow、ModuleDebugWindow 与 TerraformWindow。
@@ -21,6 +25,11 @@
 - **通知 toast**：自动换行（中文逐字、英文优先断词），每条高度动态、最多 6 行超出加省略号、宽度上限 320px。
 - **滚动条**：统一 `Theme.ScrollBarWidth = max(4, OutlineWidth×5)`（Scale 1 → 5px）用于全部滚动条的轨道/滑块与几何，命中抓取带 `max(ScrollBarWidth, 8×Scale)`（1x 时 8px）；点轨道空白翻一页、按住可拖（`Input` 轮询），覆盖 Window / MusicWindow / LifeEditorWindow / ModuleDebugWindow / TerraformWindow / PickerWindow。
 - **忍者**：移除 `safe` 保守模式设置；新增 `LaserDroneScript.Open` 拦截——忍者生效时开壳发现整段跳过（伪装态不现形、闭合态不开壳），`drone` / `follow` 默认开，冷冻无人机不再能看穿忍者。
+
+- **一次性模块自关**（Blink / Immortal / Baritone）：`ModuleBase.SetEnabled(true)` 先置 `Enabled = true` 再调 `OnEnable`，`OnEnable` 抛异常时回滚；在 `OnEnable` 里自关的模块保持关闭。
+- **跳层清理旧物品**：`CleanLeftovers` 改为遍历 `CaptureItems` 保存的直接引用，不再读完成时的 `Item.allItems`。
+- **HUD 悬浮窗不穿透 ClickGUI**：雷达 / 状态栏 HUD / 注射 HUD 起拖前过 `ClickGuiManager.IsPointerOverWindow` / `HudLayer.PointerOverClickGui` 门禁，与 ClickGUI 窗口重叠时不再被穿透拖动。
+- **启动顺序**：`Plugin` 改为 `PatchAll` 全部挂完之后才 `_store.LoadAll()`（修 Baritone 启动时健康检查误判拒绝启用）；schema 3 迁移只在 `fromSchema < 2` 时才跑 Ninja 1→2 的硬编码兜底。
 
 ### 修复（第二版审计，SHIT-MOUNTAIN-AUDIT-2.md）
 
