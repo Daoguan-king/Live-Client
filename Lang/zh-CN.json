@@ -1107,7 +1107,6 @@
   "music_game_bgm_volume": "游戏 BGM 音量",
   "music_progress": "进度",
   "music_seek_unavailable": "当前音源不支持跳转",
-  "_ime_keys_note": "输入法测试窗口（Live/GUI/ImeTestWindow.cs）的文案键，统一 ime_ 前缀。",
   "uiextras_click_hint_1": "这只是版本，没必要点:)",
   "uiextras_click_hint_2": "真的没必要",
   "uiextras_click_hint_3": "不要点了",

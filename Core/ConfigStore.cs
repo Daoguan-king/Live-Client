@@ -78,6 +78,10 @@ namespace Live.Core
 
             // 恢复过程本身不产生待写盘状态。
             _dirty = false;
+
+            // schema 值迁移（如 Ninja 无人机防护默认开）放在恢复之后：
+            // 它经 BoolSetting.Value 触发 Changed → 去抖落盘，不会被上面的 _dirty=false 抹掉。
+            ConfigMigrations.MigrateSchemaValues(_config, _modules);
         }
 
         /// <summary>

@@ -1107,7 +1107,6 @@
   "music_game_bgm_volume": "Game BGM volume",
   "music_progress": "Progress",
   "music_seek_unavailable": "Seeking unavailable for this source",
-  "_ime_keys_note": "ImeTestWindow (Live/GUI/ImeTestWindow.cs) strings, ime_ prefix.",
   "uiextras_click_hint_1": "It's just a version number, no need to click :)",
   "uiextras_click_hint_2": "Really, there's no need",
   "uiextras_click_hint_3": "Stop clicking",

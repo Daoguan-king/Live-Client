@@ -34,7 +34,9 @@ Config lives in `BepInEx/config/com.live.casualties.cfg`; language tables can be
 
 - **New World modules (World 11 → 13)**: Time Controller (`Timer`, "Made in Heaven" — 0.1–25.0x time scale + freeze toggle/key) and God Hand (`Terraform` — free terrain sculpting: draw/erase, 1–16 circle/square brushes, freehand / line / rectangle fill, middle-click eyedropper, 16-step undo/redo, 128 cells/frame budget).
 - **Music**: shuffle (Fisher-Yates per round, no immediate repeat), separate game-BGM volume 0–100%, and a clickable/draggable progress bar with seeking (native streams verified within 2 frames; FLAC re-decodes the tail from the target frame; lyrics follow).
-- **Settings additions**: Module Debug window (debug-only settings, hidden from normal popups), IME test window (8 input schemes side by side), version tag `v1.4.0`, rainbow UI (click the version tag 5 times within 1.5 s), date-based seasonal themes (Christmas / New Year / Halloween), and a first-run open-source notice.
+- **Settings additions**: Module Debug window (debug-only settings, hidden from normal popups), native IMGUI text input for Chinese (shared `ImeTextInput`; the early IME test window was removed), version tag `v1.4.0`, rainbow UI (click the version tag 5 times within 1.5 s; click once more to turn it off silently), date-based seasonal themes (Christmas / New Year / Halloween), and a first-run open-source notice.
+- **UI polish**: scrollbars share `Theme.ScrollBarWidth` (5 px at 1x, 8 px grab band, click-the-track-to-page, drag via `Input` polling); notifications auto-wrap (byte-width-limited to 320 px, dynamic height, 6-line ellipsis).
+- **Terraform extra**: brush preview fixed; paint blocks **or** fluids (7 liquids, right-click erase writes 0, `freeze_fluid` freezes fluid simulation); Ninja now hides you from cryo drones (the drone's `Open` is swallowed; `drone`/`follow` default on, `safe` removed).
 - **Fixes**: sliders and drags now poll `Input.GetMouseButton(0)` / `Input.mousePosition` instead of relying on unreliable `MouseDrag`/`MouseUp` events; Macro module picker shows localized names sorted by display name.
 ## 1.3.0 highlights
 
@@ -58,7 +60,7 @@ Config lives in `BepInEx/config/com.live.casualties.cfg`; language tables can be
 
 - Pathfinder **only draws** a route; it does not walk for you.
 - Save Editor only works from the **main menu** (the game deletes `save.sv` once a run starts).
-- Ninja does not hide you from **cryo drones** — they use higher tech and still see you.
+- Ninja hides you from **cryo drones** too (their `Open` is swallowed; `drone` / `follow` default on, `safe` removed).
 - Spikes / fans / turrets / falling traps / mines / bear traps / sound cannons / ceiling turrets can be neutralised; sawblades, barbed wire, ground glass, cacti, falling crates and radiation are pure physical contact and still hurt.
 - Single-player oriented; multiplayer is untested.
 
@@ -74,6 +76,6 @@ Config lives in `BepInEx/config/com.live.casualties.cfg`; language tables can be
 《Casualties Unknown》的 BepInEx 5 模组：**80 个模块 / 8 个分类**，Wurst 风格界面（`R-SHIFT` 开关），中英双语。
 
 - 安装：先装 BepInEx 5，把 `Live.dll` 放进 `BepInEx/plugins/Live/`，进游戏按 `R-SHIFT`。
-- 1.4.0 新增：时间控制器（时间流速 0.1–25x / 时间静止）、创世神（自由编辑地形）；音响支持随机播放、游戏 BGM 独立音量与进度条拖动；界面设置新增「模块调试」「输入法测试」、版号小字、彩虹与节日彩蛋、首启开源提示；滑条与拖动改为 Input 轮询。
+- 1.4.0 新增：时间控制器（时间流速 0.1–25x / 时间静止）、创世神（自由编辑地形）；音响支持随机播放、游戏 BGM 独立音量与进度条拖动；界面设置新增「模块调试」、版号小字、彩虹与节日彩蛋、首启开源提示；中文输入改用 IMGUI 原生文本框（ImeTextInput，测试窗已移除）；滑条/滚动条与拖动改为 Input 轮询；忍者现在也挡得住冷冻无人机；创世神可绘制液体。
 - 1.3.0 新增：医疗分类（7 个）、宏（参数化自定义规则）、杀意感知、刷生物、存档修改器、人生修改器、忍者、无中生有、抗干扰；所有列表统一成可搜索面板；寻路默认不走岩浆；音响支持 FLAC 与内嵌歌词。
-- 已知限制：寻路只画路线不代走；存档修改器只在主菜单可用；忍者挡不住冷冻无人机；电锯/铁丝网/地刺玻璃/仙人掌/落石/辐射仍会伤到你；联机未测试。
+- 已知限制：寻路只画路线不代走；存档修改器只在主菜单可用；忍者现在也挡得住冷冻无人机（Open 被拦，drone/follow 默认开，safe 设置已移除）；电锯/铁丝网/地刺玻璃/仙人掌/落石/辐射仍会伤到你；联机未测试。

@@ -26,7 +26,7 @@ namespace Live.Core
         /// <summary>
         /// 当前配置 schema 版本。改字段语义 / 改模块内部名时 +1（改名同时要在 ModuleAliases 登记）。
         /// </summary>
-        internal const int CurrentSchema = 1;
+        internal const int CurrentSchema = 2;
 
         private const string SchemaDescription = "配置格式版本，供改名 / 字段迁移使用，请勿手改。";
         private const string MigratedDescription = "由模块改名迁移自段 ";
@@ -110,6 +110,49 @@ namespace Live.Core
             catch (Exception e)
             {
                 LivePlugin.Log?.LogWarning("配置版本读取失败: " + e.Message);
+            }
+        }
+
+
+        /// <summary>
+        /// schema 1→2 的值迁移：Ninja 的冷冻无人机防护从「默认关的试验项」升为正式功能。
+        /// 旧版 drone/follow 默认关、tooltip 还宣称「纯Bug，暂时修不了」，用户谈不上有意义的「主动关」；
+        /// 修复后（Open 发现拦截 + FireShot/接触/追随拦截，drone/follow 默认开）把这两个键一次性抬到新默认开。
+        /// 只在磁盘 schema 低于 2 时执行；新装配置没有 [LiveMeta]，新默认值已由 Bind 生效，无需迁移。
+        /// 通过 BoolSetting.Value 赋值触发 Changed → ConfigStore 去抖落盘并写 Schema=2，重复启动幂等。
+        /// </summary>
+        internal static void MigrateSchemaValues(ConfigFile config, ModuleManager modules)
+        {
+            if (config == null || modules == null) return;
+            try
+            {
+                // 必须用 Bind 读：BepInEx 的 TryGetEntry 只认已 Bind 过的条目，
+                // 而 Schema 在 LoadAll 阶段尚未被 Bind（WriteSchema 在 SaveAll 才 Bind），
+                // 用 TryGetEntry 会恒 false 导致迁移静默跳过。Bind 会读入文件原值（新装无键则取默认）。
+                ConfigEntry<int> entry = config.Bind(LiveMetaSection, SchemaKey, CurrentSchema, SchemaDescription);
+                if (entry.Value >= CurrentSchema) return;
+                ModuleBase ninja = null;
+                IReadOnlyList<ModuleBase> all = modules.Modules;
+                for (int i = 0; i < all.Count; i++)
+                    if (all[i] != null && all[i].Name == "Ninja") { ninja = all[i]; break; }
+                if (ninja == null) return;
+                int bumped = 0;
+                IReadOnlyList<Setting> settings = ninja.Settings;
+                for (int i = 0; i < settings.Count; i++)
+                {
+                    if (settings[i] is BoolSetting b && (b.Key == "drone" || b.Key == "follow") && !b.Value)
+                    {
+                        b.Value = true;
+                        bumped++;
+                    }
+                }
+                if (bumped > 0)
+                    LivePlugin.Log?.LogInfo("[Config] schema " + entry.Value + " → " + CurrentSchema +
+                                            "：Ninja 冷冻无人机防护（drone/follow）按新默认开启 " + bumped + " 项");
+            }
+            catch (Exception e)
+            {
+                LivePlugin.Log?.LogError("配置值迁移失败: " + e);
             }
         }
 
