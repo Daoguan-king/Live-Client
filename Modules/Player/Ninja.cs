@@ -56,18 +56,19 @@ namespace Live.Modules.Player
     /// 又够不到 0.5 秒开火线；Postfix 原样还原两个字段。钟乳石只拦「倒数开始」：counting 为假且射线第一命中是玩家时
     /// 整段跳过（连 lastVel 也不记），已经开始倒数的（别的东西触发的）不干预。地雷/电圈/捕兽夹/枪雷在触发器入口判定
     /// 「这个碰撞体属于玩家」再吞掉。音波炮整段跳过 Update（它只结算玩家，等于整台停摆）；
-    /// 冷冻无人机复刻 FireShot 的命中顺序，第一个结算对象是玩家才跳过这一次射击（生物挡在前面时照常打生物），
-    /// 伪装成物资箱时的「砸头扑倒」也一并拦掉；两条路径各记一次 [Player] Ninja drone：跳过/放行 诊断日志；
+    /// 冷冻无人机（`drone` 默认开）三条路径全拦：① 发现 —— Open() 只被 Update（玩家&lt;64）与
+    ///     OnWillRenderObject（hidden 且玩家&lt;10）调用，没有其它开壳入口，忍者生效时整段吞掉，伪装态不现形、闭合态不开壳；
+    ///     ② 射击 —— 复刻 FireShot 的命中顺序，第一个结算对象是玩家才跳过这一次射击（生物挡在前面时照常打生物）；
+    ///     ③ 伪装成物资箱时的「砸头扑倒」。各路径记一次 [Player] Ninja drone：跳过/放行 诊断日志；
     /// 顶置炮塔每帧把 timeSawMovement 归零，本帧最多只能长到 dt，永远到不了 0.7 —— 不开火也不播枪声，
     /// 瞄准、警示灯、嗡鸣照旧。全部判定只对 PlayerCamera.main.body 生效，其它生物照旧 ——
     /// 同一帧里如果第一个被看到的是生物，Turret 照常开火、钟乳石照常砸生物、无人机照常打生物。
     /// 两个排查用开关：`diag`（默认关）在玩家 temperature/consciousness/肢体 skin/muscle/pain 变化时打一行上下文；
-    /// `safe`（默认关）在无人机这一路放弃逐条复刻，改为「64 单位内且朝向玩家（Dot ≥ 0.2）就整段跳过」。
     /// `raycast`（默认开）拦「射线结算型」陷阱：SpikeStabberScript::CheckStab（向上 6 单位 RaycastAll → 直接写 Limb 血量）
     /// 与 FanTrap::OnWillRenderObject（两片扇叶 6.5 单位 RaycastAll → 写血量/断肢）；判据都是「射线里第一个 Limb 命中是玩家」。
     /// `follow`（默认开）跳过 LaserDroneScript::FixedUpdate 的追随推力并清零速度 —— 它不再贴上来顶人；
     /// 伪装/闭合态本来就不飞行（FixedUpdate 整体在 if (open) 内），这一路对 !open 放行、行为不变。
-    /// OnEnable 会打一条 `Ninja 生效：turrets=… diag=… safe=…` 自检日志，确认配置是否真的读进来了。
+    /// OnEnable 会打一条 `Ninja 生效：turrets=… diag=…` 自检日志，确认配置是否真的读进来了。
     /// 纯物理接触/触发，不做：DamagingCrate（落石/箱子砸中，OnCollisionEnter2D IL_0000-0010 先看 prevFrameSpeed
     /// 的模 &gt; 6 再按 type 分支扣血）、StalactiteDropper::OnCollisionEnter2D 的「物品高速砸中 → 50% 掉落」
     /// （IL_0061-00d7，那是物理触发不是检测玩家）、Sawblade/SpikeStabber/FanTrap 的接触伤害、
@@ -83,7 +84,6 @@ namespace Live.Modules.Player
         internal static bool Drones;
         internal static bool Ceilings = true;
         internal static bool Diagnostic;
-        internal static bool Safe;
         internal static bool Follow;
         internal static bool RaycastDamage = true;
 
@@ -91,11 +91,10 @@ namespace Live.Modules.Player
         private readonly BoolSetting _contact = new BoolSetting("contact", L.K("ninja_contact"), true);
         private readonly BoolSetting _droppers = new BoolSetting("droppers", L.K("ninja_droppers"), true);
         private readonly BoolSetting _soundCannon = new BoolSetting("soundcannon", L.K("ninja_soundcannon"), true);
-        private readonly BoolSetting _drone = new BoolSetting("drone", L.K("ninja_drone"), false);
+        private readonly BoolSetting _drone = new BoolSetting("drone", L.K("ninja_drone"), true);
         private readonly BoolSetting _ceiling = new BoolSetting("ceiling", L.K("ninja_ceiling"), true);
         private readonly BoolSetting _diag = new BoolSetting("diag", L.K("ninja_diag"), false);
-        private readonly BoolSetting _safe = new BoolSetting("safe", L.K("ninja_safe"), false);
-        private readonly BoolSetting _follow = new BoolSetting("follow", L.K("ninja_follow"), false);
+        private readonly BoolSetting _follow = new BoolSetting("follow", L.K("ninja_follow"), true);
         private readonly BoolSetting _raycast = new BoolSetting("raycast", L.K("ninja_raycast"), true);
 
         public Ninja()
@@ -107,7 +106,6 @@ namespace Live.Modules.Player
             Add(_drone);
             Add(_ceiling);
             Add(_diag);
-            Add(_safe);
             Add(_follow);
             Add(_raycast);
         }
@@ -129,14 +127,13 @@ namespace Live.Modules.Player
             Drones = _drone.Value;
             Ceilings = _ceiling.Value;
             Diagnostic = _diag.Value;
-            Safe = _safe.Value;
             Follow = _follow.Value;
             RaycastDamage = _raycast.Value;
             Active = true;
             // 启动自检：开关到底读成什么，一条日志看清（排查「配置写了却没生效」的第一步）。
             PlayerLog.Info("Ninja 生效：turrets=" + B(Turrets) + " contact=" + B(Contact) + " droppers=" + B(Droppers)
                 + " soundcannon=" + B(SoundCannons) + " drone=" + B(Drones) + " ceiling=" + B(Ceilings)
-                + " diag=" + B(Diagnostic) + " safe=" + B(Safe) + " follow=" + B(Follow)
+                + " diag=" + B(Diagnostic) + " follow=" + B(Follow)
                 + " raycast=" + B(RaycastDamage));
         }
 
@@ -149,7 +146,6 @@ namespace Live.Modules.Player
             Drones = _drone.Value;
             Ceilings = _ceiling.Value;
             Diagnostic = _diag.Value;
-            Safe = _safe.Value;
             Follow = _follow.Value;
             RaycastDamage = _raycast.Value;
             if (Diagnostic) NinjaDiagnostics.Sample();
@@ -447,20 +443,6 @@ namespace Live.Modules.Player
             {
                 Body player = NinjaTargets.PlayerBody;
                 if (player == null) return true;
-                if (Ninja.Safe)
-                {
-                    // 保守模式：不做逐条复刻，只要玩家在 64 单位内、且大致在射向一侧（Dot ≥ 0.2）就整段跳过。
-                    // 代价是「生物挡在前面」时也一并跳过；换来的是无论射线判据怎么漂, 玩家都不会挨这一发。
-                    Vector2 originSafe = __instance.barrel.position;
-                    Vector2 toPlayer = (Vector2)player.transform.position - originSafe;
-                    float distSafe = toPlayer.magnitude;
-                    if (distSafe > 0.01f && distSafe < 64f
-                        && Vector2.Dot(toPlayer / distSafe, (Vector2)__instance.barrel.up) >= 0.2f)
-                    {
-                        LogSkip(__instance, "safe 模式：64 单位内朝向玩家 d=" + distSafe.ToString("F1", CultureInfo.InvariantCulture));
-                        return false;
-                    }
-                }
                 if (_beamMask == 0) _beamMask = LayerMask.GetMask("Ground", "Body", "Limb");
                 if (_beamMask == 0) return true;
                 Transform tr = __instance.transform;
@@ -548,6 +530,35 @@ namespace Live.Modules.Player
         }
     }
 
+
+    /// <summary>
+    /// 冷冻无人机·发现：Open() 只被两处调用，且都只以玩家为触发源 ——
+    /// Update 的 !open 分支（玩家 &lt; 64 单位）与 OnWillRenderObject 的 hidden 分支（玩家 &lt; 10 单位）。
+    /// 没有任何「被攻击 / 其它生物」的开壳入口（AsmScan calls 复核：Open 的 caller 只有这两处）。
+    /// 所以忍者生效时直接吞掉 Open()：伪装态永远不现形、闭合态永远不开壳，等于「发现不了玩家」。
+    /// 已经开壳的（启用忍者前就 open）不受影响 —— 它的射击 / 扑倒 / 追随另有三条补丁拦，随后自然 Close。
+    /// </summary>
+    [HarmonyPatch(typeof(LaserDroneScript), "Open")]
+    internal static class NinjaDroneOpenPatch
+    {
+        private static bool _logged;
+
+        internal static double LastSkipTime;
+
+        [HarmonyPrefix]
+        private static bool Prefix(LaserDroneScript __instance)
+        {
+            if (!Ninja.Active) return true;
+            if (!Ninja.Drones || __instance == null) return true;
+            LastSkipTime = Time.realtimeSinceStartup;
+            if (!_logged)
+            {
+                _logged = true;
+                PlayerLog.Info("Ninja drone：跳过（reason=开壳发现，hidden=" + __instance.hidden + "，open=" + __instance.open + "）");
+            }
+            return false;
+        }
+    }
 
     /// <summary>
     /// 冷冻无人机·追随：FixedUpdate 整个方法体都包在 `if (open)` 里（IL_0000-0006 `brfalse IL_014e`），
@@ -922,6 +933,7 @@ namespace Live.Modules.Player
                 sb.Append("，放行 ").Append(Age(now, NinjaDronePatch.LastPassTime));
                 if (!string.IsNullOrEmpty(NinjaDronePatch.LastPassReason)) sb.Append("（").Append(NinjaDronePatch.LastPassReason).Append("）");
                 sb.Append("，接触跳过 ").Append(Age(now, NinjaDroneContactPatch.LastSkipTime));
+                sb.Append("，开壳跳过 ").Append(Age(now, NinjaDroneOpenPatch.LastSkipTime));
             }
             return sb.ToString();
         }

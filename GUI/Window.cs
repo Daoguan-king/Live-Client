@@ -376,7 +376,7 @@ namespace Live.GUI
         }
 
         /// <summary>
-        /// 垂直滚动条交互：抓取带 = max(轨道宽, 8*Scale)（轨道只有 2*Scale 像素宽，单按轨道宽抓不住）。
+        /// 垂直滚动条交互：抓取带 = max(ScrollBarWidth, 8*Scale)（可见轨道 5px@Scale1，抓取带留到 8px 更宽容）。
         /// 滑块：MouseDown 命中即抓住，之后每趟用 Input.GetMouseButton(0)/Pointer() 轮询续拖（本游戏 OnGUI 的
         /// MouseDrag/MouseUp 事件不可靠，理由同 SettingsPopup.Slider），指针移出窗口也继续跟随，松手结束。
         /// 轨道空白：翻一页（与 PickerWindow 的滚动条同语义），方向由点击在滑块上方/下方决定。
@@ -411,7 +411,7 @@ namespace Live.GUI
             ScrollGeometry(bodyRect, out th, out ty, out sp, out ms);
             if (ContentHeight <= ViewHeight || ms <= 0f) return;
 
-            float zone = Mathf.Max(Theme.ScrollTrackWidth, 8f * Theme.Scale);
+            float zone = Mathf.Max(Theme.ScrollBarWidth, 8f * Theme.Scale);
             Rect zoneRect = new Rect(bodyRect.width - zone, 0f, zone, bodyRect.height);
             if (!zoneRect.Contains(local)) return;
 
@@ -434,7 +434,7 @@ namespace Live.GUI
 
         private void DrawScrollBar(Rect bodyRect)
         {
-            float trackWidth = Theme.ScrollTrackWidth;
+            float trackWidth = Theme.ScrollBarWidth;
             float x = bodyRect.width - trackWidth;
             Draw.Fill(new Rect(x, 0f, trackWidth, bodyRect.height), Theme.WithAlpha(Color.black, 0.35f));
 

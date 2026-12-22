@@ -193,7 +193,6 @@ namespace Live.GUI
                 DrawVersionBadge(ctx);
 
                 if (_moduleDebug != null) _moduleDebug.Render(ctx);
-                if (!welcome && ImeTestWindow.IsOpen) ImeTestWindow.Draw();
 
                 DrawFooter(ctx);
 
@@ -292,7 +291,7 @@ namespace Live.GUI
             bool hovered = visible.Contains(ctx.Mouse) && !ctx.MouseConsumed
                 && (_moduleDebug == null || !_moduleDebug.Contains(ctx.Mouse));
             // 可滚动时右侧让出滚动条轨道宽度（版号不压滚动条）；不可滚动时为 0。
-            float scrollbar = window.ContentHeight > window.ViewHeight + 0.5f ? Theme.ScrollTrackWidth : 0f;
+            float scrollbar = window.ContentHeight > window.ViewHeight + 0.5f ? Theme.ScrollBarWidth : 0f;
 
             // 用窗口内容视口做组剪切：行只露出一部分（滚动中）时不会画到窗口外。
             Rect bodyRect = new Rect(window.Bounds.x, window.Bounds.y + Theme.TitleBarHeight,
@@ -339,9 +338,12 @@ namespace Live.GUI
         }
 
         /// <summary>
-        /// 版号行 5 连击（相邻两次间隔 &lt; 1.5 秒，超时重新从第 1 次计；满 5 次计数归零）→
-        /// 切换彩虹界面模式（Theme.ToggleRainbow，不写配置），并按点击次数在右下角弹 toast
-        /// （Notifications.ShowInfo）。命中矩形就是版号独占行（VersionBadgeRect），不经过任何按钮。
+        /// 版号行点击（命中矩形就是版号独占行 VersionBadgeRect，不经过任何按钮）：
+        ///   · 彩虹已开启（Theme.RainbowMode == true）→ 这一次点击直接关闭彩虹，计数/计时清零，
+        ///     不弹任何 toast、不更新提示（用户要求静默关闭，再点一次即可）；
+        ///   · 彩虹未开启 → 5 连击（相邻两次间隔 &lt; 1.5 秒，超时重新从第 1 次计；满 5 次计数归零）：
+        ///     第 1–4 次弹逐次提示，第 5 次开启彩虹并弹第 5 条提示（节日日期弹节日问候）。
+        /// toast 走 Notifications.ShowInfo（右下角）。不写配置。
         /// </summary>
         private void TryHandleVersionClick(GuiContext ctx)
         {
@@ -357,6 +359,16 @@ namespace Live.GUI
             ctx.MouseConsumed = true;
             e.Use();
 
+            // 彩虹已开：再点一次直接关（静默）。计数与上次点击时间一起清零，
+            // 关闭后的下一次点击重新按「第 1 次」起算（_versionLastClickTime=-10f 保证不会接上旧连击）。
+            if (Theme.RainbowMode)
+            {
+                _versionClickCount = 0;
+                _versionLastClickTime = -10f;
+                Theme.SetRainbow(false);
+                return;
+            }
+
             float now = Time.unscaledTime;
             if (now - _versionLastClickTime < 1.5f) _versionClickCount++;
             else _versionClickCount = 1;
@@ -366,7 +378,7 @@ namespace Live.GUI
             {
                 _versionClickCount = 0;
                 _versionLastClickTime = -10f;
-                Theme.ToggleRainbow();
+                Theme.SetRainbow(true);
                 Notifications.ShowInfo(L.K(RainbowEggKey()));
             }
             else

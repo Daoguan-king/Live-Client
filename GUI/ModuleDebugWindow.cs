@@ -294,7 +294,7 @@ namespace Live.GUI
 
         /// <summary>
         /// 垂直滚动条交互（与 Window.cs 同套写法）：
-        ///   · 抓取带 = max(Theme.ScrollTrackWidth, 8*Theme.Scale)，单按 2*Scale 的轨道宽抓不住；
+        ///   · 抓取带 = max(Theme.ScrollBarWidth, 8*Theme.Scale)（可见轨道 5px@Scale1，抓取带留到 8px 更宽容）；
         ///   · 滑块：MouseDown 命中即抓住，之后每趟 OnGUI 用 Input.GetMouseButton(0) + Input.mousePosition 轮询续拖
         ///     （本游戏 OnGUI 的 MouseDrag/MouseUp 投递不可靠），指针移出窗口也继续跟随；
         ///     MouseUp 或 (frame != 起始帧 && !GetMouseButton(0)) 收尾；
@@ -330,7 +330,7 @@ namespace Live.GUI
             ScrollGeometry(bodyRect, out th, out ty, out sp, out ms);
             if (_contentHeight <= _viewHeight || ms <= 0f) return;
 
-            float zone = Mathf.Max(Theme.ScrollTrackWidth, 8f * Theme.Scale);
+            float zone = Mathf.Max(Theme.ScrollBarWidth, 8f * Theme.Scale);
             Rect zoneRect = new Rect(bodyRect.width - zone, 0f, zone, bodyRect.height);
             if (!zoneRect.Contains(localMouse)) return;
 
@@ -406,7 +406,7 @@ namespace Live.GUI
 
         private void DrawScrollBar()
         {
-            float trackWidth = Theme.ScrollTrackWidth;
+            float trackWidth = Theme.ScrollBarWidth;
             float x = _width - trackWidth;
             Rect bodyRect = new Rect(0f, 0f, _width, _viewHeight);
             Draw.Fill(new Rect(x, 0f, trackWidth, _viewHeight), Theme.WithAlpha(Color.black, 0.35f));

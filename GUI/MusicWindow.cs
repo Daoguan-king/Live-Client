@@ -367,7 +367,7 @@ namespace Live.GUI
 
                     Rect line = new Rect(r.List.x, r.List.y + i * row, r.List.width, row);
                     bool current = index == _module.CurrentIndex;
-                    float extWidth = 34f * Theme.Scale + (count > visible ? Theme.ScrollTrackWidth : 0f);
+                    float extWidth = 34f * Theme.Scale + (count > visible ? Theme.ScrollBarWidth : 0f);
 
                     if (current) GD.Fill(line, Theme.WithAlpha(Theme.Accent, 0.3f));
                     else if (line.Contains(_mouse)) GD.Fill(line, Theme.WithAlpha(Color.white, 0.08f));
@@ -508,7 +508,7 @@ namespace Live.GUI
         }
 
         /// <summary>
-        /// 列表滚动条交互（_scroll 是行号）：抓取带 = max(轨道宽, 8*Scale)，先于行点击处理并 e.Use()。
+        /// 列表滚动条交互（_scroll 是行号）：抓取带 = max(ScrollBarWidth, 8*Scale)，先于行点击处理并 e.Use()。
         /// 滑块：MouseDown 抓住，之后每趟用 Input.GetMouseButton(0)/Pointer() 轮询续拖（本游戏 OnGUI 的
         /// MouseDrag/MouseUp 事件不可靠，理由同字段 _dragStartFrame 的注释），指针移出列表/窗口也继续跟随，
         /// 松手结束；像素位置按滑块行程换算成行号（四舍五入）。轨道空白：翻一页（page = 可见行数）。
@@ -545,7 +545,7 @@ namespace Live.GUI
 
             if (current.type != EventType.MouseDown || current.button != 0) return;
 
-            float zone = Mathf.Max(Theme.ScrollTrackWidth, 8f * Theme.Scale);
+            float zone = Mathf.Max(Theme.ScrollBarWidth, 8f * Theme.Scale);
             Rect zoneHit = new Rect(area.xMax - zone, area.y, zone, area.height);
             if (!zoneHit.Contains(_mouse)) return;
 
@@ -566,7 +566,7 @@ namespace Live.GUI
 
         private void DrawScrollBar(Rect area, int scroll, int maxScroll)
         {
-            float trackWidth = Theme.ScrollTrackWidth;
+            float trackWidth = Theme.ScrollBarWidth;
             float x = area.xMax - trackWidth;
             GD.Fill(new Rect(x, area.y, trackWidth, area.height), Theme.WithAlpha(Color.black, 0.35f));
 

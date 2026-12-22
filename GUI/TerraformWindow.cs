@@ -397,7 +397,7 @@ namespace Live.GUI
             int maxScroll = Mathf.Max(0, count - visible);
             _listScroll = Mathf.Clamp(_listScroll, 0, maxScroll);
             bool scrollable = maxScroll > 0;
-            float scrollZone = scrollable ? Mathf.Max(Theme.ScrollTrackWidth, 8f * Theme.Scale) : 0f;
+            float scrollZone = scrollable ? Mathf.Max(Theme.ScrollBarWidth, 8f * Theme.Scale) : 0f;
             float rowWidth = Mathf.Max(1f, r.List.width - Theme.Padding * 2f - scrollZone);
             float top = r.List.y + Theme.Padding;
 
@@ -572,7 +572,7 @@ namespace Live.GUI
 
         /// <summary>
         /// 列表滚动条交互（与 gui-core 的 MusicWindow / Window / PickerWindow 同一口径）：
-        /// 抓取带 = max(Theme.ScrollTrackWidth, 8*Scale)，先于行点击处理并 e.Use() 防点穿。
+        /// 抓取带 = max(Theme.ScrollBarWidth, 8*Scale)，先于行点击处理并 e.Use() 防点穿。
         /// 滑块：MouseDown 抓住并记 grab 偏移 + 起始帧，之后每趟 OnGUI（含 Repaint）轮询 Input.GetMouseButton(0) + Pointer() 续拖，
         /// 指针移出列表/窗口也继续跟随，像素位置 clamp 到 0..span 再换算成行号（四舍五入、clamp 到 0..maxScroll）；
         /// MouseUp 或 (frame != 起始帧 && !GetMouseButton(0)) 收尾。轨道空白：翻一页（可见行数），上方减、下方加。
@@ -610,7 +610,7 @@ namespace Live.GUI
 
             if (current.type != EventType.MouseDown || current.button != 0) return;
 
-            float zone = Mathf.Max(Theme.ScrollTrackWidth, 8f * Theme.Scale);
+            float zone = Mathf.Max(Theme.ScrollBarWidth, 8f * Theme.Scale);
             Rect zoneHit = new Rect(area.xMax - zone, area.y, zone, area.height);
             if (!zoneHit.Contains(_mouse)) return;
 
@@ -631,7 +631,7 @@ namespace Live.GUI
 
         private void DrawScrollBar(Rect area, int scroll, int maxScroll)
         {
-            float trackWidth = Theme.ScrollTrackWidth;
+            float trackWidth = Theme.ScrollBarWidth;
             float x = area.xMax - trackWidth;
             GD.Fill(new Rect(x, area.y, trackWidth, area.height), Theme.WithAlpha(Color.black, 0.35f));
 

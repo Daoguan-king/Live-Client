@@ -139,7 +139,6 @@ namespace Live.GUI
             {
                 new GuiAction(() => L.K("debug"), DebugPanel.Toggle),
                 new GuiAction(() => L.K("moduledebug_title"), () => _moduleDebug.Toggle()),
-                new GuiAction(() => L.K("ime_test"), ImeTestWindow.Toggle),
                 new GuiAction(() => L.K("reset_window_positions"), ResetWindowPositions),
                 new GuiAction(() => L.K("collapse_all"), () => SetCollapsedAll(true)),
                 new GuiAction(() => L.K("expand_all"), () => SetCollapsedAll(false))

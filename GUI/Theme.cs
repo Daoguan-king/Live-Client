@@ -205,8 +205,14 @@ namespace Live.GUI
         /// <summary>设置面板内标签/控件与容器边缘的额外留白。</summary>
         public static float SettingPad => Padding + 3f * Scale;
 
-        /// <summary>滚动条轨道宽度。</summary>
+        /// <summary>滚动条轨道宽度（旧值；滑条旋钮、进度/音量/数量/耐久轨道等仍用这个，勿改滑条外观）。</summary>
         public static float ScrollTrackWidth => Mathf.Max(2f, OutlineWidth * 2f);
+
+        /// <summary>
+        /// 垂直滚动条可见轨道/滑块的宽度：Scale=1 时 5px（= OutlineWidth*5，下限 4px；随缩放 7.5px@1.5、10px@2）。
+        /// 旧 ScrollTrackWidth 只有 2px，用户反馈太窄难点；只给滚动条用，不动 ScrollTrackWidth（滑条旋钮等仍在用它）。
+        /// </summary>
+        public static float ScrollBarWidth => Mathf.Max(4f, OutlineWidth * 5f);
 
         // ───────────────────────── 窗口布局 ─────────────────────────
 

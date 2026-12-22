@@ -394,7 +394,7 @@ namespace Live.GUI
         }
 
         /// <summary>
-        /// 垂直滚动条交互：抓取带 = max(轨道宽, 8*Scale)，先于内容控件命中并 e.Use()。
+        /// 垂直滚动条交互：抓取带 = max(ScrollBarWidth, 8*Scale)，先于内容控件命中并 e.Use()。
         /// 滑块：MouseDown 抓住，之后每趟用 Input.GetMouseButton(0)/_mouse 轮询续拖（本游戏 OnGUI 的
         /// MouseDrag/MouseUp 事件不可靠，理由同字段 _dragStartFrame 的注释），指针移出内容区/窗口也继续跟随，松手结束。
         /// 轨道空白：翻一页（page = 可见内容高度减一行），方向由点击在滑块上方/下方决定。
@@ -435,7 +435,7 @@ namespace Live.GUI
             if (e.type != EventType.MouseDown || e.button != 0) return;
             if (_clickFrame == Time.frameCount) return;
 
-            float zone = Mathf.Max(Theme.ScrollTrackWidth, 8f * Theme.Scale);
+            float zone = Mathf.Max(Theme.ScrollBarWidth, 8f * Theme.Scale);
             Rect zoneHit = new Rect(content.xMax - zone, content.y, zone, content.height);
             if (!zoneHit.Contains(_mouse)) return;
 
@@ -459,7 +459,7 @@ namespace Live.GUI
 
         private void DrawScrollBar(Rect content)
         {
-            float trackWidth = Theme.ScrollTrackWidth;
+            float trackWidth = Theme.ScrollBarWidth;
             float x = content.xMax - trackWidth;
             GD.Fill(new Rect(x, content.y, trackWidth, content.height), Theme.WithAlpha(Color.black, 0.35f));
 

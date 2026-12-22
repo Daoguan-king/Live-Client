@@ -867,7 +867,7 @@ namespace Live.GUI
             Border(r.Details, Theme.WithAlpha(Theme.TextDim, 0.5f), Theme.OutlineWidth);
 
             float row = Theme.OptionRowHeight;
-            float innerWidth = Mathf.Max(1f, r.Details.width - Theme.Padding * 2f - Theme.ScrollTrackWidth);
+            float innerWidth = Mathf.Max(1f, r.Details.width - Theme.Padding * 2f - Theme.ScrollBarWidth);
             RebuildDetails(innerWidth);
 
             int lineCount = _detailLines.Count;
@@ -1103,19 +1103,19 @@ namespace Live.GUI
         }
 
         /// <summary>
-        /// 滚动条的抓取带宽：可见轨道只有 2px（Wurst 风格），但命中/行裁剪按这个宽度算，
-        /// 这样「细轨道也抓得住」且行点击不会吃掉滚动条的像素。
+        /// 滚动条的抓取带宽：可见轨道 ScrollBarWidth（Scale=1 时 5px），命中/行裁剪按 max(ScrollBarWidth, 8*Scale)
+        /// 算（Scale=1 时 8px），这样「轨道好瞄准」且行点击不会吃掉滚动条的像素。
         /// </summary>
-        private static float ScrollZone => Mathf.Max(Theme.ScrollTrackWidth, 8f * Theme.Scale);
+        private static float ScrollZone => Mathf.Max(Theme.ScrollBarWidth, 8f * Theme.Scale);
 
         /// <summary>
-        /// 滚动条几何：轨道宽度固定（Theme.ScrollTrackWidth），滑块高按可见比例、至少 RowHeight*0.8。
+        /// 滚动条几何：轨道宽度固定（Theme.ScrollBarWidth），滑块高按可见比例、至少 RowHeight*0.8。
         /// 绘制与命中判定共用这一份，避免「看见的滑块抓不住」。
         /// </summary>
         private static void ScrollBarGeometry(Rect area, int maxScroll, int scroll,
             out Rect track, out Rect thumb, out float span)
         {
-            float trackWidth = Theme.ScrollTrackWidth;
+            float trackWidth = Theme.ScrollBarWidth;
             track = new Rect(area.xMax - trackWidth, area.y, trackWidth, area.height);
 
             float ratio = 1f / (maxScroll + 1f);
@@ -1128,7 +1128,7 @@ namespace Live.GUI
 
         /// <summary>
         /// 滚动条交互：按住滑块即跟随（跨帧、越界钳制到 0..maxScroll），点轨道空白处翻一页。
-        /// 命中区在轨道左侧放宽一点（2px 的轨道单靠像素抓不住），并且在行点击之前处理 ——
+        /// 命中区在轨道左侧放宽到 max(ScrollBarWidth, 8*Scale)，并且在行点击之前处理 ——
         /// 贴着右边缘的点击算滚动条，不会顺带选中一行。滚轮不在里处理（各列表自己按同一设置走）。
         /// </summary>
         private void HandleScrollBar(Rect area, int which, int count, int visible, ref int scroll)
