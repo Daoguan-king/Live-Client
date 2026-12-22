@@ -148,6 +148,12 @@ namespace Live.Modules.World
             PlayerCamera camera;
             string blocker = Blocker(out camera);
             if (blocker != null) { Notifications.Show(blocker, false); return; }
+            // 只有一层（含任何非沙盒的单层世界）也没地方可跳；amountOfLayers 钳到 1 去 RegenerateWorld 只会白换一次世界。
+            if (world.amountOfLayers <= 1)
+            {
+                Notifications.Show(L.T("本局只有一层，没有可跳的目标层", "This run has only one layer — nothing to jump to"), false);
+                return;
+            }
 
             // 与游戏自己的入口 WorldGeneration::ContinueRun IL_0045-0058 对齐：下潜前先清 forceWalk、关掉 savePanel，
             // 否则残留状态会让 WorldGeneration::Update IL_0a8f-0aa2 在新世界里立刻重开下潜面板并强制玩家继续下潜。
@@ -204,6 +210,11 @@ namespace Live.Modules.World
             if (GlobalDark.main == null) return L.K("skiplayer_globaldark_missing_refusing_to_generate");
             MinigameBase minigame = MinigameBase.main;
             if (minigame != null && minigame.currentMinigame != null) return L.K("skiplayer_finish_the_minigame_first");
+            // 沙盒模式（教程沙盒 SandboxCourse，游戏语言 other/sandbox）只有固定的一层，世界不是按种子生成的正常世界：
+            // RegenerateWorld 会把它换成正常生成的世界（尸体、柠檬水罐、间歇泉、食物箱…），所以沙盒里直接拒绝跳层。
+            TutorialHandler tutorial = TutorialHandler.main;
+            if (tutorial != null && tutorial.activeCourse is SandboxCourse)
+                return L.T("沙盒模式只有固定的一层，不支持跳层", "Sandbox mode has only one fixed layer — layer jump is not available");
             return null;
         }
 
