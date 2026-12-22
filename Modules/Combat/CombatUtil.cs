@@ -1,3 +1,5 @@
+using System;
+using HarmonyLib;
 using UnityEngine;
 
 namespace Live.Modules.Combat
@@ -11,8 +13,8 @@ namespace Live.Modules.Combat
     ///      ClosestPoint(枪口)；
     ///    · 只认 TurretScript::Shoot 射线真正会打到的层（Ground/Body/Limb/Descriptor，见 AimTargets.ShootMask
     ///      的 IL 证据 IL_0011-003c），装置/生物的 collider 不在这些层时先沿父链再沿子链找；
-    ///    · 视线照抄 Body::Attack IL_0582-0595：只被 Ground 挡，命中点距瞄点 0.35m 内算目标自身的安装面，
-    ///      命中物属于目标自己的层级（本体/子物体/父链）也算豁免。
+    ///    · 弹道视线照 TurretScript::Shoot：只有 Ground 层命中会挡住子弹，命中点距瞄点 0.35m 内算目标自身的安装面，
+    ///      命中物属于目标自己的层级（本体/子物体/父链）也算豁免（见 LineBlockedShot 的 IL 证据）。
     ///    这些方法在 AimTargets 里全是 private（PickPoint 虽是 internal，但它把 Aim.Range/Fov/HostileOnly/
     ///    AimTraps 写死在内部且只返回坐标、不返回目标身份，无法按本模块的目标类型/忽略尸体筛选），所以这里
     ///    按同一公式实现一份供两个模块共用。候选实体仍然只来自 EntityCache 的共享快照，本文件没有任何扫描。
@@ -24,11 +26,11 @@ namespace Live.Modules.Combat
     /// </summary>
     internal static class CombatUtil
     {
-        /// <summary>与 AimTargets.HeightOffset 同值：瞄胸口而不是脚底。</summary>
-        internal const float HeightOffset = 1.1f;
+        /// <summary>瞄胸口而不是脚底（M9：常量单一来源 = AimTargets.HeightOffset）。</summary>
+        internal const float HeightOffset = AimTargets.HeightOffset;
 
-        /// <summary>与 AimTargets.LineTolerance 同值：瞄点 0.35m 内的 Ground 命中算目标自己的安装面。</summary>
-        private const float LineTolerance = 0.35f;
+        /// <summary>瞄点 0.35m 内的 Ground 命中算目标自己的安装面（M9：常量单一来源 = AimTargets.LineTolerance）。</summary>
+        private const float LineTolerance = AimTargets.LineTolerance;
 
         /// <summary>
         /// 近战够得着的保守距离。AttackInfo.distance 只在 Body::Attack 内部被读（MeleeRange 的 prefix 读它），
@@ -52,7 +54,6 @@ namespace Live.Modules.Combat
         private static readonly RaycastHit2D[] HitBuffer = new RaycastHit2D[8];
 
         private static int _shootMask = -1;
-        private static int _groundMask = -1;
 
         /// <summary>TurretScript::Shoot IL_0011-003c 的射线层（Ground/Body/Limb/Descriptor）。</summary>
         internal static int ShootMask
@@ -61,15 +62,6 @@ namespace Live.Modules.Combat
             {
                 if (_shootMask < 0) _shootMask = LayerMask.GetMask(new[] { "Ground", "Body", "Limb", "Descriptor" });
                 return _shootMask;
-            }
-        }
-
-        private static int GroundMask
-        {
-            get
-            {
-                if (_groundMask < 0) _groundMask = LayerMask.GetMask(new[] { "Ground" });
-                return _groundMask;
             }
         }
 
@@ -165,30 +157,6 @@ namespace Live.Modules.Combat
         }
 
         /// <summary>
-        /// 视线检查（照抄 AimTargets.LineBlocked / Body::Attack IL_0582-0595）：只被 Ground 挡。
-        /// 命中点落在瞄点 LineTolerance 内 → 目标自己贴着的墙/天花板；命中物属于目标自己的层级 → 目标自身
-        /// 就在 Ground 层（shadecrawler 这类）。两条都放行。
-        /// </summary>
-        internal static bool LineBlocked(Vector2 origin, Vector2 point, Transform owner)
-        {
-            int mask = GroundMask;
-            if (mask == 0) return false;
-            int count = Physics2D.LinecastNonAlloc(origin, point, HitBuffer, mask);
-            float tolSqr = LineTolerance * LineTolerance;
-            Transform shooter = ShooterRoot();
-            for (int i = 0; i < count; i++)
-            {
-                RaycastHit2D hit = HitBuffer[i];
-                if (hit.collider == null) continue;
-                if (Owned(shooter, hit.collider.transform)) continue;   // 起点在自己的碰撞体里：滤掉自己
-                if ((hit.point - point).sqrMagnitude <= tolSqr) continue;
-                if (Owned(owner, hit.collider.transform)) continue;
-                return true;
-            }
-            return false;
-        }
-
-        /// <summary>
         /// 射手自己（玩家 Body）的根 transform：子弹从枪口/身体中心起算，起点常常就在自己的 Body/Limb
         /// 碰撞体内部。ShootMask 含 Body/Limb，Physics2D 默认又会让"起点在碰撞体内"的射线命中它自己，
         /// 于是每一发都被判"被遮挡"——两个模块都表现为完全不出手。视线判定必须先把自己滤掉。
@@ -203,20 +171,6 @@ namespace Live.Modules.Combat
         {
             if (owner == null || hit == null) return false;
             return hit == owner || hit.IsChildOf(owner) || owner.IsChildOf(hit);
-        }
-
-        /// <summary>
-        /// 两个模块共用的取舍规则：距离上限内、且比当前最优更近；needLos 时还要视线不被 Ground 挡。
-        /// bestSqr 由调用方用距离上限初始化，命中后写回。
-        /// </summary>
-        internal static bool Better(Vector2 from, Vector2 point, Transform owner, bool needLos, ref float bestSqr)
-        {
-            Vector2 to = point - from;
-            float sqr = to.sqrMagnitude;
-            if (sqr <= 0.0001f || sqr >= bestSqr) return false;
-            if (needLos && LineBlocked(from, point, owner)) return false;
-            bestSqr = sqr;
-            return true;
         }
 
         /// <summary>
@@ -385,6 +339,45 @@ namespace Live.Modules.Combat
         {
             point = _point;
             return _source == source;
+        }
+
+        /// <summary>当前是否有模块正在发起一枪（KillAura 或 AutoBreak）。</summary>
+        internal static bool HasPending => _source != Source.None;
+
+        /// <summary>任一模块的 pending（M10：两条逐字相同的 Shoot prefix 合并成这一条）。</summary>
+        internal static bool TryPendingAny(out Vector2 point)
+        {
+            point = _point;
+            return _source != Source.None;
+        }
+    }
+
+    /// <summary>
+    /// KillAura / AutoBreak 共用的弹道改写：只改「本模块自己发起的那一枪」（pending 协议），
+    /// 排在 Aim 的 Shoot prefix 之后（Priority.Last）；玩家手动开的枪 pending 为空，一行不动。
+    /// </summary>
+    [HarmonyPatch(typeof(TurretScript), "Shoot")]
+    [HarmonyPriority(Priority.Last)]
+    internal static class CombatUtilShootPatch
+    {
+        [HarmonyPrefix]
+        private static void Prefix(FireInfo info)
+        {
+            if (info == null || !info.ignoreBody) return;      // ignoreBody=true 只出现在非自杀枪的 GunScript::Fire（IL_01f4-01f9）
+
+            Vector2 point;
+            if (!CombatUtil.TryPendingAny(out point)) return;
+
+            try
+            {
+                Vector2 dir = point - info.pos;
+                if (dir.sqrMagnitude <= 0.0001f) return;
+                info.dir = dir.normalized;
+            }
+            catch (Exception e)
+            {
+                CombatLog.Once("CombatUtil.Shoot", e);
+            }
         }
     }
 }

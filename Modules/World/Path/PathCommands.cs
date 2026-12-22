@@ -202,7 +202,7 @@ namespace Live.Modules.World.Path
         {
             int radius = 12;
             if (args.Length > 1 && int.TryParse(args[1], out int parsed)) radius = parsed;
-            radius = Mathf.Clamp(radius, 4, 40);
+            radius = Mathf.Clamp(radius, 4, 24);   // L19：同帧 (2r+1)² 格判据扫描，上限从 40 收到 24
 
             IPathWorld world = PathWorldSeam.World;
             if (world == null) { output.Add(L.K("world_not_ready")); return false; }
@@ -269,6 +269,25 @@ namespace Live.Modules.World.Path
         private static MethodInfo _logToConsole;
         private static bool _logResolved;
 
+        /// <summary>M19：健康检查用 —— 解析 ConsoleScript.LogToConsole(string)，失败记一次日志并返回 false。</summary>
+        internal static bool ProbeConsoleLog()
+        {
+            ResolveLog();
+            return _logToConsole != null;
+        }
+
+        private static void ResolveLog()
+        {
+            if (_logResolved) return;
+            _logResolved = true;
+            _logToConsole = typeof(ConsoleScript).GetMethod("LogToConsole",
+                BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public,
+                null, new[] { typeof(string) }, null);
+            if (_logToConsole == null)
+                WorldLog.Once("PathCommands.LogToConsole",
+                    new MissingMethodException("ConsoleScript.LogToConsole(string) not found; falling back to plugin log"));
+        }
+
         /// <summary>
         /// 用游戏自己的控制台记一行：LogToConsole 是 private，反射一次并缓存；取不到就退回模组日志
         /// （WorldLog.Info → BepInEx），绝不静默吞掉反馈。
@@ -282,16 +301,7 @@ namespace Live.Modules.World.Path
                 ConsoleScript console = ConsoleScript.instance;
                 if (console != null)
                 {
-                    if (!_logResolved)
-                    {
-                        _logResolved = true;
-                        _logToConsole = typeof(ConsoleScript).GetMethod("LogToConsole",
-                            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public,
-                            null, new[] { typeof(string) }, null);
-                        if (_logToConsole == null)
-                            WorldLog.Info("[Path] 取不到 ConsoleScript.LogToConsole，退回模组日志");
-                    }
-
+                    ResolveLog();
                     if (_logToConsole != null)
                     {
                         _logToConsole.Invoke(console, new object[] { message });

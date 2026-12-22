@@ -53,4 +53,36 @@ namespace Live.Modules.Movement
             return key != KeyCode.None && Input.GetKeyDown(key);
         }
     }
+
+    /// <summary>gravityScale 写入者优先级（数值越大越优先）：Flight &gt; Jesus &gt; AntiGravity。</summary>
+    internal enum GravityOwner
+    {
+        None = 0,
+        AntiGravity = 1,
+        Jesus = 2,
+        Flight = 3
+    }
+
+    /// <summary>
+    /// 重力仲裁器（M7）：Flight / Jesus / AntiGravity 的 Body::FixedUpdate Postfix 各自在「即将写 gravityScale」
+    /// 之前调 Claim。同一次 FixedUpdate 内高优先级可抢占低优先级（后跑的高优先级仍会覆盖），低优先级在高优先级
+    /// 已声明后不再写。这样三个 Postfix 的执行顺序不再决定最终值，Flight 关闭时由 AntiGravity.OnFlightStopped 决定写回值。
+    /// </summary>
+    internal static class GravityArbiter
+    {
+        private static GravityOwner _owner;
+        private static int _frame = -1;
+
+        internal static bool Claim(GravityOwner who)
+        {
+            int frame = Time.frameCount;
+            if (frame != _frame)
+            {
+                _frame = frame;
+                _owner = GravityOwner.None;
+            }
+            if (who > _owner) _owner = who;
+            return _owner == who;
+        }
+    }
 }

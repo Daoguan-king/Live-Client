@@ -48,8 +48,11 @@ namespace Live.Modules.Player
     ///   · indestructible 的实体跳过（CheckDamage 对它们是「打不死」，钳血只会让每次受击都触发一次空转检查）。
     ///   · 扫描用 PlayerUtil.All&lt;T&gt;()（Object::FindObjectsOfType），未激活的 GameObject 不在结果里：
     ///     远处/未唤醒的敌人会在激活后的下一个 0.5s 拍被钳上，之前那一小段时间是正常血量。
-    ///   · 恢复：每只被钳实体在第一次钳制前记录 health 原值（Dictionary&lt;InstanceID, 原值&gt;），
-    ///     在名单变化（移出 / 清空）或模块关闭时立刻写回；实体被销毁（Unity 假 null）时丢弃记录。
+    ///   · 恢复：每只被钳实体在第一次钳制前记录 health 原值（Dictionary&lt;InstanceID, 记录&gt;；键命中还须核对
+    ///     记录指向的是同一只实体——InstanceID 会被 Unity 复用），在名单变化（移出 / 清空）或模块关闭时立刻写回；
+    ///     实体被销毁（Unity 假 null）时丢弃记录。
+    ///     还原带存活门禁：只有当前血量仍在安全下限上沿（没被伤害推进死亡流程）才写回原值——
+    ///     已受击 / 已进尸体流程的实体保留游戏给的受击值，不把尸体「救活」。
     ///     记录只保留一份原值，重复钳制不会把 1 当成原值（幂等）；销毁的实体在下一拍清掉，不持有引用。
     ///   · 空名单 = 没有目标，不是「全部动物」：IdPicker 的「清空」唯一结果就是空名单，而清空必须等号于
     ///     「立即把所有被改写的血量写回原值」。若空名单仍表示「全部 animal」，清空后同一拍 Apply 就会把
@@ -77,6 +80,9 @@ namespace Live.Modules.Player
         private const float ThresholdEpsilon = 0.01f;
 
         private const float Interval = 0.5f;
+
+        /// <summary>空名单且选择器窗口关着时的扫描间隔：只为刷新候选池，不再每 0.5s 全场景扫描。</summary>
+        private const float IdleInterval = 5f;
 
         /// <summary>上一次看到的名单快照；Sync 靠它判断「名单变了没有」。</summary>
         private string[] _selected = new string[0];
@@ -139,8 +145,11 @@ namespace Live.Modules.Player
         public override void OnDisable()
         {
             Active = false;
-            _window.Close();
-            RestoreAll();
+            // 先还原、后关窗口：Close 抛异常不能把还原跳过（原先 Close 在前，异常一抛记录就留着不还原）。
+            try { RestoreAll(); }
+            catch (Exception e) { PlayerLog.Once("FragileCreatures.Restore", e); }
+            try { _window.Close(); }
+            catch (Exception e) { PlayerLog.Once("FragileCreatures.Window", e); }
         }
 
         public override void OnUpdate()
@@ -151,7 +160,10 @@ namespace Live.Modules.Player
                 Sync();
                 float now = Time.unscaledTime;
                 if (now < _next) return;
-                _next = now + Interval;
+                // 空名单（默认状态）= 没有目标：扫描只用来刷新选择器候选池。
+                // 窗口开着时 0.5s 一拍（候选要跟得上场景变化）；窗口关着时 5s 一拍，不再每 0.5s 全场景 FindObjectsOfType。
+                bool idle = _selected.Length == 0 && !_window.IsOpen;
+                _next = now + (idle ? IdleInterval : Interval);
                 Apply();
             }
             catch (Exception e) { PlayerLog.Once("FragileCreatures.Update", e); }
@@ -198,13 +210,16 @@ namespace Live.Modules.Player
         /// <summary>0.5s 一次：扫描场景 → 更新 id 签名（供选择器重建）→ 记录原值并向下钳。</summary>
         private void Apply()
         {
+            string[] selected = _selected;
+            // 先 Prune（已移出/已清空的目标当场写回），再扫描：判空写在扫描之前，空名单不做钳制。
+            Prune(selected);
+
             BuildingEntity[] all = PlayerUtil.All<BuildingEntity>();
             _scan = all ?? new BuildingEntity[0];
             RefreshIds();
 
-            string[] selected = _selected;
-            Prune(selected);
-            // 空名单 = 没有目标（清空即恢复）：不做扫描/钳制，避免清空后又被立刻钳回去。
+            // 空名单 = 没有目标（清空即恢复）：不做钳制，避免清空后又被立刻钳回去。
+            // 上面的扫描在空名单时由 OnUpdate 降频（窗口关着 5s 一拍），只用于刷新候选池。
             if (selected.Length == 0) return;
 
             int changed = 0;
@@ -220,7 +235,10 @@ namespace Live.Modules.Player
                 if (entity.health <= floor) continue;
 
                 int key = entity.GetInstanceID();
-                if (!_originals.ContainsKey(key))
+                OriginalHealth old;
+                // 键仍是 InstanceID，但必须同时确认记录指向的还是这一只实体：InstanceID 会被 Unity 复用，
+                // 只按 key 命中会让新实体「继承」旧记录的原值，还原时张冠李戴。
+                if (!_originals.TryGetValue(key, out old) || old.Entity != entity)
                     _originals[key] = new OriginalHealth { Entity = entity, Health = entity.health };
 
                 entity.health = floor;
@@ -278,7 +296,11 @@ namespace Live.Modules.Player
         private static void Restore(OriginalHealth record)
         {
             if (record == null || record.Entity == null) return;
-            record.Entity.health = record.Health;
+            BuildingEntity entity = record.Entity;
+            // 存活门禁（与钳制侧对称）：只有当前血量仍在我们钳到的安全下限上沿（没被伤害推进死亡流程）才写回原值。
+            // 已经被打过（含 BuildingEntity 不销毁、只进尸体流程的商人）保留游戏给的受击值，不把尸体救活。
+            if (entity.health < SafeHealth(entity) - 1e-3f) return;
+            entity.health = record.Health;
         }
 
         /// <summary>

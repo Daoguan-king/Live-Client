@@ -24,7 +24,7 @@ namespace Live.Modules.World.Path
     ///   · 目标判定在出堆之后、扩展之前（AStarPathFinder.java:95-101）；
     ///   · best-so-far 在**松弛时**按多系数 {1.5,2,2.5,3,4,5,10} 各维护一个（AbstractNodeCostSearch.java:69,176-185，D7）；
     ///   · partial 过滤 MIN_DIST_PATH=5：起点→best 曼哈顿进展 ≥5 才交付，否则 failed（D7）；
-    ///   · 时间检查每 64 次展开一次。
+    ///   · 时间检查每 8 次展开一次（M20：原先 64 次，2ms 预算可被一次长展开甩出一量级）。
     /// 挖掘正确性（D1-D4）：节点带本地挖洞足迹（入边 BreakRun）与累计 DugCount；松弛时超 MaxDigCells 的挖边直接剪掉；
     /// BreakCells 沿父链聚合每条 BreakRef>=0 的边载荷（与 Kind 解耦）。
     /// </summary>
@@ -33,8 +33,8 @@ namespace Live.Modules.World.Path
         /// <summary>松弛改善阈值（double，避免 float ulp 抖动导致同节点无限重复入堆）。</summary>
         private const double MinimumImprovement = 0.01;
 
-        /// <summary>时间片取样间隔（2 的幂）。</summary>
-        private const int TimeCheckInterval = 64;
+        /// <summary>时间片取样间隔（2 的幂）：每 8 次展开查一次墙钟（M20）。</summary>
+        private const int TimeCheckInterval = 8;
 
         /// <summary>多档"努力程度"系数（AbstractNodeCostSearch.java:69）：每个系数各维护一个 best-so-far。</summary>
         private static readonly double[] Coefficients = { 1.5, 2, 2.5, 3, 4, 5, 10 };

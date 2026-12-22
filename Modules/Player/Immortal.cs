@@ -1,5 +1,6 @@
 using System;
 using Live.Core;
+using UnityEngine;
 
 namespace Live.Modules.Player
 {
@@ -34,6 +35,12 @@ namespace Live.Modules.Player
 
         private bool _pending;
         private bool _noted;
+        private int _healFailures;
+        private float _nextAttempt;
+
+        /// <summary>M35：失败后的退避上限步长（秒），退避序列 1s / 2s / 3s。</summary>
+        private const float RetryStepSeconds = 1f;
+        private const int MaxConsecutiveFailures = 3;
 
         public Immortal()
         {
@@ -53,12 +60,15 @@ namespace Live.Modules.Player
         {
             _pending = true;
             _noted = false;
+            _healFailures = 0;
+            _nextAttempt = 0f;
             Apply();
         }
 
         public override void OnUpdate()
         {
             if (!_pending) return;
+            if (Time.unscaledTime < _nextAttempt) return;
             Apply();
         }
 
@@ -85,33 +95,59 @@ namespace Live.Modules.Player
                 return;
             }
 
-            if (_everything.Value)
+            try
             {
-                try
+                if (_everything.Value)
                 {
                     body.Heal(false);
+                    PlayerLog.Info("Immortal: Body::Heal(false) 已执行（含体重/饱食度，等价旧版）");
                 }
-                catch (Exception e)
+                else
                 {
-                    // 旧版累计失败 5 次就静默自关；现在只记一次、保持待命，下一帧再试，不会永久停用。
-                    PlayerLog.Once("Immortal.Heal", e);
-                    return;
+                    HealLimbs(body);
+                    BodyFieldReport report = BodyFields.Apply(body);
+                    PlayerLog.Info("Immortal: 躯干字段本次实际写入 " + report.Written + " / 声明 " + report.Declared
+                        + (report.Skipped == 0 ? "" : "（跳过 " + report.Skipped + " 个：" + report.SkippedNames + "）")
+                        + "；饥饿/口渴/体温/体重/精力/心情与药物组件未改动");
                 }
-
-                PlayerLog.Info("Immortal: Body::Heal(false) 已执行（含体重/饱食度，等价旧版）");
             }
-            else
+            catch (Exception e)
             {
-                HealLimbs(body);
-                BodyFieldReport report = BodyFields.Apply(body);
-                PlayerLog.Info("Immortal: 躯干字段本次实际写入 " + report.Written + " / 声明 " + report.Declared
-                    + (report.Skipped == 0 ? "" : "（跳过 " + report.Skipped + " 个：" + report.SkippedNames + "）")
-                    + "；饥饿/口渴/体温/体重/精力/心情与药物组件未改动");
+                // M35：不再每帧无限重试抛异常风暴。1s/2s/3s 线性退避；连续 3 次失败放弃本次并 Warn。
+                _healFailures++;
+                if (_healFailures >= MaxConsecutiveFailures)
+                {
+                    _pending = false;
+                    PlayerLog.Warn("Immortal: 治愈连续 " + _healFailures + " 次失败，放弃本次: " + e);
+                    DisableSelf();
+                }
+                else
+                {
+                    float delay = RetryStepSeconds * _healFailures;
+                    _nextAttempt = Time.unscaledTime + delay;
+                    PlayerLog.Info("Immortal: 治愈第 " + _healFailures + " 次失败，" + delay + " 秒后重试: " + e.Message);
+                }
+                return;
             }
 
+            _healFailures = 0;
             _pending = false;
-            try { SetEnabled(false); }
-            catch (Exception e) { PlayerLog.Once("Immortal.Disable", e); }
+            DisableSelf();   // M35：走 ModuleManager（StateChanged 才能通知 GUI/配置）
+        }
+
+        /// <summary>自关走 Manager；拿不到 Manager（测试/早期）时才退回直接 SetEnabled。</summary>
+        private void DisableSelf()
+        {
+            try
+            {
+                ModuleManager manager = LivePlugin.Instance != null ? LivePlugin.Instance.Modules : null;
+                if (manager != null) manager.SetEnabled(this, false);
+                else SetEnabled(false);
+            }
+            catch (Exception e)
+            {
+                PlayerLog.Once("Immortal.Disable", e);
+            }
         }
 
         /// <summary>路径 A 的第一段：四肢走游戏自己的 Limb::Heal，再补它不写的字段与断肢再接。</summary>
@@ -130,7 +166,7 @@ namespace Live.Modules.Player
                     limb.bandageSlowAmount = 0f; // Limb::Heal 不写：包扎造成的减速残留
                     if (limb.dismembered) limb.Reattach();
                 }
-                catch (Exception e) { PlayerLog.Once("Immortal.Limb", e); }
+                catch (Exception e) { PlayerLog.Once("Immortal.Limb." + i, e); }   // M35：逐肢日志 key 分开
             }
         }
 

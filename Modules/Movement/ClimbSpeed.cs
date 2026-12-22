@@ -53,13 +53,17 @@ namespace Live.Modules.Movement
     [HarmonyPatch(typeof(Body), "HandleClimbing")]
     internal static class ClimbSpeedPatch
     {
-        private static float _savedY;
+        private struct Saved
+        {
+            public bool Applied;
+            public float Y;
+        }
 
         [HarmonyPrefix]
-        private static void Prefix(Body __instance, out bool __state)
+        private static void Prefix(Body __instance, out Saved __state)
         {
-            __state = false;
-            if (!ClimbSpeed.Active) return;
+            __state = new Saved();
+            if (!ClimbSpeed.Active || __instance == null) return;
             float mult = ClimbSpeed.Multiplier;
             if (mult == 1f) return;
             try
@@ -67,9 +71,9 @@ namespace Live.Modules.Movement
                 if (!MovementUtil.IsPlayer(__instance)) return;
                 Vector2 dir = __instance.moveDir;
                 if (dir.y == 0f) return;
-                _savedY = dir.y;
+                __state.Y = dir.y;
+                __state.Applied = true;
                 __instance.moveDir = new Vector2(dir.x, dir.y * mult);
-                __state = true;
             }
             catch (Exception e)
             {
@@ -78,14 +82,14 @@ namespace Live.Modules.Movement
         }
 
         [HarmonyFinalizer]
-        private static void Finalizer(Body __instance, bool __state, Exception __exception)
+        private static void Finalizer(Body __instance, Saved __state, Exception __exception)
         {
-            if (!__state) return;
+            if (!__state.Applied) return;
             try
             {
                 if (__instance == null) return;
                 Vector2 dir = __instance.moveDir;
-                __instance.moveDir = new Vector2(dir.x, _savedY);
+                __instance.moveDir = new Vector2(dir.x, __state.Y);
             }
             catch (Exception e)
             {

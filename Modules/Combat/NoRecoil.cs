@@ -44,21 +44,25 @@ namespace Live.Modules.Combat
     [HarmonyPatch(typeof(GunScript), "Fire")]
     internal static class NoRecoilPatch
     {
-        private static GunScript _gun;
-        private static float _knockBack;
-        private static float _spread;
-        private static bool _saved;
+        private struct Saved
+        {
+            public GunScript Gun;
+            public float KnockBack;
+            public float Spread;
+            public bool Applied;
+        }
 
         [HarmonyPrefix]
-        private static bool Prefix(GunScript __instance)
+        private static void Prefix(GunScript __instance, out Saved __state)
         {
-            if (!NoRecoil.Active) return true;
+            __state = new Saved();
+            if (!NoRecoil.Active || __instance == null) return;
             try
             {
-                _gun = __instance;
-                _knockBack = __instance.knockBack;
-                _spread = __instance.verticalSpread;
-                _saved = true;
+                __state.Gun = __instance;
+                __state.KnockBack = __instance.knockBack;
+                __state.Spread = __instance.verticalSpread;
+                __state.Applied = true;
                 __instance.knockBack = 0f;
                 if (NoRecoil.KillSpread) __instance.verticalSpread = 0f;
             }
@@ -66,21 +70,16 @@ namespace Live.Modules.Combat
             {
                 CombatLog.Once("NoRecoil.Prefix", e);
             }
-            return true;
         }
 
         [HarmonyFinalizer]
-        private static void Finalizer(Exception __exception)
+        private static void Finalizer(Saved __state, Exception __exception)
         {
-            if (!_saved) return;
-            _saved = false;
-            GunScript gun = _gun;
-            _gun = null;
-            if (gun == null) return;
+            if (!__state.Applied || __state.Gun == null) return;
             try
             {
-                gun.knockBack = _knockBack;
-                gun.verticalSpread = _spread;
+                __state.Gun.knockBack = __state.KnockBack;
+                __state.Gun.verticalSpread = __state.Spread;
             }
             catch (Exception e)
             {

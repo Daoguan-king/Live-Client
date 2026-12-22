@@ -39,6 +39,7 @@ namespace Live.GUI
         private Vector2 _mouse;
         private int _clickFrame = -1;
         private int _keyFrame = -1;
+        private int _suppressKeysFrame = -1;
         private int _wheelFrame = -1;
 
         private bool _dragging;
@@ -759,10 +760,16 @@ namespace Live.GUI
             current.Use();
         }
 
+        /// <summary>快捷键刚在本帧打开窗口时，不让同一个按键再触发空格播放或 Esc 关窗。</summary>
+        internal void SuppressKeysThisFrame()
+        {
+            _suppressKeysFrame = Time.frameCount;
+        }
+
         /// <summary>Esc 关窗；空格播放/暂停（窗口打开时游戏键位已被阻断，走 Input 才一定收得到）。</summary>
         private void HandleKeys()
         {
-            if (_keyFrame == Time.frameCount) return;
+            if (_keyFrame == Time.frameCount || _suppressKeysFrame == Time.frameCount) return;
 
             if (Input.GetKeyDown(KeyCode.Escape))
             {

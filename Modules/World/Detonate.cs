@@ -33,6 +33,10 @@ namespace Live.Modules.World
 
         public Detonate()
         {
+            // M12：MineScript.pressed 反射不到时一次性留日志，别让地雷静默哑火。
+            if (PressedField == null)
+                WorldLog.Once("Detonate.PressedField",
+                    new MissingFieldException("MineScript.pressed not found (game update?); mines cannot be detonated"));
             _trigger = Add(new KeybindSetting("trigger", L.K("detonate_detonate_key"), KeyCode.F8));
             _radius = Add(new SliderSetting("radius", L.K("detonate_blast_radius"), 12.0, 1.0, 60.0, 1, " m"));
             _includeCarried = Add(new BoolSetting("carried", L.K("detonate_include_carried_dynamite"), true));
@@ -53,38 +57,14 @@ namespace Live.Modules.World
             try
             {
                 int count = DetonateNearby();
-                Notifications.Show(L.T("已引爆 " + count + " 处", "Detonated " + count), count > 0);
+                string note = L.T("已引爆 " + count + " 处", "Detonated " + count);
+                if (PressedField == null) note += L.T("（地雷：游戏版本不兼容）", " (mines: game version incompatible)");
+                Notifications.Show(note, count > 0);
             }
             catch (Exception e)
             {
                 WorldLog.Once("Detonate.Trigger", e);
             }
-        }
-
-        /// <summary>
-        /// 是否由该玩家携带：沿 transform.parent 向上走，碰到 Body 就说明挂在玩家的插槽/肢体/随身容器之下。
-        /// 地上的物品 parent 为 null（刚体在模拟），世界箱子里物品的父链只到箱子（Container::LoadItem），
-        /// 所以这条判据天生只命中「玩家自己携带」，不碰世界里的其它爆炸物。
-        /// 兜底：万一插槽/肢体层级不在 Body 之下，再用公开的插槽 API 复核一次。
-        /// </summary>
-        private static bool IsCarriedBy(Item item, Body body)
-        {
-            for (Transform t = item.transform.parent; t != null; t = t.parent)
-            {
-                Body owner = t.GetComponent<Body>();
-                if (owner != null) return ReferenceEquals(owner, body);
-            }
-
-            if (body.HoldingItem(item)) return true;
-
-            InventorySlot[] slots = body.slots;
-            if (slots == null) return false;
-            for (int i = 0; i < slots.Length; i++)
-            {
-                if (ReferenceEquals(body.GetItem(i), item)) return true;
-            }
-
-            return false;
         }
 
         /// <summary>
@@ -121,7 +101,7 @@ namespace Live.Modules.World
                     CustomItemBehaviour behaviour = item.GetComponent<CustomItemBehaviour>();
                     if (behaviour == null) continue;
 
-                    if (IsCarriedBy(item, body))
+                    if (PlayerCarry.IsCarriedBy(item, body))
                     {
                         if (!_includeCarried.Value) continue;
                         // 携带中的坐标不可靠（见类型注释），所以不看半径，直接在玩家位置炸并销毁物品。
@@ -137,18 +117,21 @@ namespace Live.Modules.World
                 }
             }
 
-            var mines = UnityEngine.Object.FindObjectsOfType<MineScript>();
-            if (mines != null)
+            // M12：字段反射不到就根本不去扫雷（省一次全场景扫描）；构造期已记过一次日志。
+            if (PressedField != null)
             {
-                for (int i = 0; i < mines.Length; i++)
+                var mines = UnityEngine.Object.FindObjectsOfType<MineScript>();
+                if (mines != null)
                 {
-                    MineScript mine = mines[i];
-                    if (mine == null) continue;
-                    if (Vector2.Distance(mine.transform.position, self) > radius) continue;
-                    if (PressedField == null) continue;
-                    PressedField.SetValue(mine, true);
-                    mine.timeSincePressed = 1f;
-                    count++;
+                    for (int i = 0; i < mines.Length; i++)
+                    {
+                        MineScript mine = mines[i];
+                        if (mine == null) continue;
+                        if (Vector2.Distance(mine.transform.position, self) > radius) continue;
+                        PressedField.SetValue(mine, true);
+                        mine.timeSincePressed = 1f;
+                        count++;
+                    }
                 }
             }
 

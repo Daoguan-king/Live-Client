@@ -114,6 +114,26 @@ namespace Live.Modules.World
             Values.Add(value);
         }
 
+        /// <summary>深拷贝：缓存里的「未编辑模板」交给编辑器时克隆一份，编辑器怎么改都不污染模板。</summary>
+        internal SaveNode Clone()
+        {
+            SaveNode copy = new SaveNode { Kind = Kind, Raw = Raw, Text = Text };
+            if (Keys != null) copy.Keys = new List<string>(Keys);
+            if (Values != null)
+            {
+                copy.Values = new List<SaveNode>(Values.Count);
+                for (int i = 0; i < Values.Count; i++)
+                    copy.Values.Add(Values[i] == null ? null : Values[i].Clone());
+            }
+            if (Items != null)
+            {
+                copy.Items = new List<SaveNode>(Items.Count);
+                for (int i = 0; i < Items.Count; i++)
+                    copy.Items.Add(Items[i] == null ? null : Items[i].Clone());
+            }
+            return copy;
+        }
+
         internal static SaveNode NewObject() => new SaveNode { Kind = SaveKind.Object, Keys = new List<string>(), Values = new List<SaveNode>() };
 
         internal static SaveNode NewString(string value) => new SaveNode { Kind = SaveKind.String, Text = value ?? "" };
@@ -471,6 +491,44 @@ namespace Live.Modules.World
         /// 枚举全部存档槽：与游戏同一条规则 —— Directory.GetFiles(persistentDataPath, "*.sv")，
         /// 按 LastWriteTime 倒序（PreRunScript::RefreshSaves IL_0015-0048）。有多少列多少。
         /// </summary>
+        /// <summary>
+        /// 槽解析缓存：键 = 完整路径，命中条件 = mtime(UTC ticks) + 文件长度都没变。
+        /// 目的：开面板 / 重读槽列表时不再对每个 *.sv 解压 + 解析一遍；选中槽的 TryLoad 直接克隆模板。
+        /// </summary>
+        private sealed class SlotCacheEntry
+        {
+            internal long Ticks;
+            internal long Length;
+            internal SaveFile Template;       // 未被编辑的解析结果（交出去前先 Clone）
+            internal SaveSlotInfo Summary;    // Describe 的只读摘要
+        }
+
+        private static readonly Dictionary<string, SlotCacheEntry> SlotCache =
+            new Dictionary<string, SlotCacheEntry>(StringComparer.OrdinalIgnoreCase);
+
+        private static void InvalidateSlotCache(string path)
+        {
+            if (!string.IsNullOrEmpty(path)) SlotCache.Remove(path);
+        }
+
+        private static bool TryStat(string path, out long ticks, out long length)
+        {
+            ticks = 0;
+            length = 0;
+            try
+            {
+                FileInfo fi = new FileInfo(path);
+                ticks = fi.LastWriteTimeUtc.Ticks;
+                length = fi.Length;
+                return true;
+            }
+            catch (Exception e)
+            {
+                WorldLog.Once("SaveFile.Stat:" + e.GetType().Name, e);
+                return false;
+            }
+        }
+
         internal static List<SaveSlotInfo> EnumerateSlots()
         {
             List<SaveSlotInfo> result = new List<SaveSlotInfo>();
@@ -482,10 +540,27 @@ namespace Live.Modules.World
                 string[] files = Directory.GetFiles(folder, "*" + Extension);
                 Array.Sort(files, (a, b) => File.GetLastWriteTime(b).CompareTo(File.GetLastWriteTime(a)));
                 for (int i = 0; i < files.Length; i++) result.Add(Describe(files[i]));
+
+                // 已不在目录里的槽从缓存里摘掉，别一直持有解析结果。
+                if (SlotCache.Count > 0)
+                {
+                    List<string> stale = null;
+                    foreach (string key in SlotCache.Keys)
+                    {
+                        bool present = false;
+                        for (int i = 0; i < files.Length; i++)
+                            if (string.Equals(files[i], key, StringComparison.OrdinalIgnoreCase)) { present = true; break; }
+                        if (present) continue;
+                        if (stale == null) stale = new List<string>();
+                        stale.Add(key);
+                    }
+                    if (stale != null) for (int i = 0; i < stale.Count; i++) SlotCache.Remove(stale[i]);
+                }
             }
-            catch (Exception)
+            catch (Exception e)
             {
-                // 目录读不了就当作没有槽（面板显示「没有找到存档」），不抛、不刷日志
+                // 目录读不了就当作没有槽（面板显示「没有找到存档」）—— 但不再静默：原因记下来
+                WorldLog.Once("SaveFile.Enumerate:" + e.GetType().Name, e);
             }
             return result;
         }
@@ -493,20 +568,31 @@ namespace Live.Modules.World
         private static SaveSlotInfo Describe(string path)
         {
             SaveSlotInfo info = new SaveSlotInfo();
+            long ticks = 0;
+            long length = 0;
             try
             {
                 info.Path = path;
                 info.FileName = IOPath.GetFileName(path);
                 info.Key = IOPath.GetFileNameWithoutExtension(path);
-                info.Modified = File.GetLastWriteTime(path);
-                info.Size = new FileInfo(path).Length;
+                FileInfo fi = new FileInfo(path);
+                info.Modified = fi.LastWriteTime;
+                info.Size = fi.Length;
+                ticks = fi.LastWriteTimeUtc.Ticks;
+                length = fi.Length;
             }
-            catch (Exception)
+            catch (Exception e)
             {
+                WorldLog.Once("SaveFile.Describe.Stat:" + e.GetType().Name, e);
                 info.Path = path;
                 info.FileName = IOPath.GetFileName(path);
                 info.Key = IOPath.GetFileNameWithoutExtension(path);
             }
+
+            SlotCacheEntry cached;
+            if (length > 0 && SlotCache.TryGetValue(path, out cached)
+                && cached.Ticks == ticks && cached.Length == length && cached.Summary != null)
+                return cached.Summary;
 
             SaveFile file;
             string error;
@@ -528,10 +614,15 @@ namespace Live.Modules.World
                 SaveNode cheated = file.Root.Member("cheatedSave");
                 info.Cheated = cheated != null && string.Equals(cheated.Raw, "true", StringComparison.Ordinal);
             }
-            catch (Exception)
+            catch (Exception e)
             {
-                // 摘要读不出不影响它是可读的槽
+                // 摘要读不出不影响它是可读的槽（记一条，不静默）
+                WorldLog.Once("SaveFile.Describe.Summary:" + e.GetType().Name, e);
             }
+
+            // file 是刚解析、没交给任何编辑器的实例：留作模板，下次 TryLoad 克隆它，免再解压+解析。
+            if (length > 0)
+                SlotCache[path] = new SlotCacheEntry { Ticks = ticks, Length = length, Template = file, Summary = info };
             return info;
         }
 
@@ -545,7 +636,8 @@ namespace Live.Modules.World
         /// <summary>
         /// 「是否在主菜单/非游戏界面」的唯一判据：
         ///   1) 不在可游玩状态 —— HudLayer.InGame 已经是全仓唯一口径（世界存在且未生成、未暂停、有玩家身体，HudLayer.cs:45-66）；
-        ///   2) 并且没有世界、也没有玩家身体 —— 这一条把「暂停菜单」排除在外（暂停时世界仍在，InGame 为假但绝不是菜单）。
+        ///   2) 并且没有世界、也没有玩家身体 —— 这一条把「暂停菜单」排除在外（暂停时世界仍在，InGame 为假但绝不是菜单）；
+        ///   3) 读档进行中（SaveSystem.runToLoad 非空）或场景里已有 WorldGeneration（恢复/生成中）一律不算主菜单。
         /// ForceSave 用的是同一形态的判据（PlayerCamera.main == null || cam.body == null）。
         /// </summary>
         internal static bool InMainMenu
@@ -555,8 +647,20 @@ namespace Live.Modules.World
                 try
                 {
                     if (HudLayer.InGame) return false;
+
+                    // 读档进行中（AsmScan）：PreRunScript::LoadRun 先设 SaveSystem.runToLoad = 槽路径、loadedRun = true
+                    // （IL_0034-003b），新场景 WorldGeneration::Start 调 SaveSystem::TryLoadGame 读完即
+                    // File.Delete(runToLoad) 并清空 runToLoad（IL_0b98-0ba7）。这期间槽即将/已经被游戏消费，
+                    // 写回或还原会造出孤儿槽 —— 一律不算主菜单。
+                    // 注意不用 loadedRun 当判据：它是 Boolean，且 TryLoadGame 成功后不复位（只给 Body/PlayerCamera
+                    // 的 Start 判「这局是读档来的」），读过一次档再回主菜单它仍为 true，会把主菜单改档全禁掉。
+                    if (!string.IsNullOrEmpty(SaveSystem.runToLoad)) return false;
+
+                    // 场景里已有 WorldGeneration（读档恢复 / 正在生成）就不是主菜单：
+                    // 原先只认 worldExists，TryLoadGame 删槽后新世界尚未 worldExists 的过渡帧会被误判成主菜单。
                     WorldGeneration world = WorldGeneration.world;
-                    if (world != null && world.worldExists) return false;
+                    if (world != null) return false;
+
                     PlayerCamera camera = PlayerCamera.main;
                     return camera == null || camera.body == null;
                 }
@@ -650,7 +754,7 @@ namespace Live.Modules.World
 
             try
             {
-                file = FromBytes(File.ReadAllBytes(slotPath), slotPath);
+                file = LoadWithCache(slotPath);
                 return true;
             }
             catch (Exception e)
@@ -658,6 +762,33 @@ namespace Live.Modules.World
                 error = e is SaveFormatException ? e.Message : e.GetType().Name + ": " + e.Message;
                 return false;
             }
+        }
+
+        /// <summary>
+        /// 同一文件（mtime/size 未变）复用 Describe 留下的未编辑模板：交出去的是深拷贝，
+        /// 编辑器怎么改都不污染模板；模板只在文件真的变了（或 Write/RestoreBackup 主动失效）后才重解析。
+        /// </summary>
+        private static SaveFile LoadWithCache(string slotPath)
+        {
+            long ticks;
+            long length;
+            if (!TryStat(slotPath, out ticks, out length))
+                return FromBytes(File.ReadAllBytes(slotPath), slotPath);
+
+            SlotCacheEntry cached;
+            if (SlotCache.TryGetValue(slotPath, out cached)
+                && cached.Ticks == ticks && cached.Length == length && cached.Template != null)
+                return CloneOf(cached.Template);
+
+            return FromBytes(File.ReadAllBytes(slotPath), slotPath);
+        }
+
+        private static SaveFile CloneOf(SaveFile source)
+        {
+            SaveFile copy = new SaveFile { Bytes = source.Bytes, SlotPath = source.SlotPath, SlotKey = source.SlotKey };
+            copy.Root = source.Root.Clone();
+            copy.CaptureShape();
+            return copy;
         }
 
         /// <summary>解压 + 解析 + 结构校验。RestoreBackup 也走这里：先证明能读，再覆盖存档。</summary>
@@ -905,7 +1036,8 @@ namespace Live.Modules.World
         }
 
         /// <summary>
-        /// 写回：校验 → 备份(.bak) → 写盘 → 回读逐字节比对 → 失败自动从 .bak 回滚。
+        /// 写回：校验 → 写 .tmp 并回读逐字节比对 → File.Replace(tmp, 槽, .bak) 原子替换（首写 File.Move）。
+        /// 失败只清 .tmp，原槽与 .bak 保持上一次成功状态（不再先 File.Copy 备份再截断重写）。
         /// 返回备份文件路径。
         /// </summary>
         internal string Write()
@@ -941,38 +1073,42 @@ namespace Live.Modules.World
             string path = SlotPath;
             if (string.IsNullOrEmpty(path)) throw new SaveFormatException("no slot selected");
             string backup = BackupPath;
-            bool hadBackup = false;
-            if (File.Exists(path))
-            {
-                File.Copy(path, backup, true);
-                hadBackup = true;
-            }
+            string tmp = path + ".tmp";   // 不匹配 *.sv：游戏与本模组的槽枚举都不会看到它
 
             try
             {
-                File.WriteAllBytes(path, bytes);
+                // 先写临时文件并对 tmp 回读校验：此刻原槽与 .bak 都还没被碰过。
+                File.WriteAllBytes(tmp, bytes);
 
-                string again = SaveSystem.Unzip(File.ReadAllBytes(path));
+                string again = SaveSystem.Unzip(File.ReadAllBytes(tmp));
                 if (!string.Equals(again, text, StringComparison.Ordinal))
                     throw new SaveFormatException("readback text mismatch");
                 if (!string.Equals(SaveJson.Serialize(SaveJson.Parse(again)), text, StringComparison.Ordinal))
                     throw new SaveFormatException("readback parse mismatch");
+
+                // 原子替换：File.Replace 在同一步里把旧槽存成 .bak（NTFS ReplaceFile）；首写没有原槽时 File.Move。
+                // 任何一步失败都不会留下半截 .sv —— 原槽要么原样，要么整份是新内容。
+                if (File.Exists(path))
+                    File.Replace(tmp, path, backup, true);
+                else
+                    File.Move(tmp, path);
             }
             catch
             {
-                // 回滚：有备份就整份还原，没备份（首次保存）就删掉半成品，绝不留下一个可能坏掉的文件。
+                // 替换前失败：原槽与 .bak 都没动过，只需清掉 .tmp。清理失败也要留下记录（原先这里是空 catch）。
                 try
                 {
-                    if (hadBackup) File.Copy(backup, path, true);
-                    else if (File.Exists(path)) File.Delete(path);
+                    if (File.Exists(tmp)) File.Delete(tmp);
                 }
-                catch (Exception)
+                catch (Exception cleanup)
                 {
-                    // 回滚本身失败也把它抛给上层：提示里会带原始异常，用户还能手动用 .bak 还原。
+                    WorldLog.Once("SaveFile.Write.Cleanup:" + cleanup.GetType().Name,
+                        new IOException("清理临时文件失败（原槽未受影响）: " + tmp + " → " + cleanup.Message, cleanup));
                 }
                 throw;
             }
 
+            InvalidateSlotCache(path);
             Bytes = bytes.Length;
             Dirty = false;
             return backup;
@@ -992,8 +1128,31 @@ namespace Live.Modules.World
 
             // 顺序是有意的：先证明 .bak 自己能解压 + 解析 + 过结构校验，再覆盖存档。
             // 反过来的话，一个坏备份会把唯一的好存档盖掉。
-            FromBytes(File.ReadAllBytes(backup), slotPath);
-            File.Copy(backup, slotPath, true);
+            byte[] bytes = File.ReadAllBytes(backup);
+            FromBytes(bytes, slotPath);
+
+            // 同样走 tmp + 原子替换：覆盖到一半失败不会留下半截槽；.bak 保留（Replace 的备份参数传 null）。
+            string tmp = slotPath + ".tmp";
+            try
+            {
+                File.WriteAllBytes(tmp, bytes);
+                if (File.Exists(slotPath)) File.Replace(tmp, slotPath, null, true);
+                else File.Move(tmp, slotPath);
+            }
+            catch
+            {
+                try
+                {
+                    if (File.Exists(tmp)) File.Delete(tmp);
+                }
+                catch (Exception cleanup)
+                {
+                    WorldLog.Once("SaveFile.Restore.Cleanup:" + cleanup.GetType().Name,
+                        new IOException("清理临时文件失败（原槽未受影响）: " + tmp + " → " + cleanup.Message, cleanup));
+                }
+                throw;
+            }
+            InvalidateSlotCache(slotPath);
         }
     }
 

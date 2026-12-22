@@ -303,7 +303,9 @@ namespace Live.Modules.Render
         public override void OnDisable()
         {
             EntityCache.Release();
-            ItemNames.ResetCarried();
+            // L22：ItemNames.CarriedIds 是 Esp/Radar/Search 共用的缓存；还有别的消费者（EntityCache.Active）时不能清，
+            // 否则 RADAR/搜索会把背包里的物品当成世界物品画出来（下一次自身 Refresh 前）。
+            if (!EntityCache.Active) ItemNames.ResetCarried();
             _itemRows.Clear();
             _nextItemRows = float.NegativeInfinity;
             _trapTimers.Clear();
@@ -353,6 +355,10 @@ namespace Live.Modules.Render
 
         public override void OnGui()
         {
+            // M25：纯绘制入口，只在 Repaint 趟跑（投影/射线/标签拼接每帧只需一次）。
+            Event current = Event.current;
+            if (current != null && current.type != EventType.Repaint) return;
+
             try { RenderEsp(); }
             catch (Exception e) { RenderLog.Once("Esp.OnGui", e); }
         }
@@ -725,11 +731,16 @@ namespace Live.Modules.Render
             if (coil != null) { row.Clock = TrapClock.Coil; row.Coil = coil; return row; }
 
             TurretScript turret = t.GetComponentInChildren<TurretScript>(true);
-            if (turret != null && TurretDidShootField != null && TurretBeepTimeField != null)
+            if (turret != null)
             {
-                row.Clock = TrapClock.Turret;
-                row.Turret = turret;
-                return row;
+                if (TurretDidShootField != null && TurretBeepTimeField != null)
+                {
+                    row.Clock = TrapClock.Turret;
+                    row.Turret = turret;
+                    return row;
+                }
+                // L23：字段反射失败不再静默 —— 只报一次（炮塔冷却读数缺失时能看出是反射问题）。
+                RenderLog.Once("Esp.TurretFields", new MissingFieldException("TurretScript.didShoot / beepTime not found"));
             }
 
             return null;

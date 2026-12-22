@@ -20,8 +20,9 @@ namespace Live.GUI
 
         // 三个缓存都以「字号」为键：Theme.Scale 变化 → BaseSize 变化 → 命中不同条目，
         // 因此缩放后自然取到新尺寸的字体与样式，无需手动失效。
+        // StyleCache 键 = (anchor << 16) | size 的整数（M44：旧实现每次 Get 都拼一次 "anchor:size" 字符串）。
         private static readonly Dictionary<int, Font> FontCache = new Dictionary<int, Font>();
-        private static readonly Dictionary<string, GUIStyle> StyleCache = new Dictionary<string, GUIStyle>();
+        private static readonly Dictionary<int, GUIStyle> StyleCache = new Dictionary<int, GUIStyle>();
         private static readonly Dictionary<int, float> LineHeightCache = new Dictionary<int, float>();
 
         /// <summary>行高度量探针：中日韩全角字形（最高）+ 拉丁升部/降部，取最坏情况。</summary>
@@ -132,7 +133,7 @@ namespace Live.GUI
         internal static GUIStyle Get(TextAnchor anchor, int size)
         {
             size = Mathf.Max(MinFontSize, size);
-            string key = ((int)anchor).ToString() + ":" + size;
+            int key = ((int)anchor << 16) | (size & 0xFFFF);
             GUIStyle cached;
             if (StyleCache.TryGetValue(key, out cached) && cached != null) return cached;
 

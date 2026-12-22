@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using Live.Core;
+using UnityEngine;
 
 namespace Live.Modules.Misc
 {
@@ -20,8 +21,9 @@ namespace Live.Modules.Misc
     ///     （BlockInfo::name 就是 Locale::GetOther(key) 的返回值，装备/方块 tooltip 走的同一条路）。
     ///   · 分组：游戏没有分组字段，这 11 组是模组按 wiki 的岩层/矿物/植物习惯分出来的；组内按 id 升序。
     ///
-    /// 自检（id 重排怎么发现）：世界就绪后第一次取名字时，把游戏的 `GetBlockInfo(id).name` 与表里的 Zh/En
-    /// 逐条比对。不相等 = 游戏改了 id 顺序（名字会整体错位，旧代码只会显示错名字、不报错）；此时
+    /// 自检（id 重排怎么发现）：世界就绪后第一次取名字时，把游戏的 `GetBlockInfo(id).name` 与
+    /// `Locale.GetOther(row.Key)`（当前游戏语言的期望译文，与 BlockInfo.name 同源）逐条比对；
+    /// 取不到译文时退回表里的 Zh/En。不相等 = 游戏改了 id 顺序（名字会整体错位，旧代码只会显示错名字、不报错）；此时
     ///   · 只记一条日志（附前几条「id key → 实际名字」差异，以及表外的 43..63 新 id）；
     ///   · 把该 id 标成 drift，界面下拉框/按钮显示「未命名 #id」，不显示错误的名字。
     /// 比对只在世界实例/语言变化时做一次，每帧只做两次引用比较与一次字符串比较，不扫世界。
@@ -138,6 +140,10 @@ namespace Live.Modules.Misc
         private static string _lang;
         private static int _version;
         private static bool _ready;
+        private static float _retryAt;
+        private static int _attempt;
+        private static string[] _unnamed;
+        private static L.Lang _unnamedLanguage;
 
         static BlockTable()
         {
@@ -210,17 +216,27 @@ namespace Live.Modules.Misc
             string lang = Locale.currentLangName;
             if (_names != null && ReferenceEquals(_world, world) && string.Equals(_lang, lang, StringComparison.Ordinal))
                 return _ready;
+            if (Time.unscaledTime < _retryAt) return false;
 
-            try { Build(world, lang); }
+            try
+            {
+                Build(world, lang);
+                _attempt = 0;
+                _retryAt = 0f;
+            }
             catch (Exception e)
             {
-                MiscLog.Once("BlockTable.Build", e);
-                _names = new string[ScanLimit];
-                _drift = new bool[ScanLimit];
-                _world = world;
-                _lang = lang;
+                _attempt++;
+                _retryAt = Time.unscaledTime + 5f;
+                _names = null;
+                _drift = null;
+                _world = null;
+                _lang = null;
                 _ready = false;
                 _version++;
+                if (_attempt == 1) MiscLog.Once("BlockTable.Build", e);
+                if (_attempt >= 5 && (_attempt == 5 || _attempt % 10 == 0))
+                    LivePlugin.Log?.LogWarning("[Misc] BlockTable 自检连续失败 " + _attempt + " 次，5 秒后继续重试: " + e.Message);
             }
             return _ready;
         }
@@ -245,7 +261,41 @@ namespace Live.Modules.Misc
             return _duplicate[id] ? name + " #" + id : name;
         }
 
-        private static string Unnamed(int id) => L.T("未命名 #" + id, "unnamed #" + id);
+        private static string Unnamed(int id)
+        {
+            if (id < 0 || id >= ScanLimit) return L.T("未命名 #" + id, "unnamed #" + id);
+            if (_unnamed == null || _unnamedLanguage != L.Language)
+            {
+                _unnamed = new string[ScanLimit];
+                _unnamedLanguage = L.Language;
+            }
+            string cached = _unnamed[id];
+            if (cached == null)
+            {
+                cached = L.T("未命名 #" + id, "unnamed #" + id);
+                _unnamed[id] = cached;
+            }
+            return cached;
+        }
+
+        /// <summary>当前游戏语言下该 key 的期望译文；取不到（null/空/回退成 key）时返回 null。</summary>
+        private static string ExpectedName(Row row)
+        {
+            if (row == null || string.IsNullOrEmpty(row.Key)) return null;
+            try
+            {
+                string expected = Locale.GetOther(row.Key);
+                if (string.IsNullOrEmpty(expected)) return null;
+                expected = expected.Trim();
+                if (expected.Length == 0 || string.Equals(expected, row.Key, StringComparison.Ordinal)) return null;
+                return expected;
+            }
+            catch (Exception e)
+            {
+                MiscLog.Once("BlockTable.GetOther", e);
+                return null;
+            }
+        }
 
         private static void Build(WorldGeneration world, string lang)
         {
@@ -258,7 +308,7 @@ namespace Live.Modules.Misc
             {
                 BlockInfo info;
                 try { info = world.GetBlockInfo((ushort)id); }
-                catch (Exception e) { MiscLog.Once("BlockTable.GetBlockInfo", e); break; }
+                catch (Exception e) { throw new InvalidOperationException("BlockTable.GetBlockInfo #" + id, e); }
 
                 Row row = _byId[id];
                 if (info == null)
@@ -284,13 +334,21 @@ namespace Live.Modules.Misc
                     drift[id] = true;
                     issues.Add("#" + id + " " + row.Key + " → <empty>");
                 }
-                else if (!string.Equals(actual, row.Zh, StringComparison.Ordinal)
-                         && !string.Equals(actual, row.En, StringComparison.Ordinal))
+                else
                 {
-                    drift[id] = true;
-                    issues.Add("#" + id + " " + row.Key + " → " + actual);
+                    string expected = ExpectedName(row);
+                    bool matches = expected != null
+                        ? string.Equals(actual, expected, StringComparison.Ordinal)
+                        : string.Equals(actual, row.Zh, StringComparison.Ordinal)
+                          || string.Equals(actual, row.En, StringComparison.Ordinal);
+                    if (!matches)
+                    {
+                        drift[id] = true;
+                        issues.Add("#" + id + " " + row.Key + " → " + actual
+                                   + (expected != null ? "（期望 " + expected + "）" : ""));
+                    }
+                    else known++;
                 }
-                else known++;
             }
 
             _names = names;

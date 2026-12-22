@@ -166,6 +166,8 @@ namespace Live.Modules.Misc
 
         private void Rebuild()
         {
+            BlockTable.Refresh();
+
             string raw = _targets.Value;
             if (!string.Equals(raw, _builtTargets, StringComparison.Ordinal))
             {
@@ -228,6 +230,7 @@ namespace Live.Modules.Misc
         public void Draw()
         {
             if (!Active || _hits.Count == 0) return;
+            BlockTable.Refresh();
 
             Camera cam = Camera.main;
             if (cam == null) return;

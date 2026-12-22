@@ -108,6 +108,39 @@ namespace Live.Modules.Movement
             rb.gravityScale = TargetScale;
         }
 
+        /// <summary>
+        /// M7：Flight 关闭时由它调用，而不是继续硬写 0f/1f。AntiGravity 开着且目标不是原版时直接接管为
+        /// 目标值（Flight 写的 0 不能当作恢复基线，基线仍是游戏原版的 1）；否则立刻把重力还给游戏（写 1）。
+        /// </summary>
+        internal static void OnFlightStopped()
+        {
+            try
+            {
+                Body body = MovementUtil.PlayerBody;
+                if (body == null || body.rb == null) return;
+                if (Active && TargetScale < 1f)
+                {
+                    _savedScale = 1f;
+                    _captured = true;
+                    _overridden = true;
+                    body.rb.gravityScale = TargetScale;
+                }
+                else
+                {
+                    if (Active)
+                    {
+                        _captured = false;
+                        _overridden = false;
+                    }
+                    body.rb.gravityScale = 1f;
+                }
+            }
+            catch (Exception e)
+            {
+                MovementLog.Once("AntiGravity.FlightStopped", e);
+            }
+        }
+
         /// <summary>写回开启前实测的重力值；没接管过（或已经恢复过）直接返回，重复调用幂等。</summary>
         private static void Restore()
         {
@@ -131,6 +164,7 @@ namespace Live.Modules.Movement
             try
             {
                 if (!MovementUtil.IsPlayer(__instance)) return;
+                if (!GravityArbiter.Claim(GravityOwner.AntiGravity)) return;   // M7：Flight/Jesus 已接管时不写
                 AntiGravity.Apply(__instance.rb);
             }
             catch (Exception e)

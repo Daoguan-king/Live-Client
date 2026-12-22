@@ -237,6 +237,7 @@ namespace Live.Modules.Misc.Music
             }
 
             BitReader reader = new BitReader(data, (long)offset * 8);
+            DecodeScratch scratch = new DecodeScratch();
             long decodedFrames = 0;
             int frames = 0;
 
@@ -265,14 +266,15 @@ namespace Live.Modules.Misc.Music
                 if (frameChannels != channels)
                     throw new FlacException("frame channels " + frameChannels + " != streaminfo " + channels);
 
-                int[][] channelData = new int[channels][];
+                scratch.EnsureChannels(channels, blockSize);
+                int[][] channelData = scratch.ChannelData;
                 for (int ch = 0; ch < channels; ch++)
                 {
                     int subBps = frameBps;
                     if (channelAssignment == 8 && ch == 1) subBps++;
                     else if (channelAssignment == 9 && ch == 0) subBps++;
                     else if (channelAssignment == 10 && ch == 1) subBps++;
-                    channelData[ch] = DecodeSubframe(reader, blockSize, subBps);
+                    DecodeSubframe(reader, blockSize, subBps, channelData[ch], scratch);
                 }
 
                 DecorateChannels(channelData, blockSize, channelAssignment);
@@ -400,7 +402,8 @@ namespace Live.Modules.Misc.Music
             if (blockSize <= 0) throw new FlacException("bad block size");
         }
 
-        private static int[] DecodeSubframe(BitReader reader, int blockSize, int bps)
+        private static void DecodeSubframe(BitReader reader, int blockSize, int bps,
+            int[] samples, DecodeScratch scratch)
         {
             if (reader.ReadBit() != 0) throw new FlacException("subframe padding bit");
 
@@ -414,7 +417,6 @@ namespace Live.Modules.Misc.Music
                 if (bps <= 0) throw new FlacException("bad wasted bits");
             }
 
-            int[] samples = new int[blockSize];
             if (type == 0)
             {
                 int value = reader.ReadSigned(bps);
@@ -426,13 +428,13 @@ namespace Live.Modules.Misc.Music
             }
             else if (type >= 8 && type <= 12)
             {
-                DecodeFixed(reader, samples, blockSize, bps, type - 8);
+                DecodeFixed(reader, samples, blockSize, bps, type - 8, scratch);
             }
             else if (type >= 32)
             {
                 int order = (type & 31) + 1;
                 if (order > MaxLpcOrder) throw new FlacException("LPC order " + order);
-                DecodeLpc(reader, samples, blockSize, bps, order);
+                DecodeLpc(reader, samples, blockSize, bps, order, scratch);
             }
             else
             {
@@ -441,14 +443,15 @@ namespace Live.Modules.Misc.Music
 
             if (wasted > 0)
                 for (int i = 0; i < blockSize; i++) samples[i] <<= wasted;
-
-            return samples;
         }
 
-        private static void DecodeFixed(BitReader reader, int[] samples, int blockSize, int bps, int order)
+        private static void DecodeFixed(BitReader reader, int[] samples, int blockSize, int bps,
+            int order, DecodeScratch scratch)
         {
             for (int i = 0; i < order; i++) samples[i] = reader.ReadSigned(bps);
-            int[] residual = DecodeResidual(reader, blockSize, order);
+            scratch.EnsureResidual(blockSize - order);
+            int[] residual = scratch.Residual;
+            DecodeResidual(reader, blockSize, order, residual);
 
             for (int i = order; i < blockSize; i++)
             {
@@ -466,7 +469,8 @@ namespace Live.Modules.Misc.Music
             }
         }
 
-        private static void DecodeLpc(BitReader reader, int[] samples, int blockSize, int bps, int order)
+        private static void DecodeLpc(BitReader reader, int[] samples, int blockSize, int bps,
+            int order, DecodeScratch scratch)
         {
             // FLAC LPC 子帧的顺序是：warm-up samples -> precision -> shift -> coefficients -> residual。
             // 先读 precision 会把第一个 warm-up 样本当成 precision/shift，整个子帧从此错位。
@@ -476,10 +480,12 @@ namespace Live.Modules.Misc.Music
             if (precision == 16) throw new FlacException("invalid LPC precision");
             int shift = reader.ReadSigned(5);
 
-            int[] coefficients = new int[order];
+            int[] coefficients = scratch.Coefficients;
             for (int i = 0; i < order; i++) coefficients[i] = reader.ReadSigned(precision);
 
-            int[] residual = DecodeResidual(reader, blockSize, order);
+            scratch.EnsureResidual(blockSize - order);
+            int[] residual = scratch.Residual;
+            DecodeResidual(reader, blockSize, order, residual);
             for (int i = order; i < blockSize; i++)
             {
                 long sum = 0;
@@ -491,7 +497,8 @@ namespace Live.Modules.Misc.Music
             }
         }
 
-        private static int[] DecodeResidual(BitReader reader, int blockSize, int predictorOrder)
+        private static void DecodeResidual(BitReader reader, int blockSize, int predictorOrder,
+            int[] residual)
         {
             int method = (int)reader.ReadBits(2);
             if (method > 1) throw new FlacException("reserved residual method " + method);
@@ -503,8 +510,9 @@ namespace Live.Modules.Misc.Music
             int partitionSamples = blockSize >> partitionOrder;
             if (partitionSamples << partitionOrder != blockSize)
                 throw new FlacException("partition order does not divide block");
+            if (residual == null || residual.Length < blockSize - predictorOrder)
+                throw new FlacException("residual scratch too small");
 
-            int[] residual = new int[blockSize - predictorOrder];
             int at = 0;
 
             for (int partition = 0; partition < partitions; partition++)
@@ -530,7 +538,6 @@ namespace Live.Modules.Misc.Music
                     }
                 }
             }
-            return residual;
         }
 
         private static void DecorateChannels(int[][] channels, int blockSize, int assignment)
@@ -649,6 +656,35 @@ namespace Live.Modules.Misc.Music
             return (data[offset] << 16) | (data[offset + 1] << 8) | data[offset + 2];
         }
 
+        /// <summary>一次 Decode 调用内复用的 PCM 暂存区：按最大 blockSize 增长，之后不再每帧分配。</summary>
+        private sealed class DecodeScratch
+        {
+            internal int[][] ChannelData = new int[0][];
+            internal int[] Residual = new int[0];
+            internal readonly int[] Coefficients = new int[MaxLpcOrder];
+
+            internal void EnsureChannels(int channels, int blockSize)
+            {
+                if (ChannelData.Length < channels)
+                {
+                    int[][] grown = new int[channels][];
+                    Array.Copy(ChannelData, grown, ChannelData.Length);
+                    ChannelData = grown;
+                }
+                for (int ch = 0; ch < channels; ch++)
+                {
+                    if (ChannelData[ch] == null || ChannelData[ch].Length < blockSize)
+                        ChannelData[ch] = new int[blockSize];
+                }
+            }
+
+            internal void EnsureResidual(int length)
+            {
+                if (length < 0) throw new FlacException("bad predictor order");
+                if (Residual.Length < length) Residual = new int[length];
+            }
+        }
+
         private sealed class BitReader
         {
             private readonly byte[] _data;
@@ -692,9 +728,34 @@ namespace Live.Modules.Misc.Music
             internal uint ReadBits(int count)
             {
                 if (count < 0 || count > 32) throw new FlacException("bad bit count " + count);
-                uint value = 0;
-                for (int i = 0; i < count; i++) value = (value << 1) | (uint)ReadBit();
-                return value;
+                if (count == 0) return 0;
+                if (_bit + count > (long)_data.Length * 8)
+                    throw new FlacException("bitstream overrun");
+
+                // MSB-first：一次读 8 字节到 ulong，再用移位取出 count 位；不分配内存。
+                int bytePos = (int)(_bit >> 3);
+                int shift = (int)(_bit & 7);
+                ulong word = 0;
+                int avail = _data.Length - bytePos;
+                if (avail >= 8)
+                {
+                    word = ((ulong)_data[bytePos] << 56)
+                         | ((ulong)_data[bytePos + 1] << 48)
+                         | ((ulong)_data[bytePos + 2] << 40)
+                         | ((ulong)_data[bytePos + 3] << 32)
+                         | ((ulong)_data[bytePos + 4] << 24)
+                         | ((ulong)_data[bytePos + 5] << 16)
+                         | ((ulong)_data[bytePos + 6] << 8)
+                         | (ulong)_data[bytePos + 7];
+                }
+                else
+                {
+                    for (int i = 0; i < avail; i++)
+                        word |= (ulong)_data[bytePos + i] << (56 - i * 8);
+                }
+
+                _bit += count;
+                return (uint)((word << shift) >> (64 - count));
             }
 
             internal int ReadSigned(int count)

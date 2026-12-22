@@ -76,7 +76,7 @@ namespace Live.Modules.World
     ///     ⇒ 写前校验 prefabs.Count >= id，否则游戏 Update 里会 IndexOutOfRange。
     ///   · 模拟：FluidManager.FixedUpdate 每物理帧调 SimulationStep()，滚动窗口内非 0 液体会下落/侧向扩散/贴底清零。
     ///     设置项 freeze_fluid 勾选后由 TerraformFluidGate.cs 的 Harmony Prefix 跳过 SimulationStep（渲染照常）。
-    ///   · 撤销：TerraformStroke.FluidEdits 记 (x, y, Old, New byte)，ApplyHistory 逐格 WriteFluidRaw 回放；方块/液体各记各的。
+    ///   · 撤销：TerraformStroke.FluidEdits 记 (x, y, Old, New byte)，ApplyHistory 入 _pending 队列按每帧预算回放（M14，与正向同一条路）；方块/液体各记各的。
     ///
     /// 预览（OnGui，仅 Repaint）：BuildPreviewRuns 把 _previewCells 展开成填充行段 + 外边界单位边，
     /// DrawPreviewRuns/DrawEdgeRuns 按 (行/列, 侧, 连续坐标) 排序合并成直线段再投影绘制；
@@ -137,6 +137,7 @@ namespace Live.Modules.World
             internal int Y;
             internal ushort Block;   // 方块 id，或液体 id（Liquid == true 时）
             internal bool Liquid;    // true = 写 FluidManager.fluid，false = 写 worldBlocks
+            internal bool Record;    // true = 排空时记进当前笔画（正向绘制）；false = 撤销/重做回放，不记新笔
         }
 
         // 预览轮廓/填充的合并线段（OnGui 用，复用避免每帧分配）。
@@ -497,11 +498,53 @@ namespace Live.Modules.World
             return false;
         }
 
-        /// <summary>指针是否悬在游戏自己的 UI（EventSystem 的 UI 层）上：与 PlayerCamera::HandleAttacks IL_000d 同一个判据。</summary>
+        private static int _uiProbeFrame = -1;
+        private static bool _uiProbeResult;
+
+        /// <summary>指针是否悬在游戏自己的 UI（EventSystem 的 UI 层）上：与 PlayerCamera::HandleAttacks IL_000d 同一个判据。
+        /// L16：同一帧只做一次 UI 命中测试（OnUpdate / 两个门禁 Prefix / OnGui 共用）。</summary>
         private static bool IsPointerOverGameUi()
         {
-            try { return UIUtil.IsPointerOverUIElement(); }
-            catch (Exception e) { WorldLog.Once("Terraform.UiProbe", e); return false; }
+            int frame = Time.frameCount;
+            if (frame == _uiProbeFrame) return _uiProbeResult;
+            bool result;
+            try { result = UIUtil.IsPointerOverUIElement(); }
+            catch (Exception e) { WorldLog.Once("Terraform.UiProbe", e); result = false; }
+            _uiProbeFrame = frame;
+            _uiProbeResult = result;
+            return result;
+        }
+
+        private static int _pointerFrame = -1;
+        private static WorldGeneration _pointerWorld;
+        private static Camera _pointerCam;
+        private static Vector2Int _pointerCell;
+        private static bool _pointerValid;
+
+        /// <summary>
+        /// 鼠标 → 格坐标 + 是否可绘制（世界内且不在游戏 UI 上）。同帧同世界同相机只投影一次（L16）：
+        /// OnUpdate 的 UpdateHover、ShouldSuppressGameMouse、OnGui 共用结果。
+        /// </summary>
+        private static bool TryPointerCell(WorldGeneration world, Camera cam, out Vector2Int cell)
+        {
+            int frame = Time.frameCount;
+            if (frame == _pointerFrame && ReferenceEquals(world, _pointerWorld) && ReferenceEquals(cam, _pointerCam))
+            {
+                cell = _pointerCell;
+                return _pointerValid;
+            }
+
+            Vector3 point = cam.ScreenToWorldPoint(Input.mousePosition);
+            Vector2Int c = world.WorldToBlockPos(new Vector2(point.x, point.y));
+            bool valid = c.x >= 0 && c.y >= 0 && c.x < (int)world.width && c.y < (int)world.height
+                         && !IsPointerOverGameUi();
+            _pointerFrame = frame;
+            _pointerWorld = world;
+            _pointerCam = cam;
+            _pointerCell = c;
+            _pointerValid = valid;
+            cell = c;
+            return valid;
         }
 
         /// <summary>
@@ -530,11 +573,9 @@ namespace Live.Modules.World
                 int height = (int)world.height;
                 if (width < 2 || height < 2) return false;
                 if (TilesLength(world) == 0) return false;
-                if (IsPointerOverGameUi()) return false;
 
-                Vector3 point = cam.ScreenToWorldPoint(Input.mousePosition);
-                Vector2Int cell = world.WorldToBlockPos(new Vector2(point.x, point.y));
-                return cell.x >= 0 && cell.y >= 0 && cell.x < width && cell.y < height;
+                // L16：与 UpdateHover / OnGui 共用同帧的鼠标→格投影与 UI 命中结果。
+                return TryPointerCell(world, cam, out _);
             }
             catch (Exception e)
             {
@@ -583,32 +624,39 @@ namespace Live.Modules.World
 
         private static FieldInfo _tilesField;
         private static WorldGeneration _tilesWorld;
-        private static int _tilesLength = -1;
+        private static int _tilesLength;
 
         /// <summary>
         /// WorldGeneration.tiles（TileBase[]）的长度：csproj 没引用 UnityEngine.TilemapModule，
         /// 不能在编译期碰 TileBase 类型，所以用反射读一次并缓存（世界实例变了才重读）。
-        /// 返回 -1 表示读不到（按未知处理，仍由 GetBlockInfo 兜底）；0 表示数组为空（世界不可写）。
+        /// 返回 0 表示不可写（字段解析失败 / 数组为空）：M13 —— 读不到时记一次日志并拒绝放行，
+        /// 不再保留 -1 让长度护栏静默消失。
         /// UpdateChunk 里是 tiles[worldBlocks.Get(...)]，长度不足会让整块 chunk 刷新抛 IndexOutOfRange。
         /// </summary>
         private static int TilesLength(WorldGeneration world)
         {
             if (ReferenceEquals(world, _tilesWorld)) return _tilesLength;
             _tilesWorld = world;
-            _tilesLength = -1;
+            _tilesLength = 0;
             if (world == null) return _tilesLength;
             try
             {
                 if (_tilesField == null)
-                    _tilesField = typeof(WorldGeneration).GetField("tiles", BindingFlags.Instance | BindingFlags.Public);
-                object value = _tilesField == null ? null : _tilesField.GetValue(world);
+                    _tilesField = AccessTools.Field(typeof(WorldGeneration), "tiles");
+                if (_tilesField == null)
+                {
+                    WorldLog.Once("Terraform.Tiles",
+                        new MissingFieldException("WorldGeneration.tiles not found (game update?); terraform edits are refused"));
+                    return _tilesLength;
+                }
+                object value = _tilesField.GetValue(world);
                 Array array = value as Array;
                 if (array != null) _tilesLength = array.Length;
             }
             catch (Exception e)
             {
                 WorldLog.Once("Terraform.Tiles", e);
-                _tilesLength = -1;
+                _tilesLength = 0;
             }
             return _tilesLength;
         }
@@ -640,11 +688,8 @@ namespace Live.Modules.World
 
             // 与游戏 PlayerCamera::HandleBlockHover 同一条路径：Camera.main.ScreenToWorldPoint(Input.mousePosition)
             // → world.WorldToBlockPos。每次现读 Camera.main，Fov 在本帧 LateUpdate 改掉的 orthographicSize 立即生效。
-            Vector3 worldPoint = cam.ScreenToWorldPoint(Input.mousePosition);
-            Vector2Int cell = world.WorldToBlockPos(new Vector2(worldPoint.x, worldPoint.y));
-            _hoverCell = cell;
-            _hoverValid = cell.x >= 0 && cell.y >= 0 && cell.x < _width && cell.y < _height
-                          && !IsPointerOverGameUi();
+            // L16：同帧结果缓存见 TryPointerCell（门禁与 OnGui 复用）。
+            _hoverValid = TryPointerCell(world, cam, out _hoverCell);
         }
 
         // ───────────────────────── 历史（撤销 / 重做）─────────────────────────
@@ -696,40 +741,50 @@ namespace Live.Modules.World
             ApplyHistory(world, stroke, false);
         }
 
+        /// <summary>
+        /// 撤销/重做入队（M14）：与正向笔画共用 _pending 每帧预算队列，不再一帧写完整笔。
+        /// Record=false 的格子排空时只写世界、不记进 _stroke 的编辑表；_strokeClosing=true 在排空期间阻新笔。
+        /// </summary>
         private void ApplyHistory(WorldGeneration world, TerraformStroke stroke, bool undo)
         {
-            if (stroke == null) return;
+            if (stroke == null || world == null) return;
             int width = (int)world.width;
             int height = (int)world.height;
+            if (width < 2 || height < 2) return;
             _dirtyChunks.Clear();
-            try
+
+            // 方块改动：一整笔只可能是方块或液体之一（按下时定死），两类分开回放、互不影响。
+            for (int i = 0; i < stroke.Edits.Count && _pending.Count < MaxStrokeCells; i++)
             {
-                for (int i = 0; i < stroke.Edits.Count; i++)
+                TerraformEdit edit = stroke.Edits[i];
+                if (edit.X < 0 || edit.Y < 0 || edit.X >= width || edit.Y >= height) continue;
+                _pending.Enqueue(new PendingCell
                 {
-                    TerraformEdit edit = stroke.Edits[i];
-                    WriteRaw(world, edit.X, edit.Y, undo ? edit.Old : edit.New, width, height);
-                }
-            }
-            finally
-            {
-                FlushDirtyChunks(world);
+                    X = edit.X,
+                    Y = edit.Y,
+                    Block = undo ? edit.Old : edit.New,
+                    Liquid = false,
+                    Record = false
+                });
             }
 
-            // 液体改动：同一笔只可能是方块或液体之一（按下时定死），这里独立回放，不动 worldBlocks / chunk。
-            if (stroke.FluidEdits.Count > 0)
+            // 液体改动：排空时走 FluidManager.SetLiquid，不碰 worldBlocks / chunk。
+            for (int i = 0; i < stroke.FluidEdits.Count && _pending.Count < MaxStrokeCells; i++)
             {
-                FluidManager fluids = FluidManager.main;
-                if (fluids != null && ReferenceEquals(FluidManager.main, fluids))
+                TerraformFluidEdit edit = stroke.FluidEdits[i];
+                byte value = undo ? edit.Old : edit.New;
+                if (value > MaxLiquidId) continue;
+                _pending.Enqueue(new PendingCell
                 {
-                    for (int i = 0; i < stroke.FluidEdits.Count; i++)
-                    {
-                        TerraformFluidEdit edit = stroke.FluidEdits[i];
-                        byte value = undo ? edit.Old : edit.New;
-                        if (value > MaxLiquidId) continue;
-                        WriteFluidRaw(fluids, edit.X, edit.Y, value);
-                    }
-                }
+                    X = edit.X,
+                    Y = edit.Y,
+                    Block = value,
+                    Liquid = true,
+                    Record = false
+                });
             }
+
+            if (_pending.Count > 0) _strokeClosing = true;
         }
 
         // ───────────────────────── 鼠标输入 ─────────────────────────
@@ -900,7 +955,7 @@ namespace Live.Modules.World
                 {
                     for (int x = minX; x <= maxX; x++)
                     {
-                        _shapeCells.Add(new PendingCell { X = x, Y = y, Block = _activeBlock, Liquid = _activeLiquid });
+                        _shapeCells.Add(new PendingCell { X = x, Y = y, Block = _activeBlock, Liquid = _activeLiquid, Record = true });
                     }
                 }
             }
@@ -926,7 +981,7 @@ namespace Live.Modules.World
                             _shapeCells.Clear();
                             return;
                         }
-                        _shapeCells.Add(new PendingCell { X = x, Y = y, Block = _activeBlock, Liquid = _activeLiquid });
+                        _shapeCells.Add(new PendingCell { X = x, Y = y, Block = _activeBlock, Liquid = _activeLiquid, Record = true });
                     }
                 }
             }
@@ -948,7 +1003,7 @@ namespace Live.Modules.World
                 int y = _scratch[i].y;
                 if (x < 0 || y < 0 || x >= _width || y >= _height) continue;
                 if (_pending.Count >= MaxStrokeCells) return;
-                _pending.Enqueue(new PendingCell { X = x, Y = y, Block = block, Liquid = liquid });
+                _pending.Enqueue(new PendingCell { X = x, Y = y, Block = block, Liquid = liquid, Record = true });
             }
         }
 
@@ -985,7 +1040,7 @@ namespace Live.Modules.World
                         byte newFluid = (byte)cell.Block;
                         if (oldFluid == newFluid) continue;
                         TerraformStroke fluidStroke = _stroke;
-                        if (fluidStroke != null)
+                        if (fluidStroke != null && cell.Record)
                         {
                             long fluidKey = TerraformBrush.Key(cell.X, cell.Y);
                             if (fluidStroke.FluidSeen.Add(fluidKey))
@@ -1018,7 +1073,7 @@ namespace Live.Modules.World
                     if (old == cell.Block) continue;
 
                     TerraformStroke stroke = _stroke;
-                    if (stroke != null)
+                    if (stroke != null && cell.Record)
                     {
                         long key = TerraformBrush.Key(cell.X, cell.Y);
                         if (!stroke.Seen.Contains(key))
@@ -1074,18 +1129,9 @@ namespace Live.Modules.World
             _dirtyChunks.Add(ChunkKey(x / cs, y / cs));
 
             // 寻路缓存失效（GamePathWorld.cs:158 DropAround 按格坐标 x±2 / y-8..y+2 清条目）。
-            // 每格实际写入（含撤销/重做走的 WriteRaw→WriteBlock）后都调用一次；NoUpdate 不触发 SetBlockPostfix，
+            // 每格实际写入（含撤销/重做入队后排空的格子）后都调用一次；NoUpdate 不触发 SetBlockPostfix，
             // 所以必须在这里主动清。
             GamePathWorld.DropAround(x, y);
-        }
-
-        private void WriteRaw(WorldGeneration world, int x, int y, ushort block, int width, int height)
-        {
-            if (x < 0 || y < 0 || x >= width || y >= height) return;
-            if (!IsWritableBlock(world, block)) return;
-            Vector2Int pos = new Vector2Int(x, y);
-            if (world.GetBlock(pos) == block) return;
-            WriteBlock(world, x, y, block, width, height);
         }
 
         /// <summary>写一格液体：直接走 FluidManager.SetLiquid（内部 clamp 到世界范围后 fluid.Set）。值相同不写。</summary>
@@ -1213,11 +1259,8 @@ namespace Live.Modules.World
                 int height = (int)world.height;
                 if (width < 2 || height < 2) return;
 
-                // 每帧现算：ScreenToWorldPoint 使用 Camera.main 当前的 orthographicSize（Fov 可能每帧在改）。
-                Vector3 worldPoint = cam.ScreenToWorldPoint(Input.mousePosition);
-                Vector2Int cell = world.WorldToBlockPos(new Vector2(worldPoint.x, worldPoint.y));
-                bool hoverValid = cell.x >= 0 && cell.y >= 0 && cell.x < width && cell.y < height
-                                  && !IsPointerOverGameUi();
+                // 每帧现算（同帧缓存，见 TryPointerCell）：ScreenToWorldPoint 使用 Camera.main 当前的 orthographicSize（Fov 可能每帧在改）。
+                bool hoverValid = TryPointerCell(world, cam, out Vector2Int cell);
                 TerraformMode mode = Mode;
                 bool shaping = _dragging && mode != TerraformMode.Brush;
                 if (!hoverValid && !shaping) return;

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Live.Core;
 using Live.Modules.Render;
+using UnityEngine;
 
 namespace Live.Modules.Misc
 {
@@ -25,6 +26,8 @@ namespace Live.Modules.Misc
         private readonly List<string> _references = new List<string>();
 
         private bool _loaded;
+        private float _retryAt;
+        private int _attempt;
 
         public LanguageSwitch()
         {
@@ -48,15 +51,21 @@ namespace Live.Modules.Misc
 
         public override void OnDisable() => Active = false;
 
+        public override void OnUpdate()
+        {
+            if (Active) EnsureLoaded();
+        }
+
         private void EnsureLoaded()
         {
             if (_loaded) return;
-            _loaded = true;
+            if (Time.unscaledTime < _retryAt) return;
 
             try
             {
                 List<MiniLang> langs = Locale.GetAllLanguages();
                 List<string> names = new List<string>();
+                List<string> references = new List<string>();
                 if (langs != null)
                 {
                     for (int i = 0; i < langs.Count; i++)
@@ -66,20 +75,29 @@ namespace Live.Modules.Misc
                         string reference = lang.reference;
                         if (string.IsNullOrEmpty(reference) || reference == "error") continue;
                         names.Add(string.IsNullOrEmpty(lang.name) ? reference : lang.name);
-                        _references.Add(reference);
+                        references.Add(reference);
                     }
                 }
 
+                _references.Clear();
+                _references.AddRange(references);
                 _language.SetOptions(names.Count == 0
                     ? new[] { L.K("languageswitch_no_language_files") }
                     : names.ToArray());
 
+                _loaded = true;
+                _attempt = 0;
+                _retryAt = 0f;
                 if (names.Count == 0) MiscLog.Info("LanguageSwitch: Lang 目录里没有可用语言文件。");
                 else MiscLog.Info("LanguageSwitch: 已加载 " + names.Count + " 个语言文件。");
             }
             catch (Exception e)
             {
-                MiscLog.Once("LanguageSwitch.EnsureLoaded", e);
+                _attempt++;
+                _retryAt = Time.unscaledTime + 5f;
+                if (_attempt == 1) MiscLog.Once("LanguageSwitch.EnsureLoaded", e);
+                if (_attempt >= 5 && (_attempt == 5 || _attempt % 10 == 0))
+                    LivePlugin.Log?.LogWarning("[Misc] LanguageSwitch 加载语言列表连续失败 " + _attempt + " 次，5 秒后继续重试: " + e.Message);
             }
         }
 

@@ -46,6 +46,7 @@ namespace Live.Modules.Render
         private static MethodInfo _updateMask;
         private static MethodInfo _clearMask;
         private static Component _mask;
+        private static bool _missingMethodLogged;
 
         private readonly BoolSetting _walls;
 
@@ -141,26 +142,48 @@ namespace Live.Modules.Render
             return Mathf.Max(Radius, corner + BandMargin);
         }
 
-        /// <summary>VisionMask 是游戏自己的组件，csproj 不保证可见性 ⇒ 反射取；解析只付一次代价。</summary>
+        /// <summary>
+        /// VisionMask 是游戏自己的组件，csproj 不保证可见性 ⇒ 反射取（M23：与 Fov 共用 RenderTypes.VisionMask，
+        /// GetType → AccessTools.TypeByName → 组件名兜底；解析失败由 RenderTypes 记一次日志，不再静默无效）。
+        /// </summary>
         private static bool Resolve(PlayerCamera camera)
         {
             try
             {
-                if (_mask != null && _updateMask != null) return true;
+                Type maskType = RenderTypes.VisionMask;
+                if (maskType == null) return false;
                 if (camera == null || camera.LOSHole == null) return false;
 
-                if (_maskType == null) _maskType = typeof(PlayerCamera).Assembly.GetType("VisionMask");
-                if (_maskType == null) return false;
+                // 组件被销毁（换图/层重建）或类型变化时重取；旧的 _mask 引用由 Unity 的 == 重载识别。
+                if (_mask == null || _maskType != maskType)
+                {
+                    Component found = RenderTypes.FindVisionMask(camera.LOSHole);
+                    if (found == null) return false;
 
-                _mask = camera.LOSHole.GetComponent(_maskType);
-                if (_mask == null) return false;
+                    _mask = found;
+                    _maskType = maskType;
+                    _updateMask = null;
+                    _clearMask = null;
+                }
+                else if (_updateMask != null) return true;
 
                 if (_updateMask == null)
-                    _updateMask = _maskType.GetMethod("UpdateMask", new[] { typeof(Vector2), typeof(List<Vector2>) });
+                {
+                    _updateMask = maskType.GetMethod("UpdateMask", new[] { typeof(Vector2), typeof(List<Vector2>) });
+                    if (_updateMask == null)
+                    {
+                        if (!_missingMethodLogged)
+                        {
+                            _missingMethodLogged = true;
+                            RenderLog.Once("Eye.UpdateMask", new MissingMethodException(maskType.FullName, "UpdateMask"));
+                        }
+                        return false;
+                    }
+                }
                 if (_clearMask == null)
-                    _clearMask = _maskType.GetMethod("ClearMask", Type.EmptyTypes);
+                    _clearMask = maskType.GetMethod("ClearMask", Type.EmptyTypes);
 
-                return _updateMask != null;
+                return true;
             }
             catch (Exception e)
             {

@@ -108,10 +108,17 @@ namespace Live.Modules.Render
         {
             Step("Items", ItemSnapshot.Refresh);
             Step("Bodies", BodySnapshot.Refresh);
-            Step("Traps", TrapSnapshot.Refresh);
+
+            // M30：陷阱层与敌对层原来各自 FindObjectsOfType<BuildingEntity>() 一遍（每拍 2 次全场景扫描）。
+            // 这里只扫一次，把同一份数组传给两层。
+            BuildingEntity[] buildings = null;
+            try { buildings = UnityEngine.Object.FindObjectsOfType<BuildingEntity>(); }
+            catch (Exception e) { RenderLog.Once("EntityCache.Buildings", e); }
+
+            Step("Traps", () => TrapSnapshot.Refresh(buildings));
             Step("Containers", ContainerSnapshot.Refresh);
             Step("Crystals", CrystalSnapshot.Refresh);
-            Step("Hostiles", HostileSnapshot.Refresh);
+            Step("Hostiles", () => HostileSnapshot.Refresh(buildings));
         }
 
         /// <summary>

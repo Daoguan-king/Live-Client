@@ -15,11 +15,14 @@ namespace Live.Modules.Render
 
         private static bool _trapsLogged;
 
-        internal static void Refresh()
+        internal static void Refresh() => Refresh(null);
+
+        /// <summary>M30：可由 SnapshotScheduler 传入本轮已扫好的 BuildingEntity[]（与敌对层共用一次扫描）；null 时自己扫。</summary>
+        internal static void Refresh(BuildingEntity[] found)
         {
             Traps.Clear();
 
-            BuildingEntity[] found = UnityEngine.Object.FindObjectsOfType<BuildingEntity>();
+            if (found == null) found = UnityEngine.Object.FindObjectsOfType<BuildingEntity>();
             for (int i = 0; i < found.Length; i++)
             {
                 BuildingEntity bld = found[i];

@@ -44,6 +44,16 @@ namespace Live.Modules.Combat
         /// <summary>GunScript 实例 id -&gt; 该枪装弹时观测到的弹匣容量。</summary>
         private static readonly Dictionary<int, int> MagCapacities = new Dictionary<int, int>();
 
+        /// <summary>被「幽灵供弹」的弹匣枪（没插弹匣仍补 roundsInMag）：关闭模块时对这些枪清零，避免残留免费子弹进存档。</summary>
+        private static readonly Dictionary<int, GunScript> GhostFed = new Dictionary<int, GunScript>();
+
+        internal static void NoteGhostFed(GunScript gun)
+        {
+            if (gun == null) return;
+            if (GhostFed.Count > 64) GhostFed.Clear();
+            GhostFed[gun.GetInstanceID()] = gun;
+        }
+
         private readonly BoolSetting _fillEmpty;
         private float _nextMagRefill;
 
@@ -71,6 +81,14 @@ namespace Live.Modules.Combat
         {
             Active = false;
             MagCapacities.Clear();
+            foreach (KeyValuePair<int, GunScript> kv in GhostFed)
+            {
+                GunScript gun = kv.Value;
+                if (gun == null || gun.hasMag) continue;     // 已插上真弹匣的不动
+                try { gun.roundsInMag = 0; }
+                catch (Exception e) { CombatLog.Once("InfiniteAmmo.Cleanup", e); }
+            }
+            GhostFed.Clear();
         }
 
         public override void OnUpdate()
@@ -116,6 +134,8 @@ namespace Live.Modules.Combat
                     if (magGun && ammo.ammoType == heldGun.ammoType && ammo.maxRounds > learnedCapacity)
                         learnedCapacity = ammo.maxRounds;
 
+                    // M8：关掉「空弹匣也补满」后，rounds == 0 的空弹匣不再无条件回满。
+                    if (ammo.rounds <= 0 && !InfiniteAmmo.FillEmpty) continue;
                     if (ammo.rounds >= ammo.maxRounds) continue;
                     ammo.rounds = ammo.maxRounds;
                 }
@@ -176,7 +196,11 @@ namespace Live.Modules.Combat
                     int inMag = __instance.roundsInMag;
                     // 不再因为「没插弹匣」早退：hasMag 不参与开火门禁，没弹匣的枪照样能靠 roundsInMag 开火。
                     if (inMag >= 0 && inMag < capacity && !(inMag == 0 && !InfiniteAmmo.FillEmpty))
+                    {
                         __instance.roundsInMag = capacity;
+                        // 弹匣枪没插弹匣仍被补弹 = 幽灵供弹：记下来，关闭模块时清零（Direct 枪的 roundsInMag 是它自己的弹仓，不算）。
+                        if (magazineFed && !__instance.hasMag) InfiniteAmmo.NoteGhostFed(__instance);
+                    }
                 }
 
                 // 补完弹还要让枪机真的能打出去：打空那一发 / 抛壳卡住 / 刚插上弹匣这三种冻结状态由 GunCycle 复原

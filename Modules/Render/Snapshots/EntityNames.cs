@@ -22,9 +22,19 @@ namespace Live.Modules.Render
         private static readonly FieldInfo CrystalEffectsField =
             typeof(CrystalBehaviour).GetField("effects", BindingFlags.Instance | BindingFlags.NonPublic);
 
+        private static bool _effectsFieldReported;
+
         internal static string CrystalEffects(CrystalBehaviour crystal)
         {
-            if (CrystalEffectsField == null) return string.Empty;
+            if (CrystalEffectsField == null)
+            {
+                if (!_effectsFieldReported)
+                {
+                    _effectsFieldReported = true;
+                    RenderLog.Once("EntityCache.CrystalEffectsField", new MissingFieldException("CrystalBehaviour.effects"));
+                }
+                return string.Empty;
+            }
 
             string text = string.Empty;
             try

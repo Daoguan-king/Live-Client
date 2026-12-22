@@ -27,12 +27,27 @@ namespace Live.Modules.World
         internal static bool Active;
         internal static bool IncludeRope = true;
 
-        // 方块 id 与耐久消耗与 Item::SetupItems 里的 useAction 一致。
-        private const ushort ScrapBlock = 3;
-        private const ushort ScaffoldingBlock = 21;
-        private const float ScrapCost = 0.25f;
-        private const float ScaffoldingCost = 0.01f;
-        private const float RopeCost = 0.501f;
+        /// <summary>
+        /// 可放置物品表（L14）：物品 id / 目标方块 id / 耐久消耗 / 放置音效集中一处。
+        /// 方块 id 与耐久消耗与 Item::SetupItems 里的 useAction 一致；耐久门槛 = 消耗（不再出现 0.24 放行 0.25 扣成负数）。
+        /// </summary>
+        private struct PlaceableSpec
+        {
+            internal string ItemId;
+            internal ushort BlockId;   // 0 = 不走 SetBlock（攀爬绳另走 Climbable）
+            internal float Cost;
+            internal string Sound;
+            internal bool Rope;
+        }
+
+        private static readonly PlaceableSpec[] Specs =
+        {
+            new PlaceableSpec { ItemId = "scrapmetal", BlockId = 3, Cost = 0.25f, Sound = "scrapmetal" },
+            new PlaceableSpec { ItemId = "scaffoldingpack", BlockId = 21, Cost = 0.01f, Sound = "scrapmetal" },
+            new PlaceableSpec { ItemId = "climbingrope", Cost = 0.501f, Rope = true },
+        };
+
+        private static WorldGeneration _validatedWorld;
 
         private readonly BoolSetting _rope;
 
@@ -90,30 +105,52 @@ namespace Live.Modules.World
             WorldGeneration world = WorldGeneration.world;
             if (world == null || !world.worldExists) return false;
 
-            string id = item.id;
-            if (id == "scrapmetal")
+            ValidateSpecs(world);
+            PlaceableSpec spec = FindSpec(item.id);
+            if (spec.ItemId == null) return false;
+
+            if (spec.Rope)
             {
-                if (item.condition < 0.24f) return false;
-                Vector2 point = PointAtCursor(body);
-                if (!PlaceBlock(world, point, ScrapBlock)) return true;
-                item.condition -= ScrapCost;
-                Finish(body, item, point, "scrapmetal");
+                if (!IncludeRope) return false;
+                PlaceRope(body, item, spec.Cost);
                 return true;
             }
-            if (id == "scaffoldingpack")
+
+            if (item.condition < spec.Cost) return false;   // 门槛 = 消耗：放置后不会扣成负数
+            Vector2 point = PointAtCursor(body);
+            if (!PlaceBlock(world, point, spec.BlockId)) return true;
+            item.condition -= spec.Cost;
+            Finish(body, item, point, spec.Sound);
+            return true;
+        }
+
+        private static PlaceableSpec FindSpec(string id)
+        {
+            for (int i = 0; i < Specs.Length; i++)
+                if (string.Equals(Specs[i].ItemId, id, StringComparison.Ordinal)) return Specs[i];
+            return default(PlaceableSpec);
+        }
+
+        /// <summary>每个世界校验一次：方块表里查不到目标 id 就记一条日志（GetBlockInfo 启动校验，L14）。</summary>
+        private static void ValidateSpecs(WorldGeneration world)
+        {
+            if (ReferenceEquals(world, _validatedWorld)) return;
+            _validatedWorld = world;
+            try
             {
-                Vector2 point = PointAtCursor(body);
-                if (!PlaceBlock(world, point, ScaffoldingBlock)) return true;
-                item.condition -= ScaffoldingCost;
-                Finish(body, item, point, "scrapmetal");
-                return true;
+                for (int i = 0; i < Specs.Length; i++)
+                {
+                    PlaceableSpec spec = Specs[i];
+                    if (spec.BlockId == 0) continue;
+                    if (world.GetBlockInfo(spec.BlockId) != null) continue;
+                    WorldLog.Once("NoPlaceLimit.Spec." + spec.ItemId,
+                        new MissingFieldException("BlockInfo for placeable block id " + spec.BlockId + " (" + spec.ItemId + ") not found"));
+                }
             }
-            if (id == "climbingrope" && IncludeRope)
+            catch (Exception e)
             {
-                PlaceRope(body, item);
-                return true;
+                WorldLog.Once("NoPlaceLimit.Validate", e);
             }
-            return false;
         }
 
         private static bool PlaceBlock(WorldGeneration world, Vector2 point, ushort block)
@@ -125,7 +162,7 @@ namespace Live.Modules.World
         }
 
         /// <summary>攀爬绳：镜像 b__43_94，只把落点从 5 单位换成光标位置。</summary>
-        private static void PlaceRope(Body body, Item item)
+        private static void PlaceRope(Body body, Item item, float cost)
         {
             Vector2 point = PointAtCursor(body);
             RaycastHit2D down = Physics2D.Linecast(point, point + Vector2.down * 25f, LayerMask.GetMask("Ground"));
@@ -146,7 +183,7 @@ namespace Live.Modules.World
                 child.localScale = (Vector3)new Vector2(1f, Vector2.Distance(point, floor) / 25f);
             }
 
-            item.condition -= RopeCost;
+            item.condition -= cost;
             if (item.condition <= 0f) body.attackCooldown = 0.5f;
             Sound.Play("ropeplace", point, false, true, null, 1f, 1f, false, false);
         }

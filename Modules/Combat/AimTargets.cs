@@ -21,8 +21,8 @@ namespace Live.Modules.Combat
         /// <summary>瞄准点相对 Body 根节点的抬高量：瞄胸口而不是脚底（AIM.md §4.3）。</summary>
         internal const float HeightOffset = 1.1f;
 
-        /// <summary>瞄准点距 Ground 命中点在这么多米以内，就算「目标自己贴着的墙/天花板」，不算遮挡。</summary>
-        private const float LineTolerance = 0.35f;
+        /// <summary>瞄准点距 Ground 命中点在这么多米以内，就算「目标自己贴着的墙/天花板」，不算遮挡。M9：CombatUtil 引用本常量。</summary>
+        internal const float LineTolerance = 0.35f;
 
         private static readonly RaycastHit2D[] HitBuffer = new RaycastHit2D[8];
 

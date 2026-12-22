@@ -178,6 +178,7 @@ namespace Live.Modules.World
         private static bool _catalogReady;
         private static bool _recipeReady;
         private static bool _runMetaBuilt;
+        private static int _itemNamesLanguage = int.MinValue;
         private static readonly Dictionary<string, RunSetting> RunMetaMap = new Dictionary<string, RunSetting>(StringComparer.Ordinal);
         private static readonly Dictionary<string, string> ItemNames = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly Dictionary<string, bool> ContainerCache = new Dictionary<string, bool>(StringComparer.Ordinal);
@@ -801,13 +802,22 @@ namespace Live.Modules.World
         /// </summary>
         internal static void EnsureItemCatalog()
         {
-            if (_catalogReady) return;
+            int language = (int)L.Language;
+            // 语言变了就重建：ItemNames 存的是建库那一刻的显示名（和 ItemDatabase 里的名字），
+            // 只建一次的话换语言后配方页还是旧语言。
+            if (_catalogReady && _itemNamesLanguage == language) return;
             try
             {
                 if (Item.GlobalItems == null || Item.GlobalItems.Count == 0) Item.SetupItems();
                 ItemDatabase.Ensure();
                 _catalogReady = ItemDatabase.CategoryCount > 0;
-                if (_catalogReady && ItemNames.Count == 0) BuildItemNames();
+                if (!_catalogReady) return;
+                if (ItemNames.Count == 0 || _itemNamesLanguage != language)
+                {
+                    ItemNames.Clear();
+                    BuildItemNames();
+                    _itemNamesLanguage = language;
+                }
             }
             catch (Exception e)
             {
@@ -1141,7 +1151,6 @@ namespace Live.Modules.World
         internal static void EnsureRunMeta()
         {
             if (_runMetaBuilt) return;
-            _runMetaBuilt = true;
             try
             {
                 List<RunSetting> settings = RunSettings.settingTypes;
@@ -1152,6 +1161,8 @@ namespace Live.Modules.World
                     if (setting == null || string.IsNullOrEmpty(setting.name) || RunMetaMap.ContainsKey(setting.name)) continue;
                     RunMetaMap[setting.name] = setting;
                 }
+                // 成功拿到表才置位（原先在 try 之前就置 true：一次异常会让运行设置整会话都拿不到名字/范围）。
+                _runMetaBuilt = RunMetaMap.Count > 0;
             }
             catch (Exception e)
             {
@@ -1337,8 +1348,8 @@ namespace Live.Modules.World
         /// </summary>
         internal static void EnsureRecipeTable()
         {
+            EnsureItemCatalog();   // 换语言时先让 ItemNames 跟着重建（配方名来自它）
             if (_recipeReady) return;
-            EnsureItemCatalog();
             try
             {
                 if (Recipes.recipes == null || Recipes.recipes.Count == 0)

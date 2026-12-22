@@ -55,47 +55,24 @@ namespace Live.Modules.Combat
     [HarmonyPatch(typeof(GunScript), "Fire")]
     internal static class NoJamFirePatch
     {
-        private static AccessTools.FieldRef<GunScript, float> _gasTime;
-        private static bool _failed;
-
-        private static AccessTools.FieldRef<GunScript, float> GasTime
-        {
-            get
-            {
-                if (_gasTime == null && !_failed)
-                {
-                    try
-                    {
-                        _gasTime = AccessTools.FieldRefAccess<GunScript, float>("gasTime");
-                    }
-                    catch (Exception e)
-                    {
-                        _failed = true;
-                        CombatLog.Once("NoJam.GasTimeField", e);
-                    }
-                }
-                return _gasTime;
-            }
-        }
-
         [HarmonyPostfix]
         private static void Postfix(GunScript __instance)
         {
             if (!NoJam.Active || __instance == null) return;
             try
             {
+                if (!GunCycle.IsHeldByPlayer(__instance)) return;       // 只修玩家手上的枪（守卫的枪不动）
                 if (__instance.firingMode == GunScript.FiringMode.Pump) return;
                 if (__instance.roundInChamber != GunScript.RoundInChamber.Casing) return;
 
-                AccessTools.FieldRef<GunScript, float> gasTime = GasTime;
-                if (gasTime == null) return;
-
-                gasTime(__instance) = __instance.desiredGasTime;
+                float gas;
+                if (!GunCycle.TryGetGasTime(__instance, out gas)) return;
+                if (!GunCycle.SetGasTime(__instance, __instance.desiredGasTime)) return;
                 __instance.racked = true;
             }
             catch (Exception e)
             {
-                _failed = true;
+                // 运行时异常只记日志：不再把一次瞬时异常当成字段解析失败的永久闩。
                 CombatLog.Once("NoJam.FirePostfix", e);
             }
         }
@@ -115,6 +92,7 @@ namespace Live.Modules.Combat
             if (!NoJam.Active || __instance == null) return;
             try
             {
+                if (!GunCycle.IsHeldByPlayer(__instance)) return;       // L11：与 Repair 同一归属门禁
                 // lastRacked 在 Update 末尾才被同步成 racked，所以这里为 true 说明
                 // 本帧的抛壳块（条件是 !lastRacked && racked）已经跑过并且拒绝了抛壳 —— 正是卡壳残留。
                 // 只清弹壳；枪机还停在开位（racked == true），要靠下一帧的归零块才卸栓，而它要求 roundsInMag > 0。

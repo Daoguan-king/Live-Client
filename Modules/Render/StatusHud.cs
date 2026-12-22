@@ -338,7 +338,12 @@ namespace Live.Modules.Render
             float width = pad * 2f + labelWidth + gap + valueWidth;
             float height = pad * 2f + rowHeight * _rows;
             Rect panel = CurrentRect(width, height);
+            // M25：拖拽走全部事件趟（HandleDrag 依赖 MouseDown 等事件），绘制只在 Repaint 趟。
             HandleDrag(panel);
+
+            Event current = Event.current;
+            if (current != null && current.type != EventType.Repaint) return;
+
             float fade = _fade.Update(panel);
 
             GD.Fill(panel, HudFade.Dim(Theme.WithAlpha(Theme.Background, Mathf.Clamp(Theme.Opacity, 0.55f, 1f)), fade));

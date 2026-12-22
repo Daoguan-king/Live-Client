@@ -64,24 +64,34 @@ namespace Live.Core
         {
             if (_config == null || _modules == null) return;
 
-            ConfigMigrations.LogSchemaUpgrade(_config);
-            // 必须在 Restore 之前：Restore 只读新段，先把旧段的值取出来交给它当 Bind 的默认值，
-            // 新段因此由 Restore 自己创建——两次启动写出的条目顺序 / 注释完全一致。
-            Dictionary<string, Dictionary<string, string>> carried =
-                ConfigMigrations.CollectRenamedValues(_config, ModuleAliases.Renames, IsLiveModuleName);
+            // H5：整批恢复期间关闭 BepInEx 的 SaveOnConfigSet（每次 set 即整文件写盘），末尾只写一次。
+            WithBatchSave(() =>
+            {
+                ConfigMigrations.LogSchemaUpgrade(_config);
+                // 必须在 Restore 之前：Restore 只读新段，先把旧段的值取出来交给它当 Bind 的默认值，
+                // 新段因此由 Restore 自己创建——两次启动写出的条目顺序 / 注释完全一致。
+                Dictionary<string, Dictionary<string, string>> carried =
+                    ConfigMigrations.CollectRenamedValues(_config, ModuleAliases.Renames, IsLiveModuleName);
+                // M4：设置项改 key 时，旧 key 的值只在新 key 缺失时当 Bind 默认值，不覆盖已有新键。
+                Dictionary<string, Dictionary<string, string>> aliases =
+                    ConfigMigrations.CollectSettingAliasDefaults(_config, SettingAliases.Renames);
 
-            IReadOnlyList<ModuleBase> all = _modules.Modules;
-            for (int i = 0; i < all.Count; i++) Restore(all[i], carried);
+                IReadOnlyList<ModuleBase> all = _modules.Modules;
+                for (int i = 0; i < all.Count; i++) Restore(all[i], carried, aliases);
 
-            // 旧段里还有模块已不声明的键（历史设置）：照样搬进新段，旧段保留。
-            ConfigMigrations.BindUnclaimed(_config, carried);
+                // 旧段里还有模块已不声明的键（历史设置）：照样搬进新段，旧段保留。
+                ConfigMigrations.BindUnclaimed(_config, carried);
 
-            // 恢复过程本身不产生待写盘状态。
-            _dirty = false;
+                // 恢复过程本身不产生待写盘状态。
+                _dirty = false;
 
-            // schema 值迁移（如 Ninja 无人机防护默认开）放在恢复之后：
-            // 它经 BoolSetting.Value 触发 Changed → 去抖落盘，不会被上面的 _dirty=false 抹掉。
-            ConfigMigrations.MigrateSchemaValues(_config, _modules);
+                // schema 值迁移（如 Ninja 无人机防护默认开）放在恢复之后：
+                // 它经 BoolSetting.Value 触发 Changed → 去抖落盘，不会被上面的 _dirty=false 抹掉。
+                ConfigMigrations.MigrateSchemaValues(_config, _modules);
+
+                try { _config.Save(); }
+                catch (Exception e) { LivePlugin.Log?.LogError("配置写盘失败: " + e); }
+            });
         }
 
         /// <summary>
@@ -100,13 +110,30 @@ namespace Live.Core
             _dirty = false;
             if (_config == null || _modules == null) return;
 
-            ConfigMigrations.WriteSchema(_config);
+            // H5：WriteSchema + 全部 Persist 的 entry.Value 赋值都在关自动保存期间完成，末尾一次 Save。
+            WithBatchSave(() =>
+            {
+                ConfigMigrations.WriteSchema(_config);
 
-            IReadOnlyList<ModuleBase> all = _modules.Modules;
-            for (int i = 0; i < all.Count; i++) Persist(all[i]);
+                IReadOnlyList<ModuleBase> all = _modules.Modules;
+                for (int i = 0; i < all.Count; i++) Persist(all[i]);
 
-            try { _config.Save(); }
-            catch (Exception e) { LivePlugin.Log?.LogError("配置写盘失败: " + e); }
+                try { _config.Save(); }
+                catch (Exception e) { LivePlugin.Log?.LogError("配置写盘失败: " + e); }
+            });
+        }
+
+        /// <summary>
+        /// H5：临时关闭 BepInEx 的 SaveOnConfigSet（默认 true：每次 entry.Value 赋值都会整文件序列化写盘），
+        /// 无论 action 是否抛异常都在 finally 恢复。显式 _config.Save() 仍正常写盘。
+        /// </summary>
+        internal void WithBatchSave(Action action)
+        {
+            if (_config == null) { action(); return; }
+            bool previous = _config.SaveOnConfigSet;
+            _config.SaveOnConfigSet = false;
+            try { action(); }
+            finally { _config.SaveOnConfigSet = previous; }
         }
 
         internal void Tick()
@@ -134,7 +161,8 @@ namespace Live.Core
         private void OnModuleRegistered(ModuleBase module)
         {
             // 迟到的模块（LoadAll 之后才注册）也必须立刻恢复。
-            Restore(module);
+            // 注册常发生在语言重建的 RegisterAll 循环里：这里同样关自动保存，最终由随后的 LoadAll 统一写一次。
+            WithBatchSave(() => Restore(module, null, null));
         }
 
         private void Hook(ModuleBase module)
@@ -158,14 +186,15 @@ namespace Live.Core
             return false;
         }
 
-        private void Restore(ModuleBase module) => Restore(module, null);
-
         /// <summary>
         /// 恢复一个模块。<paramref name="carried"/>（可空）是改名迁移从旧段取来的值：
         /// 只当 Bind 的默认值用——新段已有键时 BepInEx 保留文件原值，因此不会覆盖，也不会重复写。
         /// 被用掉的键从 carried 里移除，剩下的交给 BindUnclaimed。
+        /// <paramref name="aliasDefaults"/>（可空）是 M4 设置项改 key 迁移取来的旧值：只在新 key
+        /// 不在文件里时当 Bind 的默认值。
         /// </summary>
-        private void Restore(ModuleBase module, Dictionary<string, Dictionary<string, string>> carried)
+        private void Restore(ModuleBase module, Dictionary<string, Dictionary<string, string>> carried,
+            Dictionary<string, Dictionary<string, string>> aliasDefaults)
         {
             if (module == null) return;
             Hook(module);
@@ -173,6 +202,8 @@ namespace Live.Core
             string section = ConfigMigrations.SectionNameOf(module);
             Dictionary<string, string> pending = null;
             if (carried != null) carried.TryGetValue(section, out pending);
+            Dictionary<string, string> aliasMap = null;
+            if (aliasDefaults != null) aliasDefaults.TryGetValue(section, out aliasMap);
 
             try
             {
@@ -188,6 +219,11 @@ namespace Live.Core
                         raw = carriedRaw;
                         pending.Remove(key);
                     }
+                    else if (aliasMap != null && aliasMap.TryGetValue(key, out string aliasRaw))
+                    {
+                        // M4：只在新 key 不在文件里时才会走到这里（CollectSettingAliasDefaults 已判过）。
+                        raw = aliasRaw;
+                    }
                     ConfigEntry<string> entry = _config.Bind(section, key, raw, Describe(setting));
                     setting.Deserialize(DecodeValue(entry.Value));
                 }
@@ -200,7 +236,8 @@ namespace Live.Core
                 }
                 ConfigEntry<string> enabledEntry = _config.Bind(section, EnabledKey, enabledRaw, EnabledDescription);
                 // 直接改模块，绕开 ModuleManager.SetEnabled 的 StateChanged。
-                module.SetEnabled(enabledEntry.Value == "1");
+                // L2：与 BoolSetting 共用同一解析规则（"1" 或 "true"）。
+                module.SetEnabled(BoolSetting.IsTrue(enabledEntry.Value));
             }
             catch (Exception e)
             {
@@ -235,10 +272,11 @@ namespace Live.Core
             }
         }
 
-        private const string EnabledDescription = "模块开关：\"1\" = 启用，\"0\" = 禁用。";
+        private static string EnabledDescription
+            => L.T("模块开关：\"1\" = 启用，\"0\" = 禁用。", "Module switch: \"1\" = enabled, \"0\" = disabled.");
 
         private static string Describe(Setting setting)
-            => setting.GetType().Name + " " + setting.Label + "（以 Serialize() 字符串保存）";
+            => setting.GetType().Name + " " + setting.Label + L.T("（以 Serialize() 字符串保存）", " (stored as Serialize() string)");
 
         private static string KeyOf(string key) => EscapeKey(key);
 
@@ -336,6 +374,30 @@ namespace Live.Core
                 sb.Append('%').Append(((int)c).ToString("X4", CultureInfo.InvariantCulture));
             }
             return sb == null ? raw : sb.ToString();
+        }
+
+        /// <summary>EscapeKey 的逆运算（两半成对放在本类，保证可逆）；非法 % 序列原样保留。</summary>
+        internal static string UnescapeKey(string escaped)
+        {
+            if (string.IsNullOrEmpty(escaped)) return escaped;
+
+            StringBuilder sb = new StringBuilder(escaped.Length);
+            for (int i = 0; i < escaped.Length; i++)
+            {
+                char c = escaped[i];
+                if (c == '%' && i + 4 < escaped.Length
+                    && int.TryParse(escaped.Substring(i + 1, 4), NumberStyles.HexNumber,
+                        CultureInfo.InvariantCulture, out int code))
+                {
+                    sb.Append((char)code);
+                    i += 4;
+                }
+                else
+                {
+                    sb.Append(c);
+                }
+            }
+            return sb.ToString();
         }
     }
 

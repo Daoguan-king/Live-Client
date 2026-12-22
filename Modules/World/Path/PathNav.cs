@@ -208,7 +208,7 @@ namespace Live.Modules.World.Path
         // PathService.Invalidate（PathService.cs:220-224）都是用**同一个** goal 实例重开搜索 ——
         // 起点不重置、_searching 又是 false，
         // 于是「耗时」在每一轮重搜里都停在上一轮的总耗时上（状态已经回到「搜索中」，读数却不动）。
-        // Stop() 又把 Goal 置 null → SearchSeconds = 0。现在改由 PathClock 采样（见文件末尾的 PathClockPatch）：
+        // Stop() 又把 Goal 置 null → SearchSeconds = 0。现在改由 PathClock 采样（PathService.Tick 直接调用 Observe）：
         // 搜索中每帧增长，终态锁存本次总耗时，Stop 后显示上一次终态的总耗时。
         private string _readingLine = "";
         private int _readingKey = int.MinValue;
@@ -244,7 +244,10 @@ namespace Live.Modules.World.Path
             if (PathService.Goal == null) return null;
             if (PathService.Running) return null;
             if (PathService.Result.Cells.Count > 0) return null;
-            return L.K("no_path_see_the_log_summary");
+            string note = L.K("no_path_see_the_log_summary");
+            // M17：Tick 异常退出时把错误一并显示（结果已清空，NoPathNote 会命中）。
+            if (!string.IsNullOrEmpty(PathService.LastError)) note += " · " + PathService.LastError;
+            return note;
         }
 
         private void Go(Page page)
@@ -668,8 +671,8 @@ namespace Live.Modules.World.Path
     }
 
     /// <summary>
-    /// 面板「耗时」的唯一时钟。采样点是 PathService.Tick 的 postfix（PathClockPatch），
-    /// 因此与面板开没开、OnGUI 这一帧跑了几趟无关：搜索中每帧都在走。
+    /// 面板「耗时」的唯一时钟。采样点是 PathService.Tick 的 finally / 早退分支直接调用 Observe（L20 去掉了
+    /// 挂自家 Tick 的 Harmony 间接层），因此与面板开没开、OnGUI 这一帧跑了几趟无关：搜索中每帧都在走。
     ///
     /// 一次新搜索的判据是「目标对象换了」或「Running 由假转真」——第二条必须有：
     /// AutoReplan（Baritone.cs:475-477，PathService.Invalidate 也是同一形态：PathService.cs:220-224）
@@ -731,21 +734,6 @@ namespace Live.Modules.World.Path
                 Elapsed = now - _start;
                 _lastTotal = Elapsed;
             }
-        }
-    }
-
-    /// <summary>
-    /// 耗时采样点：挂在**本程序集自己的** PathService.Tick（Baritone.OnUpdate 每帧调一次，Baritone.cs:408）上，
-    /// 不碰任何游戏方法，也不改游戏行为；模块没启用时 Tick 本来就不会被调用。
-    /// </summary>
-    [HarmonyLib.HarmonyPatch(typeof(PathService), "Tick")]
-    internal static class PathClockPatch
-    {
-        [HarmonyLib.HarmonyPostfix]
-        private static void Postfix()
-        {
-            if (!Baritone.Active) return;
-            PathClock.Observe();
         }
     }
 }

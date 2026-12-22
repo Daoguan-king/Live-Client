@@ -83,6 +83,10 @@ namespace Live.Modules.Render
 
         public override void OnGui()
         {
+            // M25：纯绘制入口，只在 Repaint 趟跑。
+            Event current = Event.current;
+            if (current != null && current.type != EventType.Repaint) return;
+
             try
             {
                 Camera camera = Camera.main;
@@ -249,10 +253,5 @@ namespace Live.Modules.Render
 
     }
 
-    [HarmonyLib.HarmonyPatch(typeof(WorldGeneration), "RegenerateWorld")]
-    internal static class LockHighlightInvalidatePatch
-    {
-        [HarmonyLib.HarmonyPostfix]
-        private static void Postfix() => LockHighlight.Invalidate();
-    }
+    // RegenerateWorld 的失效补丁已并入 Snapshots/RegenerateWorldPatch.cs 的 RenderRegenerateWorldPatch（M30）。
 }

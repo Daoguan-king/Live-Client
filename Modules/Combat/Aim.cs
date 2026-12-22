@@ -158,12 +158,6 @@ namespace Live.Modules.Combat
 
         internal static void ExitGun() => _firing = null;
 
-        /// <summary>
-        /// 旧版门禁的 3m 预算。现在不再用于拦截（门禁 v2 用调用栈判来源），只用于 NoteMuzzle 的取证对比：
-        /// 枪口到 limbs[1] 超过这个距离的枪，旧版一定会把它自己开的枪拒掉。
-        /// </summary>
-        internal const float LegacyMuzzleRange = 3f;
-
         /// <summary>让下一枪重新取样：缓存节拍归 SnapshotScheduler，这里只把它的时钟拨回去。</summary>
         internal static void Invalidate() => EntityCache.Invalidate();
 
@@ -177,10 +171,10 @@ namespace Live.Modules.Combat
         }
 
         /// <summary>
-        /// 每类枪（弹种）首次开火时打一条门禁取证：弹丸数 / 散布 / 枪口到 limbs[1] 的实测距离，
-        /// 并标注旧版 3m 几何门禁会不会拒掉这一枪。三类各一条，之后不再刷。
+        /// 每类枪（弹种）首次开火时打一条门禁取证：弹丸数 / 散布 / 枪口到 limbs[1] 的实测距离。三类各一条，之后不再刷。
         /// 为什么用 ammoType 做键：GunScript::Fire 对 pistol/rifle/shotgun 走的是同一条 IL（无 ammoType 分支），
         /// 三者的差别只有 barrel 位置、shotsPerFire、verticalSpread，所以「每弹种一条」正好覆盖三类枪。
+        /// （L9：旧版 3m 几何门禁已删除，不再打印依赖 LegacyMuzzleRange 死常量的对照文案。）
         /// </summary>
         internal static void NoteMuzzle(FireInfo info)
         {
@@ -196,17 +190,11 @@ namespace Live.Modules.Combat
             if (player != null && player.limbs != null && player.limbs.Length > 1 && player.limbs[1] != null)
                 hand = Vector2.Distance(info.pos, player.limbs[1].transform.position);
 
-            string legacy = hand < 0f
-                ? L.K("aim_legacy_gate_unmeasurable")
-                : hand > LegacyMuzzleRange
-                    ? L.K("aim_legacy_3_m_muzzle_to_hand_gate_would_reject_this_shot")
-                    : L.K("aim_legacy_3_m_gate_would_pass");
-
             LogOnce(key,
                 L.K("aim_aim_gate") + ": ammo=" + gun.ammoType +
                 " " + L.K("aim_pellets") + "=" + gun.shotsPerFire +
                 " " + L.K("aim_spread") + "=" + gun.verticalSpread.ToString("0.###") +
-                " " + L.K("aim_muzzle_limbs_1") + "=" + hand.ToString("0.00") + "m (" + legacy + ")");
+                " " + L.K("aim_muzzle_limbs_1") + "=" + (hand < 0f ? "?" : hand.ToString("0.00") + "m"));
         }
 
         /// <summary>把 info.dir 指向 point。</summary>
@@ -255,6 +243,8 @@ namespace Live.Modules.Combat
         {
             if (!Aim.Active) return;
             if (info == null) return;
+            // L10：KillAura / AutoBreak 正在发起这一枪（pending 非空）时不必再算一遍 PickPoint，方向由它们的补丁改写。
+            if (CombatUtil.HasPending) return;
 
             try
             {

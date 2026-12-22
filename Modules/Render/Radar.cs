@@ -113,7 +113,12 @@ namespace Live.Modules.Render
             // 点与箭头随尺寸温和放大（sqrt 曲线），避免大雷达里 1px 点被稀释成噪声。
             float zoom = Mathf.Clamp(Mathf.Sqrt(logical / SizeBase), 1f, 2.2f);
             Rect rect = CurrentRect(size);
+            // M25：HandleDrag 必须在所有事件趟处理（拖拽依赖 MouseDown/MouseUp），所以放在 Repaint 门控之前。
             HandleDrag(rect);
+
+            Event current = Event.current;
+            if (current != null && current.type != EventType.Repaint) return;
+
             float fade = _fade.Update(rect);
 
             GD.Fill(rect, HudFade.Dim(Theme.WithAlpha(Theme.Background, Theme.Opacity), fade));
@@ -139,9 +144,11 @@ namespace Live.Modules.Render
             }
             if (_traps.Value) Plot(EntityCache.Traps, _trapColor.Value, rect, center, origin, scale, range, zoom, fade);
             if (_containers.Value) Plot(EntityCache.Containers, _containerColor.Value, rect, center, origin, scale, range, zoom, fade);
-            if (_players.Value) DrawArrow(center, player.isRight, HudFade.Dim(_playerColor.Value, fade), zoom);
 
-            DrawArrow(center, player.isRight, HudFade.Dim(Theme.WithAlpha(Theme.Text, 1f), fade), zoom);
+            // M26：旧实现在下面无条件再画一条白色箭头，几何与着色箭头完全相同，把它整条盖住 ⇒「玩家（本体）」开关
+            // 形同虚设。合成一条：开着用玩家色，关着画默认白色（保持默认外观不变）。
+            Color arrowColor = _players.Value ? _playerColor.Value : Theme.WithAlpha(Theme.Text, 1f);
+            DrawArrow(center, player.isRight, HudFade.Dim(arrowColor, fade), zoom);
         }
 
         /// <summary>
@@ -178,10 +185,8 @@ namespace Live.Modules.Render
                 float distSqr = dx * dx + dz * dz;
                 if (distSqr > rangeSqr) continue;
 
-                float angle = Mathf.Atan2(dz, dx);
-                float radius = Mathf.Sqrt(distSqr) * scale;
-
-                Vector2 screen = new Vector2(center.x + Mathf.Cos(angle) * radius, center.y - Mathf.Sin(angle) * radius);
+                // M26 顺带：Atan2 + Cos/Sin + Sqrt 恒等于 center + (dx, -dz) * scale，去掉冗余三角运算。
+                Vector2 screen = new Vector2(center.x + dx * scale, center.y - dz * scale);
                 if (!rect.Contains(screen)) continue;
 
                 GD.Fill(new Rect(screen.x - dotHalf, screen.y - dotHalf, dot, dot), HudFade.Dim(color, fade));

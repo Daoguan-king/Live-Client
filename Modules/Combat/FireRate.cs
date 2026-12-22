@@ -59,24 +59,28 @@ namespace Live.Modules.Combat
     [HarmonyPatch(typeof(GunScript), "Fire")]
     internal static class CustomFireRatePatch
     {
-        private static GunScript _gun;
-        private static float _desired;
-        private static bool _saved;
+        private struct Saved
+        {
+            public GunScript Gun;
+            public float Desired;
+            public bool Applied;
+        }
 
         [HarmonyPrefix]
-        private static bool Prefix(GunScript __instance)
+        private static void Prefix(GunScript __instance, out Saved __state)
         {
-            if (!CustomFireRate.Active) return true;
+            __state = new Saved();
+            if (!CustomFireRate.Active || __instance == null) return;
             float mult = CustomFireRate.Multiplier;
-            if (mult <= 1.0001f) return true;
+            if (mult <= 1.0001f) return;
             try
             {
-                _gun = __instance;
-                _desired = __instance.desiredGasTime;
-                _saved = true;
+                __state.Gun = __instance;
+                __state.Desired = __instance.desiredGasTime;
+                __state.Applied = true;
 
                 // 至少留 1.25 帧：缩到一帧以内的话 Fire 写完 gasTime，同一帧 Update 的归零块就会把它打成负值。
-                float scaled = _desired / mult;
+                float scaled = __state.Desired / mult;
                 float floor = Time.deltaTime * 1.25f;
                 if (scaled < floor) scaled = floor;
                 __instance.desiredGasTime = scaled;
@@ -85,20 +89,15 @@ namespace Live.Modules.Combat
             {
                 CombatLog.Once("CustomFireRate.Prefix", e);
             }
-            return true;
         }
 
         [HarmonyFinalizer]
-        private static void Finalizer(Exception __exception)
+        private static void Finalizer(Saved __state, Exception __exception)
         {
-            if (!_saved) return;
-            _saved = false;
-            GunScript gun = _gun;
-            _gun = null;
-            if (gun == null) return;
+            if (!__state.Applied || __state.Gun == null) return;
             try
             {
-                gun.desiredGasTime = _desired;
+                __state.Gun.desiredGasTime = __state.Desired;
             }
             catch (Exception e)
             {

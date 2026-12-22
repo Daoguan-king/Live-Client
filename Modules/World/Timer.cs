@@ -100,7 +100,9 @@ namespace Live.Modules.World
                 {
                     // 可接管状态下无条件还原基准值；不可接管（过场/生成/死亡等）时只在当前值仍是
                     // 我们最后写入的目标值时才还原，避免冲掉游戏自己写进去的值。暂停中（游戏持有 0）不写。
-                    if (CanControl() || Mathf.Approximately(Time.timeScale, _lastApplied))
+                    // L13：冻结（_lastApplied == 0）时不可拿「当前值 == 0」当证据 —— 过场/暂停也会写 0。
+                    // 只有目标值 > 0 才允许按「仍是我们的值」在不可接管状态下还原。
+                    if (CanControl() || (_lastApplied > 0f && Mathf.Approximately(Time.timeScale, _lastApplied)))
                         Time.timeScale = _baseScale;
                 }
             }
@@ -184,7 +186,10 @@ namespace Live.Modules.World
 
         /// <summary>
         /// 暂时或永久失去接管条件：
-        ///   · 暂停/过场/死亡/生成世界 → 游戏自己接管 timeScale，什么都不写；
+        ///   · 暂停/过场/死亡 → 游戏自己接管 timeScale，什么都不写；
+        ///   · 世界生成中（H9）：生成协程/看门狗走的是缩放时间，冻结时 timeScale 留在 0 会让它们永久停摆。
+        ///     若当前值仍是我们最后写入的目标值，就写回基准值并置 _applied=false —— 生成以正常速度进行，
+        ///     结束后 Apply 重新接管（_captured 保留，基准值不重采）。
         ///   · 世界已不在（回主菜单/重载场景）且当前值仍是我们的目标值 → 还原基准值，防止把流速泄漏到菜单。
         /// </summary>
         private void HandleLossOfControl()
@@ -192,7 +197,15 @@ namespace Live.Modules.World
             if (!_applied || !_captured) return;
             if (PauseHandler.paused) return;
             WorldGeneration world = WorldGeneration.world;
-            if (world != null && world.worldExists) return;
+            if (world != null && world.worldExists)
+            {
+                if (world.generatingWorld && Mathf.Approximately(Time.timeScale, _lastApplied))
+                {
+                    Time.timeScale = _baseScale;
+                    _applied = false;
+                }
+                return;
+            }
             if (Mathf.Approximately(Time.timeScale, _lastApplied))
             {
                 Time.timeScale = _baseScale;

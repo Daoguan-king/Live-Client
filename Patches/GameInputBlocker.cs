@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using BepInEx.Logging;
+using Live.Core;
 using UnityEngine;
 
 namespace Live.Patches
@@ -14,13 +15,13 @@ namespace Live.Patches
     ///
     /// 职责：
     ///   1. 状态切换时停用/精确恢复 EventSystem.current（纯反射，不新增 UnityEngine.UI 引用）；
-    ///   2. 鼠标按住期间被阻断造成的“丢帧释放”在恢复时回放，避免卡在拖拽/抓握态；
+    ///   2. 鼠标按住期间被阻断造成的“丢帧释放”在恢复时清理，避免卡在拖拽/抓握态：
+    ///      物品拖拽只清引用不回放世界侧松手（M6，避免把物品丢到世界），小游戏抓握仍调 ForceUngrab；
     ///   3. 命中日志（Debug，每个阻断周期每种命中一次）+ 异常一次性日志（Error）。
     /// </summary>
     public static class GameInputBlocker
     {
         private const string EventSystemTypeName = "UnityEngine.EventSystems.EventSystem, UnityEngine.UI";
-        private const string RaycastResultTypeName = "UnityEngine.EventSystems.RaycastResult, UnityEngine.UI";
         private const string Prefix = "[输入阻断] ";
 
         private static bool _blocked;
@@ -28,23 +29,27 @@ namespace Live.Patches
         /// <summary>每种命中在每个阻断周期只记一次，避免 Debug 刷屏。</summary>
         private static readonly HashSet<string> Hits = new HashSet<string>();
 
-        /// <summary>同一故障终身只记一次日志。</summary>
-        private static readonly HashSet<string> LoggedErrors = new HashSet<string>();
+        /// <summary>H11：改用 ModuleLog（首次 Error、之后每 100 次或 60s 一条计数 Warn；Plugin 统一 ResetAll）。</summary>
+        private static readonly ModuleLog Log = new ModuleLog(Prefix.Trim());
 
         // ── EventSystem 反射缓存 ──
         private static Type _eventSystemType;
         private static PropertyInfo _eventSystemCurrent;
         private static PropertyInfo _behaviourEnabled;
-        private static object _disabledInstance;
-        private static bool _savedEnabled;
-        private static bool _hasSavedEnabled;
+
+        /// <summary>L3：阻断期间可能切换多个 EventSystem 实例——每个被我们停用的实例都记下原状态，恢复时逐个还原。</summary>
+        private struct DisabledEventSystem
+        {
+            public object Instance;
+            public bool SavedEnabled;
+        }
+
+        private static readonly List<DisabledEventSystem> DisabledEventSystems = new List<DisabledEventSystem>();
 
         // ── 拖拽回放所需的反射缓存 ──
-        private static Type _raycastListType;
         private static object _camera;
         private static object _minigame;
         private static FieldInfo _dragItemField;
-        private static MethodInfo _releaseDraggingMethod;
         private static MethodInfo _forceUngrabMethod;
 
         private static InputBlockerDriver _driver;
@@ -93,17 +98,16 @@ namespace Live.Patches
                 object current = _eventSystemCurrent.GetValue(null, null);
                 if (ReferenceEquals(current, null)) return;
 
-                if (ReferenceEquals(current, _disabledInstance))
+                for (int i = 0; i < DisabledEventSystems.Count; i++)
                 {
+                    if (!ReferenceEquals(DisabledEventSystems[i].Instance, current)) continue;
                     // 已由我们停用；若被游戏重新启用则再次停用（保持“打开期间始终失效”）。
                     if (ReadEnabled(current)) WriteEnabled(current, false);
                     return;
                 }
 
-                // 首次，或场景重建后出现了新的 EventSystem 实例。
-                _savedEnabled = ReadEnabled(current);
-                _hasSavedEnabled = true;
-                _disabledInstance = current;
+                // 首次，或场景重建后出现了新的 EventSystem 实例：逐个记录，旧实例状态不丢（L3）。
+                DisabledEventSystems.Add(new DisabledEventSystem { Instance = current, SavedEnabled = ReadEnabled(current) });
                 WriteEnabled(current, false);
                 Hit("EventSystem.current.enabled=false");
             }
@@ -114,17 +118,16 @@ namespace Live.Patches
         {
             try
             {
-                object instance = _disabledInstance;
-                _disabledInstance = null;
-                bool restoreTo = _hasSavedEnabled ? _savedEnabled : true;
-                _hasSavedEnabled = false;
-
-                if (ReferenceEquals(instance, null)) return;
-                if (!IsAlive(instance)) return; // 实例已被销毁/替换：新实例本来就是启用状态
-
-                WriteEnabled(instance, restoreTo);
+                for (int i = 0; i < DisabledEventSystems.Count; i++)
+                {
+                    DisabledEventSystem record = DisabledEventSystems[i];
+                    if (ReferenceEquals(record.Instance, null)) continue;
+                    if (!IsAlive(record.Instance)) continue; // 实例已被销毁/替换：新实例本来就是启用状态
+                    WriteEnabled(record.Instance, record.SavedEnabled);
+                }
             }
             catch (Exception e) { LogErrorOnce("restore", e); }
+            finally { DisabledEventSystems.Clear(); }
         }
 
         private static bool ResolveEventSystem()
@@ -154,7 +157,7 @@ namespace Live.Patches
         /// <summary>
         /// 阻断期间游戏读不到鼠标抬起，真实手势状态会停滞。恢复时：
         ///   · 鼠标仍按住 → 抬起事件尚未发生，游戏状态自洽，不干预；
-        ///   · 鼠标已松开 → 释放事件被吞掉，回放游戏自己的释放路径。
+        ///   · 鼠标已松开 → 释放事件被吞掉：物品拖拽只清引用（M6），小游戏抓握回放 ForceUngrab。
         /// </summary>
         private static void ReleaseStaleGestures()
         {
@@ -179,19 +182,17 @@ namespace Live.Patches
 
             if (ReferenceEquals(_dragItemField.GetValue(camera), null)) return; // 未处于拖拽态
 
-            if (_releaseDraggingMethod == null)
-                _releaseDraggingMethod = camera.GetType().GetMethod("HandleReleaseDragging", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            if (_releaseDraggingMethod == null) { ClearDragReference(camera); return; }
-
-            // 传空射线列表 = “不在任何 UI 之上”，与原版松开鼠标时的世界侧落点一致。
-            _releaseDraggingMethod.Invoke(camera, new object[] { NewRaycastList() });
-            Hit("PlayerCamera.HandleReleaseDragging(replay)");
+            // M6：GUI 期间松手时玩家是在界面上松手，不是在世界坐标丢下。AsmScan 取证
+            // PlayerCamera.HandleReleaseDragging(uiCasts) 在 uiCasts 为空时会走 TryPerformWorldActions()，
+            // 原实现用空射线列表回放 = 把背包物品丢到世界/实体身上。默认改为只清拖拽引用，不触发世界侧动作。
+            ClearDragReference(camera, "GUI 期间松手：只清理拖拽引用，不回放世界侧松手");
+            Hit("PlayerCamera.dragItem(cleared)");
         }
 
-        /// <summary>兜底：无法回放时至少清掉拖拽引用并隐藏拖拽图标，避免幽灵拖拽。</summary>
-        private static void ClearDragReference(object camera)
+        /// <summary>清掉拖拽引用并隐藏拖拽图标，避免幽灵拖拽；不调用游戏的世界侧松手动作。</summary>
+        private static void ClearDragReference(object camera, string reason)
         {
-            LogErrorOnce("release-replay", new MissingMethodException("PlayerCamera.HandleReleaseDragging 不存在，改为清理拖拽引用"));
+            LogInfo(Prefix + reason);
             _dragItemField.SetValue(camera, null);
             HideMember(camera, "dragImage");
             HideMember(camera, "playerDragIndicator");
@@ -223,17 +224,6 @@ namespace Live.Patches
                 if (enabled != null) enabled.SetValue(component, false, null);
             }
             catch (Exception e) { LogErrorOnce("hide:" + fieldName, e); }
-        }
-
-        private static object NewRaycastList()
-        {
-            if (_raycastListType == null)
-            {
-                Type raycastResult = FindType(RaycastResultTypeName);
-                if (raycastResult == null) throw new MissingMemberException("未找到 UnityEngine.EventSystems.RaycastResult 类型");
-                _raycastListType = typeof(List<>).MakeGenericType(raycastResult);
-            }
-            return Activator.CreateInstance(_raycastListType);
         }
 
         // ───────────────────── patch 侧入口 ─────────────────────
@@ -316,10 +306,9 @@ namespace Live.Patches
         {
             try
             {
-                ManualLogSource log = LivePlugin.Log;
-                if (log == null) return;
-                if (!LoggedErrors.Add(key)) return;
-                log.LogError(Prefix + key + " 失败: " + exception);
+                if (LivePlugin.Log == null) return;
+                // H11：常量 key 拼上异常类型与消息——同一位置的不同故障各自留下首条 Error，不再互相遮蔽。
+                Log.Once(key + " 失败 [" + exception.GetType().Name + ": " + exception.Message + "]", exception);
             }
             catch { /* 忽略 */ }
         }

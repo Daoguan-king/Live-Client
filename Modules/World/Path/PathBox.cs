@@ -36,11 +36,19 @@ namespace Live.Modules.World.Path
             return new PlayerBox { Width = orig.x, Height = orig.y, CrouchHeight = orig.y * 0.5f };
         }
 
+        /// <summary>M19：健康检查用 —— origColSize 反射句柄是否解析成功。</summary>
+        internal static bool OrigColSizeResolved => OrigColSizeField != null;
+
         private static FieldInfo Resolve()
         {
             try
             {
-                return AccessTools.Field(typeof(Body), "origColSize");
+                FieldInfo field = AccessTools.Field(typeof(Body), "origColSize");
+                // M19：AccessTools.Field 找不到返回 null 不抛 —— 显式记一次，别让 Once 永不触发。
+                if (field == null)
+                    WorldLog.Once("PathBox.Resolve",
+                        new MissingFieldException("Body.origColSize not found (game update?); reconstructing player box from col.size"));
+                return field;
             }
             catch (Exception e)
             {
@@ -90,7 +98,7 @@ namespace Live.Modules.World.Path
     ///   1) RegenerateWorld 的 Postfix —— 重生成走的是**同一个** WorldGeneration 实例（它是实例方法），
     ///      实例比对抓不到，必须在这里补；
     ///   2) SetBlock 的 Postfix —— 拆/放一个方块只影响被改格的 3×3 邻域，精确丢 9 条比整表清空便宜得多。
-    /// 第三个入口是公开的 GamePathWorld.Invalidate()，由调用方在世界重生成后主动调。
+    /// 第三个入口是 PathService.Invalidate()（内部先调 GamePathWorld.Invalidate() 再作废当前搜索，M18）。
     /// </summary>
     [HarmonyPatch(typeof(WorldGeneration))]
     internal static class GamePathWorldPatches
@@ -101,7 +109,9 @@ namespace Live.Modules.World.Path
         {
             try
             {
-                GamePathWorld.Invalidate();
+                // M18：走 PathService.Invalidate() —— 它先作废 GamePathWorld 缓存，再丢弃进行中的 A* 并清 Result，
+                // 下次 Tick 用同一 Goal 重开（此前直接调 GamePathWorld.Invalidate()，旧搜索会继续搜到终态）。
+                PathService.Invalidate();
             }
             catch (Exception e)
             {

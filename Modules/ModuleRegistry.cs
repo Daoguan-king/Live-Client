@@ -15,15 +15,36 @@ namespace Live.Modules
             Assembly asm = typeof(ModuleRegistry).Assembly;
             Type[] types;
             try { types = asm.GetTypes(); }
-            catch (ReflectionTypeLoadException e) { types = e.Types; }
+            catch (ReflectionTypeLoadException e)
+            {
+                types = e.Types;
+                // L32：类型加载失败必须逐条留痕（此前 LoaderExceptions 被整个吞掉）。
+                Exception[] loaderErrors = e.LoaderExceptions;
+                bool any = false;
+                if (loaderErrors != null)
+                {
+                    for (int i = 0; i < loaderErrors.Length; i++)
+                    {
+                        Exception loader = loaderErrors[i];
+                        if (loader == null) continue;
+                        any = true;
+                        LivePlugin.Log?.LogWarning("[ModuleRegistry] 类型加载失败（" + loader.GetType().Name + "）: " + loader.Message);
+                    }
+                }
+                if (!any)
+                    LivePlugin.Log?.LogWarning("[ModuleRegistry] GetTypes 部分类型加载失败，但 LoaderExceptions 为空");
+            }
 
             foreach (Type type in types)
             {
                 if (type == null || type.IsAbstract || !typeof(ModuleBase).IsAssignableFrom(type)) continue;
-                if (type.GetConstructor(Type.EmptyTypes) == null) continue;
+                // L32：同时接受非 public 的无参构造（内部/嵌套模块）。
+                ConstructorInfo ctor = type.GetConstructor(
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+                if (ctor == null) continue;
                 try
                 {
-                    manager.Register((ModuleBase)Activator.CreateInstance(type));
+                    manager.Register((ModuleBase)ctor.Invoke(null));
                 }
                 catch (Exception ex)
                 {

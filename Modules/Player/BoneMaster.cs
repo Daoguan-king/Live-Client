@@ -30,6 +30,7 @@ namespace Live.Modules.Player
     internal static class BoneMasterPatch
     {
         private static FieldInfo _limb;
+        private static bool _missingLogged;
 
         [HarmonyPrefix]
         private static bool Prefix(DislocationMinigame __instance)
@@ -40,7 +41,18 @@ namespace Live.Modules.Player
                 if (__instance == null) return true;
                 if (_limb == null) _limb = AccessTools.Field(typeof(DislocationMinigame), "limb");
                 Limb limb = _limb != null ? _limb.GetValue(__instance) as Limb : null;
-                if (limb != null && limb.dislocated) limb.UnDislocate();
+                // M34：反射失败（limb == null）时不要结束小游戏、不要跳过原 Update——照 ShardMaster 放行原逻辑，
+                // 否则开着正骨大师反而永远无法正骨。
+                if (limb == null)
+                {
+                    if (!_missingLogged)
+                    {
+                        _missingLogged = true;
+                        PlayerLog.Info("BoneMaster: DislocationMinigame.limb 未取到，放行原 Update（正骨加速不生效）");
+                    }
+                    return true;
+                }
+                if (limb.dislocated) limb.UnDislocate();
                 if (MinigameBase.main != null) MinigameBase.main.EndMinigame();
                 return false;
             }

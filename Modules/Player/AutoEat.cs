@@ -136,6 +136,7 @@ namespace Live.Modules.Player
             {
                 Body body = PlayerUtil.PlayerBody;
                 if (body == null) return;
+                if (!body.alive) return;      // L29：尸体不再按阈值喂食消耗背包
 
                 bool hungry = body.hunger < HungerThreshold;
                 bool thirsty = body.thirst < ThirstThreshold;

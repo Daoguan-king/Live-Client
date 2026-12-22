@@ -67,6 +67,8 @@ namespace Live.Modules.Player
                 Body body = PlayerUtil.PlayerBody;
                 if (body == null || !PlayerUtil.IsPlayer(body)) return;
                 if (body != Bound) return;
+                if (!body.alive) return;                       // M36：死亡不写回
+                if (Mathf.Abs(body.temperature - Temperature.Target) > 0.001f) return;   // 当前值已不是我们钉的值，不覆盖
                 body.temperature = Saved;
             }
             catch (Exception e)
@@ -86,6 +88,7 @@ namespace Live.Modules.Player
             try
             {
                 if (!PlayerUtil.IsPlayer(__instance)) return;
+                if (!__instance.alive) return;                 // M36：尸体不钉值
                 if (!Temperature.Captured || Temperature.Bound != __instance)
                 {
                     Temperature.Captured = true;

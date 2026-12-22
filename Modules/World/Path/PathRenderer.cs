@@ -152,6 +152,11 @@ namespace Live.Modules.World.Path
 
         public void Draw()
         {
+            // H12：本元素只画不读输入 —— 非 Repaint 趟直接返回，
+            // 避免每帧多趟（Layout/输入事件）全量重投影 + 数万 GUI 图元。
+            Event evt = Event.current;
+            if (evt != null && evt.type != EventType.Repaint) return;
+
             Camera cam = Camera.main;
             if (cam == null) return;
 
@@ -220,10 +225,12 @@ namespace Live.Modules.World.Path
             //     （旧实现按 i-1/i 成对判定，一个坏点就吃掉它两侧两条段，且后续仍从原下标继续，视觉上就是断口）；
             //   · 断口超过 BridgeMaxCells 格就不再接：那说明整片都投影不出来，硬接等于替算法编一条路。
             int last = -1;
-            for (int i = startIndex; i < count; i++)
+            // H12：预览态折线每 2 格取 1 点（GUI 图元减半），终态仍逐格。
+            int stride = preview ? 2 : 1;
+            for (int i = startIndex; i < count; i += stride)
             {
                 if (!_ok[i]) continue;
-                if (last >= 0 && i - last <= BridgeMaxCells)
+                if (last >= 0 && i - last <= BridgeMaxCells * stride)
                 {
                     if (partial) DrawDashed(_screen[last], _screen[i], width, color, scale);
                     else DrawSegment(_screen[last], _screen[i], width, color);
@@ -231,7 +238,16 @@ namespace Live.Modules.World.Path
                 last = i;
             }
 
-            if (_look.ShowNodes) DrawNodes(count, scale);
+            // 采样跳过了末点：补一段到终点，预览折线仍指到搜索前沿。
+            if (stride > 1 && last >= 0 && last != count - 1 && _ok[count - 1]
+                && count - 1 - last <= BridgeMaxCells * stride)
+            {
+                if (partial) DrawDashed(_screen[last], _screen[count - 1], width, color, scale);
+                else DrawSegment(_screen[last], _screen[count - 1], width, color);
+            }
+
+            // H12：预览态跳过节点逐格绘制（搜索期已有预览折线 + 橙色挖框，节点是额外数千图元）。
+            if (_look.ShowNodes && !preview) DrawNodes(count, scale);
 
             EnsureMarks(result);
             DrawMarks(count, scale);
@@ -551,7 +567,8 @@ namespace Live.Modules.World.Path
             Vector2 dir = delta / len;
 
             // 一段最多 DashLimit 节：极长的屏幕段按比例放大节拍，画出来仍是虚线，但绘制次数有硬上界。
-            const int DashLimit = 128;
+            // H12：从 128 降到 32（每节一次旋转+Fill，预览/部分路径长段时这是主要 GUI 开销）。
+            const int DashLimit = 32;
             if (len / (dash + gap) > DashLimit)
             {
                 float step = len / DashLimit;

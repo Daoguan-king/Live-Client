@@ -19,7 +19,7 @@ namespace Live.Modules.World
     ///     主菜单场景名 "PreGen" 的唯一来源就是这里（不另猜别的场景名）。
     ///   · SaveSystem::SaveGame 是同步方法，单存档槽 Application.persistentDataPath + "\save.sv"（Zip → File.WriteAllBytes），
     ///     整段在一帧内完成，玩家输入插不进来，因此不需要锁输入/改 timeScale；
-    ///     也刻意不动 GameInputBlocker.Blocked —— 它被 Plugin.SyncInputLock() 每帧写死为 ClickGui.Visible（Plugin.cs:85），模块改会被覆盖。
+    ///     也刻意不动 GameInputBlocker.Blocked —— 它被 Plugin.SyncInputLock() 每帧写死为 ClickGui.Visible，模块改会被覆盖。
     ///   · 失败必须显式提示：SaveSystem::get_body 是 PlayerCamera.main.body（main 为空即 NullReferenceException），
     ///     写文件还会抛 IO 异常，所以 SaveGame / ToMainMenu 各自 try/catch + Notifications。
     /// </summary>

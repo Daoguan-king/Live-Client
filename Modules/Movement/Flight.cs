@@ -80,7 +80,8 @@ namespace Live.Modules.Movement
             _points.Clear();
             try
             {
-                SetGravityScale(AntiGravity.Active ? 0f : 1f);
+                // M7：不再绕过 AntiGravity 记录的原始值硬写；由它按当前目标决定写回值。
+                AntiGravity.OnFlightStopped();
             }
             catch (Exception e)
             {
@@ -104,6 +105,8 @@ namespace Live.Modules.Movement
 
         public override void OnGui()
         {
+            // L7：纯绘制，只在 Repaint 趟投影与画线段（输入事件趟跳过）。
+            if (Event.current != null && Event.current.type != EventType.Repaint) return;
             if (!_trail.Value || _points.Count < 2) return;
             try
             {
@@ -223,6 +226,7 @@ namespace Live.Modules.Movement
                 if (rb == null) return;
                 float h = (MovementUtil.KeyHeld("right") ? 1f : 0f) - (MovementUtil.KeyHeld("left") ? 1f : 0f);
                 float v = (MovementUtil.KeyHeld("up") ? 1f : 0f) - (MovementUtil.KeyHeld("down") ? 1f : 0f);
+                if (!GravityArbiter.Claim(GravityOwner.Flight)) return;
                 rb.gravityScale = 0f;
                 rb.velocity = new Vector2(h * Flight.HorizontalSpeed, v * Flight.VerticalSpeed);
             }

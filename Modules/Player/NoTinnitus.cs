@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using HarmonyLib;
 using UnityEngine;
 
@@ -116,13 +117,40 @@ namespace Live.Modules.Player
     }
 
     /// <summary>吞掉耳鸣音效。三个播放点都走 Sound::Play(String, ...)，只拦这一个字符串，其它音效放行。</summary>
-    [HarmonyPatch(typeof(Sound), "Play", new[]
-    {
-        typeof(string), typeof(Vector2), typeof(bool), typeof(bool), typeof(Transform),
-        typeof(float), typeof(float), typeof(bool), typeof(bool)
-    })]
+    [HarmonyPatch]
     internal static class NoTinnitusSoundPatch
     {
+        /// <summary>
+        /// L26：按形状选重载（静态、名为 Play、首参 string、次参 Vector2），不再硬绑 9 元签名；
+        /// 形状没命中时退回旧的 9 元签名查找（找不到仍由 Harmony 记录挂载失败，行为与旧版一致）。
+        /// </summary>
+        [HarmonyTargetMethod]
+        private static MethodBase TargetMethod()
+        {
+            try
+            {
+                MethodInfo shaped = AccessTools.FirstMethod(typeof(Sound), m =>
+                {
+                    if (!m.IsStatic || m.Name != "Play") return false;
+                    ParameterInfo[] ps = m.GetParameters();
+                    return ps.Length >= 2
+                        && ps[0].ParameterType == typeof(string)
+                        && ps[1].ParameterType == typeof(Vector2);
+                });
+                if (shaped != null) return shaped;
+            }
+            catch (Exception e)
+            {
+                PlayerLog.Once("NoTinnitus.SoundTarget", e);
+            }
+            PlayerLog.Info("NoTinnitus: Sound::Play(string, Vector2, ...) 未找到，尝试旧签名");
+            return AccessTools.Method(typeof(Sound), "Play", new[]
+            {
+                typeof(string), typeof(Vector2), typeof(bool), typeof(bool), typeof(Transform),
+                typeof(float), typeof(float), typeof(bool), typeof(bool)
+            });
+        }
+
         [HarmonyPrefix]
         private static bool Prefix(ref string __0)
         {

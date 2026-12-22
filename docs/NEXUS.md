@@ -38,6 +38,9 @@ Config lives in `BepInEx/config/com.live.casualties.cfg`; language tables can be
 - **UI polish**: scrollbars share `Theme.ScrollBarWidth` (5 px at 1x, 8 px grab band, click-the-track-to-page, drag via `Input` polling); notifications auto-wrap (byte-width-limited to 320 px, dynamic height, 6-line ellipsis).
 - **Terraform extra**: brush preview fixed; paint blocks **or** fluids (7 liquids, right-click erase writes 0, `freeze_fluid` freezes fluid simulation); Ninja now hides you from cryo drones (the drone's `Open` is swallowed; `drone`/`follow` default on, `safe` removed).
 - **Fixes**: sliders and drags now poll `Input.GetMouseButton(0)` / `Input.mousePosition` instead of relying on unreliable `MouseDrag`/`MouseUp` events; Macro module picker shows localized names sorted by display name.
+- **Music window hotkey**: new `window_key` setting (lang key `music_window_key`) toggles the MusicWindow from anywhere; ignored while rebinding / editing text / during the first-run notice, skipped with one log line if it collides with the module toggle key, and swallows Space/Esc on the opening frame.
+- **Macro delete is undoable**: a removed rule is marked pending (not yet written) and can be restored with Undo remove (`customrules_undo_remove` / `customrules_removed_pending` / `customrules_undo_done`); `custom.json` is written atomically with deferred load and 5 s retry.
+- **Audit round 2 (same 1.4.0 build)**: data safety (atomic tmp + `File.Replace` saves, read-back verify, guarded fragile-creature restore, per-slot caches), core (Faulted vs user intent `Running = Enabled && !Faulted`, batched config save, `ReflectionTypeLoadException` diagnostics, enum text+index persistence), reflection fail-loud/retry families, performance (Repaint gating on 7 render modules, single BuildingEntity scan per tick, 300-hit Search cap and more), and correctness fixes (Timer freeze across layer skip, `GravityArbiter`, alive gates, VisionMask unification, music auto-skip on failure). Language keys: 1126 (zh/en).
 ## 1.3.0 highlights
 
 - **New categories**: Medical (7 modules moved/added) and Macro.
@@ -62,6 +65,7 @@ Config lives in `BepInEx/config/com.live.casualties.cfg`; language tables can be
 - Save Editor only works from the **main menu** (the game deletes `save.sv` once a run starts).
 - Ninja hides you from **cryo drones** too (their `Open` is swallowed; `drone` / `follow` default on, `safe` removed).
 - Spikes / fans / turrets / falling traps / mines / bear traps / sound cannons / ceiling turrets can be neutralised; sawblades, barbed wire, ground glass, cacti, falling crates and radiation are pure physical contact and still hurt.
+- Not done in audit round 2: structural de-duplication (HudFloatingWindow base, PinnedBodyModule/M36 merge, shared sight/health-bar/line helpers, GunScriptUpdateHub); FLAC seek still sequentially decodes the tail; explicit GUI `Config.Save` calls are not yet dirty+1s-throttled; ItemNames not moved into Snapshots.
 - Single-player oriented; multiplayer is untested.
 
 ## Links
@@ -76,6 +80,7 @@ Config lives in `BepInEx/config/com.live.casualties.cfg`; language tables can be
 《Casualties Unknown》的 BepInEx 5 模组：**80 个模块 / 8 个分类**，Wurst 风格界面（`R-SHIFT` 开关），中英双语。
 
 - 安装：先装 BepInEx 5，把 `Live.dll` 放进 `BepInEx/plugins/Live/`，进游戏按 `R-SHIFT`。
+- 1.4.0 增补（第二版审计并入同版，未另开版本号）：音响新增「打开/关闭音乐窗口快捷键」`window_key`；宏删除可撤销；数据安全（存档原子替换 + 回读校验、宏配置原子写）、核心故障态与批量保存、反射失败重试、渲染/寻路性能与多项正确性修复；未做项见已知限制。
 - 1.4.0 新增：时间控制器（时间流速 0.1–25x / 时间静止）、创世神（自由编辑地形）；音响支持随机播放、游戏 BGM 独立音量与进度条拖动；界面设置新增「模块调试」、版号小字、彩虹与节日彩蛋、首启开源提示；中文输入改用 IMGUI 原生文本框（ImeTextInput，测试窗已移除）；滑条/滚动条与拖动改为 Input 轮询；忍者现在也挡得住冷冻无人机；创世神可绘制液体。
 - 1.3.0 新增：医疗分类（7 个）、宏（参数化自定义规则）、杀意感知、刷生物、存档修改器、人生修改器、忍者、无中生有、抗干扰；所有列表统一成可搜索面板；寻路默认不走岩浆；音响支持 FLAC 与内嵌歌词。
 - 已知限制：寻路只画路线不代走；存档修改器只在主菜单可用；忍者现在也挡得住冷冻无人机（Open 被拦，drone/follow 默认开，safe 设置已移除）；电锯/铁丝网/地刺玻璃/仙人掌/落石/辐射仍会伤到你；联机未测试。

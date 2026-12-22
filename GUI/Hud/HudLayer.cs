@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Live.Core;
 
 namespace Live.GUI.Hud
 {
@@ -8,8 +9,8 @@ namespace Live.GUI.Hud
     ///
     /// 设计约束：
     ///   1. 按注册顺序绘制；元素自身负责读取 Theme.Scale，本层不写任何像素常量。
-    ///   2. 单个元素抛异常时只记一次日志并继续下一个 —— 一个坏元素不能连带整层消失；
-    ///      整层失败（含 InGame 判定抛异常）同样按类型名只记一条，绝不静默。
+    ///   2. 单个元素抛异常时记日志（经 ModuleLog：首次 Error、之后计数汇总）并继续下一个 —— 一个坏元素不能连带整层消失；
+    ///      整层失败（含 InGame 判定抛异常）同样按目标方法名记日志，绝不静默。
     ///   3. 快照数组只在注册/注销时失效重建，稳态下 Render 零分配。
     ///   4. 注销即刻生效：即使注销发生在遍历过程中，后续元素也不会被画（用 _live 集合判定）。
     /// </summary>
@@ -17,7 +18,9 @@ namespace Live.GUI.Hud
     {
         private static readonly List<IHudElement> Elements = new List<IHudElement>();
         private static readonly HashSet<IHudElement> Live = new HashSet<IHudElement>();
-        private static readonly HashSet<string> Logged = new HashSet<string>();
+
+        // H11：改走统一 ModuleLog（首次 Error、之后计数汇总；Plugin 在语言重建/场景卸载/世界重载时 ResetAll）。
+        private static readonly ModuleLog Log = new ModuleLog("[HUD]");
 
         /// <summary>注册/注销时置空，下次 Render 重建。</summary>
         private static IHudElement[] _snapshot;
@@ -26,7 +29,10 @@ namespace Live.GUI.Hud
         /// 由 Plugin 每帧写入 = ClickGUI 是否可见。为 false 时 HUD 元素不得接管鼠标
         /// （否则点 HUD 会同时穿透到游戏，例如左键既拖雷达又开枪）。
         /// </summary>
-        public static bool EditMode;
+        public static bool EditMode { get; private set; }
+
+        /// <summary>M2：EditMode 的唯一写入口（Plugin.SyncInputLock 调用），外部只读。</summary>
+        internal static void SyncEditMode(bool enabled) => EditMode = enabled;
 
         /// <summary>
         /// 申请了鼠标/键盘的 HUD 元素集合：Plugin 在 <see cref="WantsInput"/> 为真时阻断游戏输入并打开 EditMode。
@@ -52,8 +58,49 @@ namespace Live.GUI.Hud
             InputOwners.Remove(owner);
         }
 
-        /// <summary>兜底：元素异常消失时清空所有持有者（Plugin 在切换场景/重新加载时调用）。</summary>
-        public static void ReleaseAllInput() => InputOwners.Clear();
+        /// <summary>
+        /// 兜底：元素异常消失时清空所有持有者（Plugin 在语言重建/切换场景/重新加载时调用）。
+        /// 清空前把被释放的持有者逐条 LogWarning，便于追查是谁的闩被强拆。
+        /// </summary>
+        public static int ReleaseAllInput()
+        {
+            int count = InputOwners.Count;
+            if (count == 0) return 0;
+
+            var names = new List<string>(count);
+            foreach (object owner in InputOwners)
+                names.Add(owner == null ? "<null>" : (owner.GetType().FullName ?? owner.GetType().Name));
+            InputOwners.Clear();
+
+            LivePlugin.Log?.LogWarning("[HUD] 强制释放全部输入持有者（" + count + " 个）: " + string.Join(", ", names));
+            return count;
+        }
+
+        /// <summary>
+        /// M2：清理已失效的持有者——Unity 对象已销毁（假 null，含被销毁的 MonoBehaviour 模块），
+        /// 或持有者是已停用/故障态的 ModuleBase（Running == false）。返回清理数量。
+        /// </summary>
+        public static int PruneDead()
+        {
+            if (InputOwners.Count == 0) return 0;
+
+            List<object> dead = null;
+            foreach (object owner in InputOwners)
+            {
+                bool isDead = false;
+                if (owner is UnityEngine.Object unity && unity == null) isDead = true;
+                else if (owner is ModuleBase module && !module.Running) isDead = true;
+                if (!isDead) continue;
+                if (dead == null) dead = new List<object>();
+                dead.Add(owner);
+            }
+            if (dead == null) return 0;
+
+            for (int i = 0; i < dead.Count; i++) InputOwners.Remove(dead[i]);
+            LivePlugin.Log?.LogWarning("[HUD] 清理失效的输入持有者 " + dead.Count + " 个: " +
+                string.Join(", ", dead.ConvertAll(o => o == null ? "<null>" : o.GetType().FullName).ToArray()));
+            return dead.Count;
+        }
 
         /// <summary>
         /// 由 ClickGUI 的「界面设置」写入（默认隐藏）。为 true 时 HUD 元素在非游戏状态
@@ -80,7 +127,7 @@ namespace Live.GUI.Hud
                     // 这里过去是「catch 掉一切、直接 return false」：一旦世界查询抛异常，
                     // 所有遵守 HideOutsideGame 的元素会集体消失，而日志里一个字都没有。
                     // 语义仍然是「判定不了就不算在游戏内」，但失败必须留痕（同类型只记一次）。
-                    LogOnce("InGame." + ex.GetType().FullName, ex);
+                    Log.Once("HudLayer.InGame", ex);
                     return false;
                 }
             }
@@ -118,30 +165,22 @@ namespace Live.GUI.Hud
                     IHudElement e = snapshot[i];
                     if (e == null || !Live.Contains(e)) continue;
 
-                    // 单个元素抛异常只影响它自己：按异常类型名去重记一次日志，然后继续画下一个元素。
+                    // 单个元素抛异常只影响它自己：按「元素类型.Draw」记日志（ModuleLog 负责计数汇总），然后继续画下一个元素。
                     try
                     {
                         if (e.Visible) e.Draw();
                     }
                     catch (Exception ex)
                     {
-                        LogOnce(e.GetType().FullName ?? e.GetType().Name, ex);
+                        Log.Once((e.GetType().FullName ?? e.GetType().Name) + ".Draw", ex);
                     }
                 }
             }
             catch (Exception ex)
             {
                 // 走到这里说明是整层级别的失败（快照重建等），只记一条，绝不让异常冒到 OnGUI。
-                LogOnce("Render", ex);
+                Log.Once("HudLayer.Render", ex);
             }
-        }
-
-        /// <summary>同 key 只写一次日志：HUD 每帧都跑，重复堆栈只会把日志刷爆。</summary>
-        private static void LogOnce(string key, Exception ex)
-        {
-            if (key == null) key = "Unknown";
-            if (!Logged.Add(key)) return;
-            LivePlugin.Log?.LogError("[HUD] " + key + ": " + ex);
         }
     }
 }

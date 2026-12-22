@@ -83,18 +83,32 @@ namespace Live.Modules.Player
     internal static class BandageMasterPatch
     {
         private static MethodInfo _doBandage;
-        private static bool _resolved;
+        private static float _nextResolve;
+        private static int _resolveAttempts;
+
+        /// <summary>字段解析失败后的重试间隔（秒）与最大尝试次数（H10：不再一次失败整会话失效）。</summary>
+        private const float ResolveRetrySeconds = 5f;
+        private const int MaxResolveAttempts = 5;
+
+        /// <summary>一次缠绕游戏会加给 Painkillers.opiateAmount 的量（见文件头：v=1/18/15 → v*28 = 0.103704）。</summary>
+        private const float OpiatePerWrap = 0.103704f;
 
         /// <summary>本次包扎会话开始时玩家身上的阿片值；NaN = 没有会话，不做任何钳制。</summary>
         private static float _opiateBaseline = float.NaN;
 
         private static float _lastAction = float.NegativeInfinity;
 
+        /// <summary>本次会话里本模块已经执行的缠绕次数：钳制上限 = 基线 + 每次缠绕增量 × 次数。</summary>
+        private static int _sessionWraps;
+
         /// <summary>作废基线：模块开关切换、WorldGeneration 重建后都不会残留任何钳制。</summary>
         internal static void ResetSession()
         {
             _opiateBaseline = float.NaN;
             _lastAction = float.NegativeInfinity;
+            _sessionWraps = 0;
+            _resolveAttempts = 0;
+            _nextResolve = 0f;
         }
 
         /// <summary>
@@ -110,13 +124,29 @@ namespace Live.Modules.Player
             try
             {
                 if (__instance == null) return;
-                if (!_resolved)
+                if (_doBandage == null)
                 {
-                    _resolved = true;
-                    _doBandage = AccessTools.Method(typeof(BandageMinigame), "DoBandageAction");
-                    if (_doBandage == null) PlayerLog.Info("BandageMinigame::DoBandageAction 未找到，包扎加速失效");
+                    if (_resolveAttempts >= MaxResolveAttempts) return;
+                    if (Time.unscaledTime < _nextResolve) return;
+                    try
+                    {
+                        _doBandage = AccessTools.Method(typeof(BandageMinigame), "DoBandageAction");
+                    }
+                    catch (Exception e)
+                    {
+                        _doBandage = null;
+                        PlayerLog.Info("BandageMaster: DoBandageAction 解析异常: " + e.Message);
+                    }
+                    if (_doBandage == null)
+                    {
+                        _resolveAttempts++;
+                        _nextResolve = Time.unscaledTime + ResolveRetrySeconds;
+                        if (_resolveAttempts >= MaxResolveAttempts)
+                            PlayerLog.Info("BandageMaster: BandageMinigame::DoBandageAction 连续 " + _resolveAttempts
+                                + " 次未找到，包扎加速本会话停用");
+                        return;
+                    }
                 }
-                if (_doBandage == null) return;
 
                 Limb limb = __instance.limb;
                 bool smart = BandageMaster.SmartStop;
@@ -130,7 +160,10 @@ namespace Live.Modules.Player
                 // 会话的第一帧（或中断 >3s 后的第一帧）记录进入时值，之后整段会话都钳到它。
                 float now = Time.unscaledTime;
                 if (float.IsNaN(_opiateBaseline) || now - _lastAction > 3f)
+                {
                     _opiateBaseline = painkillers != null ? painkillers.opiateAmount : float.NaN;
+                    _sessionWraps = 0;
+                }
                 _lastAction = now;
 
                 Item item = MinigameBase.main != null ? MinigameBase.main.currentItem : null;
@@ -140,6 +173,7 @@ namespace Live.Modules.Player
                 for (int i = 0; i < calls; i++)
                 {
                     _doBandage.Invoke(__instance, null);
+                    _sessionWraps++;
                     // 每次缠绕后重新读，缠够当前出血量就收手，剩下的绷带留给人手。
                     if (smart && limb != null && Covered(limb)) break;
                     // 绷带已经用完（condition 见底）就不再动作，避免把 condition 压成负数。
@@ -151,7 +185,9 @@ namespace Live.Modules.Player
                 if (float.IsNaN(_opiateBaseline)) return;
                 painkillers = owner != null ? owner.GetComponent<Painkillers>() : null;
                 if (painkillers == null) return;
-                if (painkillers.opiateAmount > _opiateBaseline) painkillers.opiateAmount = _opiateBaseline;
+                // L25：上限 = 进入时基线 + 本模块缠绕产生的增量（OpiatePerWrap × 次数），不再一律钳回进入时基线。
+                float cap = _opiateBaseline + OpiatePerWrap * _sessionWraps;
+                if (painkillers.opiateAmount > cap) painkillers.opiateAmount = cap;
             }
             catch (Exception e)
             {

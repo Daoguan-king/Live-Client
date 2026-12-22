@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
-using HarmonyLib;
 using Live.Core;
 using Live.Modules.Render;
 using Live.Patches;
@@ -300,16 +299,46 @@ namespace Live.Modules.Combat
         /// 目标 = 瞄点碰撞体自己的 BuildingEntity（扣血记在它身上），判据也作用在它身上；可疑固定装置每次会话
         /// 每个 prefab 记一条判定，实机一眼可查（DiagTarget）。
         /// </summary>
+        /// <summary>L8：固定装置相关组件的一次性快照（一次 GetComponents 读全，判定/诊断共用）。</summary>
+        private struct UtilityInfo
+        {
+            public bool Pump;
+            public bool Shower;
+            public bool Button;
+            public bool Lamp;
+            public bool Heater;
+            public bool Openable;
+            public bool Container;
+            public bool Usable;
+        }
+
+        private static UtilityInfo Inspect(BuildingEntity bld)
+        {
+            UtilityInfo info = new UtilityInfo();
+            if (bld == null) return info;
+            // 固定装置判定只在这里查一次（GetComponent 不分配数组），原先 PlayerUtility/Suspicious/CompList 各自重查。
+            info.Pump = bld.GetComponent<LifepodPump>() != null;
+            info.Shower = bld.GetComponent<LifepodShower>() != null;
+            info.Button = bld.GetComponent<LifepodButton>() != null;
+            info.Lamp = bld.GetComponent<LampScript>() != null;
+            info.Heater = bld.GetComponent<Heater>() != null;
+            info.Openable = bld.GetComponent<Openable>() != null;
+            info.Container = bld.GetComponent<Container>() != null;
+            info.Usable = bld.GetComponent<UsableObject>() != null;
+            return info;
+        }
+
         private static bool Breakable(BuildingEntity bld)
         {
             if (bld == null) return false;
-            string why = NotBreakable(bld);
+            UtilityInfo info = Inspect(bld);
+            string why = NotBreakable(bld, info);
             if (why == null)
             {
-                if (Suspicious(bld)) DiagTarget(bld, "攻击");
+                if (Suspicious(bld, info)) DiagTarget(bld, "攻击", info);
                 return true;
             }
-            if (Suspicious(bld)) DiagTarget(bld, "排除：" + why);
+            if (Suspicious(bld, info)) DiagTarget(bld, "排除：" + why, info);
             return false;
         }
 
@@ -325,7 +354,7 @@ namespace Live.Modules.Combat
         ///   · 身上有激活的 Body 的也是生物（BodySnapshot 已把玩家剔除，这里挡 NPC）；
         ///   · 玩家自用的固定装置不打，见 PlayerUtility。
         /// </summary>
-        private static string NotBreakable(BuildingEntity bld)
+        private static string NotBreakable(BuildingEntity bld, UtilityInfo info)
         {
             if (bld.indestructible) return "indestructible";
             if (bld.cantHit) return "cantHit";
@@ -334,7 +363,7 @@ namespace Live.Modules.Combat
 
             Body body = bld.GetComponent<Body>();
             if (body != null && body.isActiveAndEnabled) return "Body";
-            if (PlayerUtility(bld)) return "PlayerUtility";
+            if (PlayerUtility(info)) return "PlayerUtility";
             return null;
         }
 
@@ -392,14 +421,14 @@ namespace Live.Modules.Combat
         /// 不排除**。玩家自己放的 spaceheater 与维生舱器材走同一条 Heater 判据，因此同样被排除：它是取暖设备，
         /// 打掉只会让自己失温，AutoBreak 的用途是清陷阱/拆容器，不缺这一件；真要拆就手动拆。
         /// </summary>
-        private static bool PlayerUtility(BuildingEntity bld)
+        private static bool PlayerUtility(UtilityInfo info)
         {
-            if (bld.GetComponent<LifepodPump>() != null) return true;
-            if (bld.GetComponent<LifepodShower>() != null) return true;
-            if (bld.GetComponent<LifepodButton>() != null) return true;   // 维生舱面板上的 Heat / Disinfect 按钮
-            if (bld.GetComponent<LampScript>() != null) return true;      // 灯：照明固定装置，打掉只会变暗
-            if (bld.GetComponent<Heater>() == null) return false;
-            return bld.GetComponent<Openable>() == null && bld.GetComponent<Container>() == null;
+            if (info.Pump) return true;
+            if (info.Shower) return true;
+            if (info.Button) return true;   // 维生舱面板上的 Heat / Disinfect 按钮
+            if (info.Lamp) return true;     // 灯：照明固定装置，打掉只会变暗
+            if (!info.Heater) return false;
+            return !info.Openable && !info.Container;
         }
 
         // ── 一次性诊断（实机取证用，不参与判定） ────────────────────────
@@ -412,12 +441,12 @@ namespace Live.Modules.Combat
         /// 只记一条，实机一眼看出「这装置被判成什么、为什么」，不必再猜序列化字段。形如：
         ///   [Combat] AutoBreak 目标 lifepodheater 组件=BuildingEntity+Heater health=300 cantHit=True indestructible=False 判定=排除：cantHit
         /// </summary>
-        private static void DiagTarget(BuildingEntity bld, string verdict)
+        private static void DiagTarget(BuildingEntity bld, string verdict, UtilityInfo info)
         {
             try
             {
                 if (!_diagKeys.Add("target:" + Key(bld))) return;
-                CombatLog.Line("AutoBreak 目标 " + Key(bld) + " 组件=" + CompList(bld)
+                CombatLog.Line("AutoBreak 目标 " + Key(bld) + " 组件=" + CompList(info)
                     + " health=" + bld.health.ToString("0.#")
                     + " cantHit=" + bld.cantHit
                     + " indestructible=" + bld.indestructible
@@ -459,61 +488,27 @@ namespace Live.Modules.Combat
         }
 
         /// <summary>诊断用的组件摘要：只列与判定有关的类型，避免整串组件表刷屏。</summary>
-        private static string CompList(BuildingEntity bld)
+        private static string CompList(UtilityInfo info)
         {
             StringBuilder sb = new StringBuilder("BuildingEntity");
-            if (bld.GetComponent<Heater>() != null) sb.Append("+Heater");
-            if (bld.GetComponent<LifepodPump>() != null) sb.Append("+LifepodPump");
-            if (bld.GetComponent<LifepodShower>() != null) sb.Append("+LifepodShower");
-            if (bld.GetComponent<LifepodButton>() != null) sb.Append("+LifepodButton");
-            if (bld.GetComponent<LampScript>() != null) sb.Append("+LampScript");
-            if (bld.GetComponent<Openable>() != null) sb.Append("+Openable");
-            if (bld.GetComponent<Container>() != null) sb.Append("+Container");
-            if (bld.GetComponent<UsableObject>() != null) sb.Append("+UsableObject");
+            if (info.Heater) sb.Append("+Heater");
+            if (info.Pump) sb.Append("+LifepodPump");
+            if (info.Shower) sb.Append("+LifepodShower");
+            if (info.Button) sb.Append("+LifepodButton");
+            if (info.Lamp) sb.Append("+LampScript");
+            if (info.Openable) sb.Append("+Openable");
+            if (info.Container) sb.Append("+Container");
+            if (info.Usable) sb.Append("+UsableObject");
             return sb.ToString();
         }
 
         /// <summary>「有血量但可疑不该打」的集合：带上述组件，或 id/名字里带维生舱/加热/泵/淋浴字样的。</summary>
-        private static bool Suspicious(BuildingEntity bld)
+        private static bool Suspicious(BuildingEntity bld, UtilityInfo info)
         {
             if (bld == null) return false;
-            if (bld.GetComponent<Heater>() != null
-                || bld.GetComponent<LifepodPump>() != null
-                || bld.GetComponent<LifepodShower>() != null
-                || bld.GetComponent<LifepodButton>() != null
-                || bld.GetComponent<LampScript>() != null) return true;
+            if (info.Heater || info.Pump || info.Shower || info.Button || info.Lamp) return true;
             string n = Key(bld).ToLowerInvariant();
             return n.Contains("lifepod") || n.Contains("heater") || n.Contains("pump") || n.Contains("shower");
-        }
-    }
-
-    /// <summary>
-    /// 弹道改写：只改「AutoBreak 自己发起的那一枪」。排在 Aim 的 Shoot prefix（默认 Normal 优先级）之后执行，
-    /// 所以两模块同开时这一枪的最终方向仍由这里决定；玩家手动开的枪 pending 为空，本补丁一行不动。
-    /// </summary>
-    [HarmonyPatch(typeof(TurretScript), "Shoot")]
-    [HarmonyPriority(Priority.Last)]
-    internal static class AutoBreakShootPatch
-    {
-        [HarmonyPrefix]
-        private static void Prefix(FireInfo info)
-        {
-            if (!AutoBreak.Active) return;
-            if (info == null || !info.ignoreBody) return;      // ignoreBody=true 只出现在非自杀枪的 GunScript::Fire（IL_01f4-01f9）
-
-            Vector2 point;
-            if (!CombatUtil.TryPending(CombatUtil.Source.AutoBreak, out point)) return;
-
-            try
-            {
-                Vector2 dir = point - info.pos;
-                if (dir.sqrMagnitude <= 0.0001f) return;
-                info.dir = dir.normalized;
-            }
-            catch (Exception e)
-            {
-                CombatLog.Once("AutoBreak.Shoot", e);
-            }
         }
     }
 }

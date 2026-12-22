@@ -11,5 +11,7 @@ namespace Live.Modules.Player
         public static void Once(string key, Exception e) { Shared.Once(key, e); }
 
         public static void Info(string message) { Shared.Info(message); }
+
+        public static void Warn(string message) { Shared.Warn(message); }
     }
 }

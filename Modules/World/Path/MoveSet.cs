@@ -344,14 +344,13 @@ namespace Live.Modules.World.Path
                 : 0;
 
             // 跨隙跳远物理化（D5）：t_air = 2v/g，maxGap = floor(WalkSpeed × t_air × 0.85)。
-            // 无走速样本（WalkSpeed<=0）时 maxGap=1 ⇒ 禁用跨隙，绝不凭几何瞎跳。设置滑条仍作上限。
-            // 没有走速样本时（加载后还没走过路）不要一键禁用整组跨隙跳：退化成"只信设置滑条"，
-            // 否则滑条调到 3/8 都毫无效果（真机反馈过"跳距设了没用"）。
+            // 无走速样本（WalkSpeed<=0）时 maxGap=1 ⇒ 禁用跨隙，绝不凭几何瞎跳（M21：与 PathTypes.WalkSpeed 契约一致）。
+            // 设置滑条只作上限：有样本后 maxGap = min(滑条, 物理可达)。
             float walkSpeed = Mathf.Max(0f, world.WalkSpeed);
             float tAir = 2f * v / g;
             int physicalGap = walkSpeed > 0.01f
                 ? Mathf.FloorToInt(walkSpeed * tAir * GapSafety)
-                : Mathf.Max(1, costs.MaxJumpGap);
+                : 1;
             _maxGap = Mathf.Max(1, Mathf.Min(Mathf.Max(1, costs.MaxJumpGap), physicalGap));
 
             // 安全落高（D6）：v_safe = Max(2×actualJumpSpeed, 1.5×jumpSpeed) 由世界给出；h_safe = v_safe²/(2g)×0.85。
@@ -994,7 +993,8 @@ namespace Live.Modules.World.Path
             // 不变量守卫（D1/P0 永久闸门）：非挖边只能落在**真实世界**可通行格（非实心）。
             // 真实实心格只能由自带 BreakRun 的挖边进入 ⇒ 路径上每个真实实心格必在 BreakCells 里，
             // 与启发式权重/重松弛无关。杜绝"父节点足迹里的实心格被子节点以走路价免费踏入、父指针换边后漏报挖格"。
-            if (breaks.Count == 0 && _world.KindOf(x, y) == CellKind.Solid)
+            CellKind cellKind = _world.KindOf(x, y);   // M16：一次 KindOf 结果两处复用（原先调两次）
+            if (breaks.Count == 0 && cellKind == CellKind.Solid)
             {
                 // 静默丢边会让诊断日志显示"四方向 0 阻塞"而路径其实消失了：记一次账再丢。
                 _guardDrops++;
@@ -1002,7 +1002,7 @@ namespace Live.Modules.World.Path
             }
 
             // W3 深度附加费：液体边代价 += SwimCost × 0.15 × 该格低于水面格数 ⇒ 沉底天然贵于水面横穿，绕路优先。
-            if (_world.KindOf(x, y) == CellKind.Liquid)
+            if (cellKind == CellKind.Liquid)
                 cost += _costs.SwimCost * 0.15f * DepthBelowSurface(x, y);
 
             float total = cost + _costs.StepPenalty + DangerSurcharge(x, y);

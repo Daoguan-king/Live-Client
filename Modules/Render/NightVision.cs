@@ -32,6 +32,10 @@ namespace Live.Modules.Render
         private static FieldInfo _ambientField;
         private static PropertyInfo _intensityProp;
         private static bool _resolved;
+        private static int _resolveAttempts;
+        private static float _nextResolveAt;
+        private const int MaxResolveAttempts = 5;
+        private const float ResolveRetryDelay = 5f;
         private static bool _hasOriginalAmbient;
         private static float _originalAmbient;
         // 真正写入过的 Light2D 实例。ambientLight 是 INSTANCE 字段（AsmScan: F WorldGeneration::ambientLight : Light2D public），
@@ -80,12 +84,31 @@ namespace Live.Modules.Render
         private static void Resolve()
         {
             if (_resolved) return;
-            _resolved = true;
+            if (_resolveAttempts > 0 && Time.unscaledTime < _nextResolveAt) return;
+
             _ambientField = typeof(WorldGeneration).GetField(
                 "ambientLight",
                 BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-            if (_ambientField != null)
-                _intensityProp = _ambientField.FieldType.GetProperty("intensity", BindingFlags.Instance | BindingFlags.Public);
+            _intensityProp = _ambientField != null
+                ? _ambientField.FieldType.GetProperty("intensity", BindingFlags.Instance | BindingFlags.Public)
+                : null;
+
+            // H10：成功路径末尾才置 _resolved。旧实现在反射之前就置真，一次失败 ⇒ 整个会话静默无效。
+            if (_ambientField != null && _intensityProp != null)
+            {
+                _resolved = true;
+                _resolveAttempts = 0;
+                return;
+            }
+
+            _resolveAttempts++;
+            _nextResolveAt = Time.unscaledTime + ResolveRetryDelay;
+            if (_resolveAttempts == 1 || _resolveAttempts == MaxResolveAttempts)
+            {
+                RenderLog.Once("NightVision.Resolve." + _resolveAttempts,
+                    new MissingMemberException("WorldGeneration.ambientLight / intensity not found (attempt " + _resolveAttempts + ")"));
+            }
+            if (_resolveAttempts >= MaxResolveAttempts) _resolved = true;   // 重试用尽，放弃（不再每 5s 反射一次）
         }
 
         private static object GetAmbientLight(WorldGeneration instance)
@@ -161,9 +184,15 @@ namespace Live.Modules.Render
         }
     }
 
+    /// <summary>
+    /// M27 仲裁：_Brightness / _NightVisAmount 同时被 AntiEffects 与本模块写。
+    /// 约定：NightVision 开着时由它独占这两个参数（AntiEffects 跳过），且本 Postfix 用 Priority.Last
+    /// 保证排在 AntiEffects 之后执行 —— 结果不再取决于补丁注册顺序。
+    /// </summary>
     [HarmonyPatch(typeof(PlayerCamera), "HandleScreenShaders")]
     internal static class NightVisionScreenPatch
     {
+        [HarmonyPriority(Priority.Last)]
         [HarmonyPostfix]
         private static void Postfix(PlayerCamera __instance)
         {

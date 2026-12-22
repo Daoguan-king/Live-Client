@@ -58,7 +58,7 @@ namespace Live.Modules.Render
     ///   否则放大后扇形盖不满屏，屏幕边缘会留下「本该可见却被标成盲区」的条带。
     /// 副作用（已记录）：① 雾/雨层一起隐藏（雾色/雨幕消失，纯观感，不影响判定）；
     ///   ② VisionMask.farDistance 放大后玩家「看得见」的扇形半径变大（本来就是本模块的目的），关掉该项即保持游戏原值；
-    ///   ③ 只枚举一次相机子物体（不是每帧全场景扫描），enabled 写回只发生在关闭、切相机时。
+    ///   ③ 相机子物体只在开模块/切相机/子物体数量变化/层重建（M24/M30）时枚举（不是每帧全场景扫描），enabled 写回只发生在关闭、切相机时。
     ///
     /// 另外（已记录）：HandleCameraPosition 用 orthographicSize 钳制相机活动范围，视野放大后可平移到的地图边缘反而收窄；关闭模块立即还原。
     /// </summary>
@@ -89,10 +89,13 @@ namespace Live.Modules.Render
         private readonly List<Renderer> _overlays = new List<Renderer>();
         private readonly List<bool> _overlayEnabled = new List<bool>();
         private bool _overlaysResolved;
+        private int _overlaysChildCount = -1;
         private Component _mask;
         private FieldInfo _maskFar;
         private float _maskFarBase;
         private bool _maskApplied;
+        private float _nextMaskResolve;
+        private bool _maskResolveLogged;
 
         public Fov()
         {
@@ -142,8 +145,10 @@ namespace Live.Modules.Render
             Camera camera = Camera.main;
             if (camera == null)
             {
-                _camera = null;
-                _captured = false;
+                // M22：相机短暂丢失（过场/换图/读档）时保留 _camera/_captured/_baseSize，等相机回来继续用同一基线。
+                // 旧实现在这里清 _captured ⇒ 相机回来时把「已按当前倍率放大过的 size」当新基线，
+                // 每丢一次基线就乘一次倍率（滑条读数恒 1.00× 而画面越来越远）。
+                // 真换相机的场景由下面的 ReferenceEquals 分支处理（那里会重采基线）。
                 return;
             }
 
@@ -184,11 +189,13 @@ namespace Live.Modules.Render
 
         /// <summary>
         /// 处理「按相机固定尺寸画的叠加层」：只有隐藏一条路径（见类注释），另外按「同步遮罩半径」处理 VisionMask。
-        /// 只在开模块/切相机时枚举一次（不是每帧全场景扫描）。
+        /// 只在开模块/切相机/子物体数量变化/层重建时枚举（不是每帧全场景扫描，M24/M30）。
         /// </summary>
         private void ApplyOverlays(Camera camera, float scale)
         {
-            if (!_overlaysResolved) ResolveOverlays(camera);
+            // M24：只有枚举成功才置 _overlaysResolved；相机子物体数量变化（世界期才创建 fogSprite 等）也重枚举，
+            // 不再「主菜单阶段启用一次枚举后，世界期的子物体永远捕获不到」。
+            if (!_overlaysResolved || camera.transform.childCount != _overlaysChildCount) ResolveOverlays(camera);
 
             HideOverlays();
             ApplyMask(scale);
@@ -208,9 +215,19 @@ namespace Live.Modules.Render
 
         private void ResolveOverlays(Camera camera)
         {
+            // M24：重枚举前先记住旧捕获的原始 enabled —— 已被本模块隐藏（enabled=false）的 renderer 不能被当成
+            // 「原本就关着」再采一遍，否则关模块后它永远不会恢复。
+            Dictionary<Renderer, bool> previous = new Dictionary<Renderer, bool>();
+            for (int i = 0; i < _overlays.Count; i++)
+            {
+                Renderer old = _overlays[i];
+                if (old != null) previous[old] = _overlayEnabled[i];
+            }
+
+            RestoreMask();          // 层重建后 VisionMask 可能换实例：先无损还原旧值，再重解析
             _overlays.Clear();
             _overlayEnabled.Clear();
-            _overlaysResolved = true;
+            _overlaysResolved = false;
 
             try
             {
@@ -223,12 +240,16 @@ namespace Live.Modules.Render
                     Transform t = renderer.transform;
                     if (t == null || t == camera.transform) continue;
                     _overlays.Add(renderer);
-                    _overlayEnabled.Add(renderer.enabled);
+                    bool was;
+                    _overlayEnabled.Add(previous.TryGetValue(renderer, out was) ? was : renderer.enabled);
                 }
+                _overlaysChildCount = camera.transform.childCount;
+                _overlaysResolved = true;     // 枚举成功之后才置真（旧实现在 try 之前）
             }
             catch (Exception e)
             {
                 RenderLog.Once("Fov.ResolveOverlays", e);
+                return;   // 失败保持未解析，下一趟重试
             }
 
             if (_maskScale.Value) ResolveMask();
@@ -238,27 +259,40 @@ namespace Live.Modules.Render
                 _overlays.Count, _mask != null ? "found" : "not found"));
         }
 
-        /// <summary>VisionMask 是游戏自己的组件，csproj 不保证它的可见性 ⇒ 反射取（只在解析时付一次代价）。</summary>
+        /// <summary>
+        /// VisionMask 是游戏自己的组件，csproj 不保证它的可见性 ⇒ 反射取（M23：与 Eye 共用 RenderTypes.VisionMask：
+        /// GetType → AccessTools.TypeByName → 组件名兜底；失败记日志而不是静默 return）。
+        /// </summary>
         private void ResolveMask()
         {
-            if (_maskFar != null) return;
+            // 旧实现只判 _maskFar != null：组件被销毁（换图/层重建）后永远不会重取。
+            if (_maskFar != null && _mask != null) return;
             try
             {
                 PlayerCamera playerCamera = PlayerCamera.main;
                 if (playerCamera == null || playerCamera.LOSHole == null) return;
 
-                Type maskType = typeof(PlayerCamera).Assembly.GetType("VisionMask");
-                if (maskType == null) return;
-
-                Component component = playerCamera.LOSHole.GetComponent(maskType);
+                Component component = RenderTypes.FindVisionMask(playerCamera.LOSHole);
                 if (component == null) return;
 
-                FieldInfo far = maskType.GetField("farDistance", BindingFlags.Instance | BindingFlags.Public);
-                if (far == null || far.FieldType != typeof(float)) return;
+                if (_maskFar == null)
+                {
+                    Type maskType = component.GetType();
+                    FieldInfo far = maskType.GetField("farDistance", BindingFlags.Instance | BindingFlags.Public);
+                    if (far == null || far.FieldType != typeof(float))
+                    {
+                        if (!_maskResolveLogged)
+                        {
+                            _maskResolveLogged = true;
+                            RenderLog.Once("Fov.ResolveMask.Field", new MissingFieldException(maskType.FullName, "farDistance"));
+                        }
+                        return;
+                    }
+                    _maskFar = far;
+                }
 
                 _mask = component;
-                _maskFar = far;
-                _maskFarBase = (float)far.GetValue(component);
+                _maskFarBase = (float)_maskFar.GetValue(component);
             }
             catch (Exception e)
             {
@@ -275,7 +309,12 @@ namespace Live.Modules.Render
                 return;
             }
 
-            if (_maskFar == null) ResolveMask();
+            // M23/M24：解析失败/组件被销毁时按 2s 间隔重试（不每帧反射），不再一次失败整会话静默无效。
+            if ((_maskFar == null || _mask == null) && Time.unscaledTime >= _nextMaskResolve)
+            {
+                _nextMaskResolve = Time.unscaledTime + 2f;
+                ResolveMask();
+            }
             if (_maskFar == null || _mask == null) return;
 
             try
@@ -303,6 +342,15 @@ namespace Live.Modules.Render
             _maskFar = null;
             _maskFarBase = 0f;
             _maskApplied = false;
+        }
+
+        /// <summary>M30：层重建统一失效入口（RenderRegenerateWorldPatch 调用）：下一趟 Apply 重枚举叠加层与 VisionMask。</summary>
+        internal static void InvalidateOverlays()
+        {
+            Fov instance = Instance;
+            if (instance == null) return;
+            instance._overlaysResolved = false;
+            instance._overlaysChildCount = -1;
         }
 
         /// <summary>逐个写回捕获时的 enabled（无损还原，本模块从不改 localScale），再还原 VisionMask，最后清空捕获。</summary>
@@ -395,6 +443,9 @@ namespace Live.Modules.Render
 
         public override void OnGui()
         {
+            // M25：纯绘制入口，只在 Repaint 趟跑（字符串拼装与 Measure 不再每趟重复）。
+            Event current = Event.current;
+            if (current != null && current.type != EventType.Repaint) return;
             if (!_readout.Value) return;
 
             Camera camera = Camera.main;

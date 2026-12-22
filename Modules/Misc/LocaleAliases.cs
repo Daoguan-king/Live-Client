@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using Live.Core;
 using UnityEngine;
 
 namespace Live.Modules.Misc
@@ -25,24 +26,16 @@ namespace Live.Modules.Misc
         /// <summary>
         /// 屏幕标签的双语对照：生物/陷阱没有游戏侧名字字段（types 'Character|Animal' TOTAL=0），
         /// EntityCache 用 L.T 拼出「守卫 / 地雷 …」（取名逻辑见 Modules/Render/Snapshots/EntityNames.cs 的
-        /// TrapLabel / BuildingLabel），这里把另一半语言的写法也登记下来，
-        /// 中文环境下输入 "guard"/"mine" 才能命中。新增标签时两份表必须同步。
+        /// TrapLabel / BuildingLabel / BodyLabel），这里只保存 EntityNames 用到的语言键，中英两种写法
+        /// 运行时从 LangTable 取（L.K 的同一份文本源），不再手抄第二份值；EntityNames 新增标签键时加到这里。
         /// </summary>
-        private static readonly string[] LabelPairs =
+        private static readonly string[] LabelKeys =
         {
-            "守卫", "Guard",
-            "商人", "Trader",
-            "蜘蛛", "Spider",
-            "地雷", "Mine",
-            "捕兽夹", "Bear trap",
-            "风扇陷阱", "Fan",
-            "尖刺", "Spikes",
-            "天花板炮塔", "Ceiling turret",
-            "枪雷", "Gun mine",
-            "锯片", "Sawblade",
-            // 官方译名取自游戏自己的语言表：laserdrone2 = zh「冷冻无人机」/ EN「Cryo-drone」
-            // (CasualtiesUnknown_Data/Lang/zh-CN.json:668、EN.json:668)。旧名见下面的 LabelGroups。
-            "冷冻无人机", "Cryo-drone"
+            "guard", "spider", "survivor", "trader", "mine", "bear_trap", "fan", "spikes",
+            "ceiling_turret", "gun_mine", "sawblade", "laser_drone",
+            "turret", "coil", "sound_cannon", "barbed_wire", "glass_shards",
+            "piston", "jump_pad", "banana_plant", "lava_geyser", "spent_fuel",
+            "blood_nest", "mushroom_cap"
         };
 
         /// <summary>
@@ -56,24 +49,47 @@ namespace Live.Modules.Misc
         };
 
         private static bool _loaded;
+        private static float _retryAt;
+        private static int _attempt;
 
         internal static bool Ready => EnglishNames.Count > 0 || ChineseNames.Count > 0;
 
-        /// <summary>只读一次：Lang/*.json 是安装目录里的静态文件，运行期不会出现新的语言表。</summary>
+        /// <summary>成功后只读一次；文件缺失/读取失败按 5 秒退避重试，多次失败才记 Warning。</summary>
         internal static void Ensure()
         {
             if (_loaded) return;
-            _loaded = true;
+            if (Time.unscaledTime < _retryAt) return;
+
             try
             {
                 string root = Path.Combine(Application.dataPath, "Lang");
-                Load(Path.Combine(root, "EN.json"), EnglishNames);
-                Load(Path.Combine(root, "zh-CN.json"), ChineseNames);
+                bool en = Load(Path.Combine(root, "EN.json"), EnglishNames);
+                bool zh = Load(Path.Combine(root, "zh-CN.json"), ChineseNames);
+                if (!en || !zh || EnglishNames.Count == 0 || ChineseNames.Count == 0)
+                {
+                    _attempt++;
+                    _retryAt = Time.unscaledTime + 5f;
+                    string missing = !en ? "EN.json" : (!zh ? "zh-CN.json" : "main 段为空");
+                    if (_attempt == 1)
+                        MiscLog.Once("LocaleAliases.Ensure",
+                            new FileNotFoundException("语言表缺失或无法读取：" + missing));
+                    if (_attempt >= 5 && (_attempt == 5 || _attempt % 10 == 0))
+                        LivePlugin.Log?.LogWarning("[Misc] LocaleAliases 读取语言表失败 " + _attempt + " 次（" + missing + "），5 秒后继续重试");
+                    return;
+                }
+
+                _loaded = true;
+                _attempt = 0;
+                _retryAt = 0f;
                 MiscLog.Info("双语名称表：" + EnglishNames.Count + " 条英文 / " + ChineseNames.Count + " 条中文");
             }
             catch (Exception e)
             {
-                MiscLog.Once("LocaleAliases.Ensure", e);
+                _attempt++;
+                _retryAt = Time.unscaledTime + 5f;
+                if (_attempt == 1) MiscLog.Once("LocaleAliases.Ensure", e);
+                if (_attempt >= 5 && (_attempt == 5 || _attempt % 10 == 0))
+                    LivePlugin.Log?.LogWarning("[Misc] LocaleAliases 读取语言表连续失败 " + _attempt + " 次，5 秒后继续重试: " + e.Message);
             }
         }
 
@@ -112,12 +128,13 @@ namespace Live.Modules.Misc
         internal static bool LabelContains(string label, string query, StringComparison cmp)
         {
             if (string.IsNullOrEmpty(label) || string.IsNullOrEmpty(query)) return false;
-            for (int i = 0; i + 1 < LabelPairs.Length; i += 2)
+            for (int i = 0; i < LabelKeys.Length; i++)
             {
-                string zh = LabelPairs[i];
-                string en = LabelPairs[i + 1];
-                if (!string.Equals(label, zh, StringComparison.Ordinal) && !string.Equals(label, en, StringComparison.Ordinal)) continue;
-                if (zh.IndexOf(query, cmp) >= 0 || en.IndexOf(query, cmp) >= 0) return true;
+                string zh = LangTable.Get(LabelKeys[i], true);
+                string en = LangTable.Get(LabelKeys[i], false);
+                if (!LabelEquals(label, zh) && !LabelEquals(label, en)) continue;
+                if (zh != null && zh.IndexOf(query, cmp) >= 0) return true;
+                if (en != null && en.IndexOf(query, cmp) >= 0) return true;
             }
 
             for (int g = 0; g < LabelGroups.Length; g++)
@@ -131,6 +148,14 @@ namespace Live.Modules.Misc
                 }
             }
             return false;
+        }
+
+        /// <summary>标签与语言值相等；形如「幸存者 A」的稳定字母标签按「值以空格结尾」的前缀认。</summary>
+        private static bool LabelEquals(string label, string value)
+        {
+            if (string.IsNullOrEmpty(value)) return false;
+            if (string.Equals(label, value, StringComparison.Ordinal)) return true;
+            return value[value.Length - 1] == ' ' && label.StartsWith(value, StringComparison.Ordinal);
         }
 
         private static bool GroupContains(string[] group, string label)
@@ -154,10 +179,11 @@ namespace Live.Modules.Misc
             return name != null && name.IndexOf(query, cmp) >= 0;
         }
 
-        private static void Load(string path, Dictionary<string, string> into)
+        private static bool Load(string path, Dictionary<string, string> into)
         {
-            if (!File.Exists(path)) return;
+            if (!File.Exists(path)) return false;
             ParseMain(File.ReadAllText(path, Encoding.UTF8), into);
+            return true;
         }
 
         /// <summary>定位顶层的 "main" 键，再扫描它后面的对象字面量。</summary>

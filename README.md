@@ -5,7 +5,7 @@
 # Live — Casualties Unknown mod menu
 
 **Live** is a **Casualties Unknown mod menu** and offline **trainer** for the single-player survival-horror game *Casualties Unknown* (Unity 2022.3 / Mono / x64).
-It puts 78 **cheats** behind one in-game ClickGUI — **ESP** through walls, an **aimbot** that only ever touches your own gun, **god mode**, **infinite ammo**, **noclip** and **teleport**, plus a radar, a status HUD and trajectory preview.
+It puts 80 **cheats** behind one in-game ClickGUI — **ESP** through walls, an **aimbot** that only ever touches your own gun, **god mode**, **infinite ammo**, **noclip** and **teleport**, plus a radar, a status HUD and trajectory preview.
 Press **R-SHIFT** mid-run, flip the switches you want, press it again (or **Esc**) and keep playing: no launcher, no second process, no save editing.
 
 > Why “Live”? Because I just want the little dog to live. 🥲
@@ -19,12 +19,12 @@ Changelog: [CHANGELOG.md](CHANGELOG.md). Per-module evidence and known limits: [
 | Game | Casualties Unknown (Unity 2022.3.62, Mono, x64) |
 | Loader | BepInEx **5.4.x x64** (built against 5.4.23.5; BepInEx 6 is not supported) |
 | Built with | .NET Framework 4.8, C# 9 |
-| Version | 1.3.0 — 78 modules in 8 categories |
+| Version | 1.4.0 — 80 modules in 8 categories |
 | License | MIT, free |
 
 ## Features
 
-Everything is a live toggle: no restart, no save file to edit. Module names below are the ones that exist in 1.3.0; the full table with per-module reasoning and known limits is in [docs/MODULES.md](docs/MODULES.md).
+Everything is a live toggle: no restart, no save file to edit. Module names below are the ones that exist in 1.4.0; the full table with per-module reasoning and known limits is in [docs/MODULES.md](docs/MODULES.md).
 
 ### Combat (12)
 
@@ -74,11 +74,12 @@ Everything is a live toggle: no restart, no save file to edit. Module names belo
 - **Freecam / Lock highlight / Explosive timers** — a camera you can fly around, glowing lockpick and keypad targets, and fuses counted down on screen.
 - **KillSense** — the real attack range of each trap: dropper lines (40 m), spike reach (6 m), turret and gun-mine lines (200 m) that stop at the ground, the 12 m mine blast circle, radiation isodose curves, and a sonic cannon's line of sight instead of a fan (off by default).
 
-### World (11)
+### World (13)
 
 - **Instant lockpick / Auto pickup / Super miner / Detonate / Force save / Bargain / Big cleanup / Skip layer** — open any lock instantly, hoover up loot, mine faster, blow what you place, save from anywhere, haggle to max, clean the map by item id, and drop straight to a chosen layer.
 - **Save editor** — main menu only: read and write `save.sv` tab by tab (body 36 / skills 15 / limbs / items / world 14), with a `.bak` backup before writing and an automatic rollback if the read-back does not match.
 - **No place limit** — scrap, scaffolding and climbing rope go where you point instead of a fixed 5 units away.
+- **Time controller / God hand** — `Timer` sets the game speed 0.1–25× (plus a freeze toggle and hotkey); `Terraform` paints or erases blocks and 7 liquids with 1–16 circle/square brushes, line/rect fill, an eyedropper and 16-step undo/redo (current layer only, not saved).
 
 ### Misc (7)
 
@@ -104,10 +105,10 @@ Everything is a live toggle: no restart, no save file to edit. Module names belo
 
    ```
    [Live] 输入拦截补丁已挂载，覆盖 44 个方法
-   [Live] Live 1.3.0 已加载，模块 78 个
+   [Live] Live 1.4.0 已加载，模块 80 个
    ```
 
-   These two loader lines are hard-coded Chinese in 1.3.0: the first says the input-blocking patches are mounted over N methods, the second says Live 1.3.0 loaded with 78 modules. If neither line appears, check that BepInEx is version 5 (not 6), that the game is the x64 build, and that the dll really sits in `plugins\Live\`.
+   These two loader lines are hard-coded Chinese in 1.4.0: the first says the input-blocking patches are mounted over N methods, the second says Live 1.4.0 loaded with 80 modules. If neither line appears, check that BepInEx is version 5 (not 6), that the game is the x64 build, and that the dll really sits in `plugins\Live\`.
 
 4. Press **R-SHIFT** in game.
 
@@ -173,7 +174,7 @@ dotnet build -c Release -p:GameFolder="D:\Steam\steamapps\common\Casualties Unkn
 
 | File | Contents |
 | --- | --- |
-| [docs/MODULES.md](docs/MODULES.md) | all 78 modules, what each one patches, and the known limits |
+| [docs/MODULES.md](docs/MODULES.md) | all 80 modules, what each one patches, and the known limits |
 | [docs/GUI-API.md](docs/GUI-API.md) | the module ↔ GUI contract (setting types, routing, draw primitives) |
 | [docs/AIM.md](docs/AIM.md) | aimbot evidence chain (FireInfo / TurretScript::Shoot / targetLookPos) |
 | [docs/MISC.md](docs/MISC.md) | spawn, search, sound, language switch, intelligence notes |

@@ -30,7 +30,10 @@ namespace Live.Modules.Render
         /// <summary>非 Body 生物的血量分母高水位（实例 id → 见过的最大 health），每轮重建，销毁的实例自动出列。</summary>
         private static Dictionary<int, float> _hostileMax = new Dictionary<int, float>();
 
-        internal static void Refresh()
+        internal static void Refresh() => Refresh(null);
+
+        /// <summary>M30：可由 SnapshotScheduler 传入本轮已扫好的 BuildingEntity[]（与陷阱层共用一次扫描）；null 时自己扫。</summary>
+        internal static void Refresh(BuildingEntity[] builds)
         {
             Hostiles.Clear();
             Dictionary<int, float> next = new Dictionary<int, float>();
@@ -43,7 +46,7 @@ namespace Live.Modules.Render
                 AddHostile(guard.transform, L.K("guard"), guard.GetComponent<BuildingEntity>(), next);
             }
 
-            BuildingEntity[] builds = UnityEngine.Object.FindObjectsOfType<BuildingEntity>();
+            if (builds == null) builds = UnityEngine.Object.FindObjectsOfType<BuildingEntity>();
             for (int i = 0; i < builds.Length; i++)
             {
                 BuildingEntity bld = builds[i];

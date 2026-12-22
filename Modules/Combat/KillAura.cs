@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using HarmonyLib;
 using Live.Core;
 using Live.Modules.Render;
 using Live.Patches;
@@ -242,36 +241,6 @@ namespace Live.Modules.Combat
                 || t.GetComponent<CrystalEnemy>() != null) return KindHostile;
             if (bld != null && bld.animal) return KindAnimal;
             return KindSurvivor;
-        }
-    }
-
-    /// <summary>
-    /// 弹道改写：只改「KillAura 自己发起的那一枪」。排在 Aim 的 Shoot prefix（默认 Normal 优先级）之后执行，
-    /// 所以两模块同开时这一枪的最终方向仍由这里决定；玩家手动开的枪 pending 为空，本补丁一行不动。
-    /// </summary>
-    [HarmonyPatch(typeof(TurretScript), "Shoot")]
-    [HarmonyPriority(Priority.Last)]
-    internal static class KillAuraShootPatch
-    {
-        [HarmonyPrefix]
-        private static void Prefix(FireInfo info)
-        {
-            if (!KillAura.Active) return;
-            if (info == null || !info.ignoreBody) return;      // ignoreBody=true 只出现在非自杀枪的 GunScript::Fire（IL_01f4-01f9）
-
-            Vector2 point;
-            if (!CombatUtil.TryPending(CombatUtil.Source.KillAura, out point)) return;
-
-            try
-            {
-                Vector2 dir = point - info.pos;
-                if (dir.sqrMagnitude <= 0.0001f) return;
-                info.dir = dir.normalized;
-            }
-            catch (Exception e)
-            {
-                CombatLog.Once("KillAura.Shoot", e);
-            }
         }
     }
 }

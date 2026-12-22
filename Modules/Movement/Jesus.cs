@@ -90,6 +90,8 @@ namespace Live.Modules.Movement
                 float target = surface + Jesus.FloatHeight;
                 Rigidbody2D rb = __instance.rb;
                 if (rb == null) return;
+                // M7：只有本帧真的要写 gravityScale 才声明所有权（不泡水时不占用，交给 AntiGravity）。
+                if (!GravityArbiter.Claim(GravityOwner.Jesus)) return;
                 float vy = Mathf.Clamp((target - pos.y) * 3f, -Jesus.LiftSpeed, Jesus.LiftSpeed);
                 rb.gravityScale = 0f;
                 rb.velocity = new Vector2(rb.velocity.x, vy);

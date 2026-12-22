@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UGUI = UnityEngine.GUI;
@@ -136,10 +137,12 @@ namespace Live.GUI
             internal float Dir = 1f;
             internal float Wait;
             internal int Frame = -1;   // OnGUI 每帧可能来多趟（Layout/Repaint），位移只在第一趟推进
+            internal long LastUsed;    // L40：淘汰用的命中序号（越大越新），满表时只淘汰最旧的一批而不是整体 Clear
         }
 
         private static readonly Dictionary<string, MarqueeState> MarqueeCache =
             new Dictionary<string, MarqueeState>();
+        private static long _marqueeClock;
 
         /// <summary>
         /// 单行文本：放得下或未悬停时绘制结果与 Text 完全相同；悬停且超宽时横向滚动显示整行。
@@ -186,6 +189,7 @@ namespace Live.GUI
             if (key == null) return;
             MarqueeState state;
             if (!MarqueeCache.TryGetValue(key, out state)) return;
+            state.LastUsed = ++_marqueeClock;
             state.Offset = 0f;
             state.Dir = 1f;
             state.Wait = 0f;
@@ -198,10 +202,12 @@ namespace Live.GUI
             MarqueeState state;
             if (!MarqueeCache.TryGetValue(key, out state))
             {
-                if (MarqueeCache.Count >= MarqueeLimit) MarqueeCache.Clear();
+                // L40：满表不再整体 Clear（会把仍在滚动的热行也一起丢掉、下一趟全部重建）；淘汰最久未用的 1/4。
+                if (MarqueeCache.Count >= MarqueeLimit) TrimMarqueeCache();
                 state = new MarqueeState();
                 MarqueeCache[key] = state;
             }
+            state.LastUsed = ++_marqueeClock;
 
             if (state.Frame == Time.frameCount) return state.Offset;
             state.Frame = Time.frameCount;
@@ -227,6 +233,20 @@ namespace Live.GUI
                 state.Wait = MarqueePause;
             }
             return state.Offset;
+        }
+
+        /// <summary>淘汰最久未用的 1/4（按 LastUsed 升序）。只在插入且缓存已满时调用。</summary>
+        private static void TrimMarqueeCache()
+        {
+            int drop = MarqueeCache.Count / 4;
+            if (drop <= 0) drop = 1;
+
+            string[] keys = new string[MarqueeCache.Count];
+            MarqueeCache.Keys.CopyTo(keys, 0);
+            long[] used = new long[keys.Length];
+            for (int i = 0; i < keys.Length; i++) used[i] = MarqueeCache[keys[i]].LastUsed;
+            Array.Sort(used, keys);
+            for (int i = 0; i < drop && i < keys.Length; i++) MarqueeCache.Remove(keys[i]);
         }
 
         /// <summary>手绘三角箭头：down=true 为 ▼（已展开），false 为 ▶（已折叠）。</summary>
@@ -276,10 +296,15 @@ namespace Live.GUI
             }
         }
 
+        // M44：Measure 每次调用都 new GUIContent(text) 是 ClickGUI 打开期间持续的 GC 来源；复用一个静态 GUIContent。
+        // CalcSize 是同步调用，只读取当前 text，不存在重入问题（全部调用都在主线程 OnGUI 内）。
+        private static readonly GUIContent MeasureContent = new GUIContent();
+
         internal static Vector2 Measure(string text, GUIStyle style)
         {
             if (style == null || string.IsNullOrEmpty(text)) return Vector2.zero;
-            return style.CalcSize(new GUIContent(text));
+            MeasureContent.text = text;
+            return style.CalcSize(MeasureContent);
         }
 
         // ───────────────────── 横向放不下时的手动省略号 ─────────────────────
@@ -290,6 +315,38 @@ namespace Live.GUI
         private const string Ellipsis = "…";
         private const int FitCacheLimit = 512;
 
+        /// <summary>M44：Fit 缓存键改成值类型（字号 + 取整宽度 + 原文），不再每次调用拼三段字符串。</summary>
+        private struct FitKey : IEquatable<FitKey>
+        {
+            private readonly int _size;
+            private readonly int _width;
+            private readonly string _text;
+
+            internal FitKey(int size, int width, string text)
+            {
+                _size = size;
+                _width = width;
+                _text = text;
+            }
+
+            public bool Equals(FitKey other)
+            {
+                return _size == other._size && _width == other._width
+                    && string.Equals(_text, other._text, StringComparison.Ordinal);
+            }
+
+            public override bool Equals(object obj) { return obj is FitKey && Equals((FitKey)obj); }
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int hash = _size * 397 ^ _width;
+                    return hash * 397 ^ (_text != null ? _text.GetHashCode() : 0);
+                }
+            }
+        }
+
         /// <summary>缓存项：LastUsed 是单调递增的命中序号（越大越新），用于淘汰最久未使用的一批。</summary>
         private struct FitEntry
         {
@@ -297,7 +354,7 @@ namespace Live.GUI
             internal long LastUsed;
         }
 
-        private static readonly Dictionary<string, FitEntry> FitCache = new Dictionary<string, FitEntry>();
+        private static readonly Dictionary<FitKey, FitEntry> FitCache = new Dictionary<FitKey, FitEntry>();
         private static long _fitClock;
 
         /// <summary>
@@ -311,7 +368,7 @@ namespace Live.GUI
         {
             if (string.IsNullOrEmpty(text) || style == null || maxWidth <= 0f) return text;
 
-            string key = style.fontSize.ToString() + "|" + Mathf.FloorToInt(maxWidth).ToString() + "|" + text;
+            FitKey key = new FitKey(style.fontSize, Mathf.FloorToInt(maxWidth), text);
             FitEntry cached;
             if (FitCache.TryGetValue(key, out cached))
             {
@@ -332,7 +389,7 @@ namespace Live.GUI
             int drop = FitCache.Count / 4;
             if (drop <= 0) drop = 1;
 
-            string[] keys = new string[FitCache.Count];
+            FitKey[] keys = new FitKey[FitCache.Count];
             FitCache.Keys.CopyTo(keys, 0);
             long[] used = new long[keys.Length];
             for (int i = 0; i < keys.Length; i++) used[i] = FitCache[keys[i]].LastUsed;

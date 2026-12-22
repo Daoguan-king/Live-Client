@@ -1,12 +1,19 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
-using System.Text;
 using BepInEx.Configuration;
 
 namespace Live.Core
 {
+    /// <summary>
+    /// M4：模块侧配置值迁移钩子。schema 低于 ConfigMigrations.CurrentSchema 时由
+    /// ConfigMigrations.MigrateSchemaValues 调用；模块可借此迁移自己的历史值，而不必把特例写进 Core。
+    /// </summary>
+    internal interface IConfigMigration
+    {
+        void MigrateConfig(ConfigFile config, int fromSchema);
+    }
+
     /// <summary>
     /// 配置的「跨版本」部分：[LiveMeta] schema 与模块改名迁移；ConfigStore 只管单模块读写。
     /// 流程（ConfigStore.LoadAll 驱动，顺序不可换）：CollectRenamedValues 只读取出旧段值 →
@@ -28,8 +35,12 @@ namespace Live.Core
         /// </summary>
         internal const int CurrentSchema = 2;
 
-        private const string SchemaDescription = "配置格式版本，供改名 / 字段迁移使用，请勿手改。";
-        private const string MigratedDescription = "由模块改名迁移自段 ";
+        // L2：写进 cfg 的注释跟随当前界面语言（英文玩家不再只看到中文）。
+        private static string SchemaDescription
+            => L.T("配置格式版本，供改名 / 字段迁移使用，请勿手改。", "Config format version used for renames / field migrations; do not edit by hand.");
+
+        private static string MigratedDescription
+            => L.T("由模块改名迁移自段 ", "Migrated from module section ");
 
         /// <summary>模块在配置文件里的段名（写侧唯一入口；反解见 TryParseSection）。</summary>
         internal static string SectionNameOf(ModuleBase module)
@@ -48,7 +59,7 @@ namespace Live.Core
             string escaped = section.Substring(ModuleSectionPrefix.Length);
             if (escaped.Length == 0) return false;
 
-            string name = UnescapeKey(escaped);
+            string name = ConfigStore.UnescapeKey(escaped);
             // 往返必须回到原串：否则这个段名不是 SectionNameOf 写出来的，归属不可信。
             if (!string.Equals(ConfigStore.EscapeKey(name), escaped, StringComparison.Ordinal)) return false;
 
@@ -56,36 +67,15 @@ namespace Live.Core
             return true;
         }
 
-        /// <summary>EscapeKey 的逆运算（EscapeKey 在 ConfigStore；两者成对出现才能保证可逆）。</summary>
-        private static string UnescapeKey(string escaped)
-        {
-            if (string.IsNullOrEmpty(escaped)) return escaped;
-
-            StringBuilder sb = new StringBuilder(escaped.Length);
-            for (int i = 0; i < escaped.Length; i++)
-            {
-                char c = escaped[i];
-                if (c == '%' && i + 4 < escaped.Length
-                    && int.TryParse(escaped.Substring(i + 1, 4), NumberStyles.HexNumber,
-                        CultureInfo.InvariantCulture, out int code))
-                {
-                    sb.Append((char)code);
-                    i += 4;
-                }
-                else
-                {
-                    sb.Append(c);
-                }
-            }
-            return sb.ToString();
-        }
-
         /// <summary>把 [LiveMeta] 的 Schema 对齐到 CurrentSchema（每次 SaveAll 都会执行）。</summary>
         internal static void WriteSchema(ConfigFile config)
         {
             if (config == null) return;
+            bool previousSave = config.SaveOnConfigSet;
             try
             {
+                // H5：即便被单独调用也不触发逐次 set 写盘（整批写盘由调用方的 WithBatchSave + Save 完成）。
+                config.SaveOnConfigSet = false;
                 ConfigEntry<int> schema = config.Bind(LiveMetaSection, SchemaKey, CurrentSchema, SchemaDescription);
                 if (schema.Value != CurrentSchema) schema.Value = CurrentSchema;
             }
@@ -94,17 +84,52 @@ namespace Live.Core
                 // 用户把 Schema 手改成非整数时 Bind<int> 会抛；不能因此中断模块配置写盘。
                 LivePlugin.Log?.LogError("配置版本写入失败: " + e.Message);
             }
+            finally
+            {
+                config.SaveOnConfigSet = previousSave;
+            }
         }
 
-        /// <summary>读一次旧版本号，仅用于日志；迁移是否执行由段内容决定，重复启动天然幂等。</summary>
+        /// <summary>
+        /// 读磁盘上的 schema（M4）：有 [LiveMeta] Schema 用它；没有 [LiveMeta] 但已有 [Module.*]
+        /// 的旧配置按 schema 0 处理（不能当成 CurrentSchema 新装）；文件不存在/完全为空才是新装。
+        /// </summary>
+        private static int ReadDiskSchema(ConfigFile config)
+        {
+            string path = config == null ? null : config.ConfigFilePath;
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return CurrentSchema;
+
+            Dictionary<string, HashSet<string>> sections = ReadSectionKeys(path);
+            if (sections.TryGetValue(LiveMetaSection, out HashSet<string> metaKeys) && metaKeys.Contains(SchemaKey))
+            {
+                ConfigFile reader = OpenReadOnlyReader(path);
+                if (reader == null) return CurrentSchema;
+                try
+                {
+                    return reader.Bind(LiveMetaSection, SchemaKey, CurrentSchema, SchemaDescription).Value;
+                }
+                catch (Exception e)
+                {
+                    // 非整数等坏值：不猜版本，按当前 schema 处理以避免误迁移用户配置。
+                    LivePlugin.Log?.LogWarning("配置 schema 读取失败，按当前版本处理: " + e.Message);
+                    return CurrentSchema;
+                }
+            }
+
+            foreach (string section in sections.Keys)
+                if (section.StartsWith(ModuleSectionPrefix, StringComparison.Ordinal)) return 0;
+            return CurrentSchema;
+        }
+
+        /// <summary>读一次旧版本号用于日志（修 M4：此前 TryGetEntry 在 Bind 前恒 false，从不打印）。</summary>
         internal static void LogSchemaUpgrade(ConfigFile config)
         {
             if (config == null) return;
             try
             {
-                if (!config.TryGetEntry<int>(LiveMetaSection, SchemaKey, out ConfigEntry<int> entry)) return;
-                if (entry.Value == CurrentSchema) return;
-                LivePlugin.Log?.LogInfo("[Config] 配置 schema " + entry.Value + " → " + CurrentSchema +
+                int schema = ReadDiskSchema(config);
+                if (schema == CurrentSchema) return;
+                LivePlugin.Log?.LogInfo("[Config] 配置 schema " + schema + " → " + CurrentSchema +
                                         "（改名的段按 ModuleAliases 迁移，其余原样保留）");
             }
             catch (Exception e)
@@ -126,29 +151,48 @@ namespace Live.Core
             if (config == null || modules == null) return;
             try
             {
-                // 必须用 Bind 读：BepInEx 的 TryGetEntry 只认已 Bind 过的条目，
-                // 而 Schema 在 LoadAll 阶段尚未被 Bind（WriteSchema 在 SaveAll 才 Bind），
-                // 用 TryGetEntry 会恒 false 导致迁移静默跳过。Bind 会读入文件原值（新装无键则取默认）。
-                ConfigEntry<int> entry = config.Bind(LiveMetaSection, SchemaKey, CurrentSchema, SchemaDescription);
-                if (entry.Value >= CurrentSchema) return;
-                ModuleBase ninja = null;
+                // M4：从磁盘语义读 schema——无 [LiveMeta] 但有 [Module.*] 的老配置按 0 处理；
+                // 新装（文件不存在/无模块段）按 CurrentSchema 直接跳过。
+                int fromSchema = ReadDiskSchema(config);
+                if (fromSchema >= CurrentSchema) return;
+                // 注意：这里故意不 Bind [LiveMeta]——迁移只改模块设置值（经 Changed 标脏 → 去抖 SaveAll）；
+                // SaveAll 的 WriteSchema 与值落盘在同一次写盘里完成。若提前 Bind，LoadAll 末尾的保存会把
+                // Schema 先升到当前版本而迁移值还没写盘，崩溃就会留下「已升级但未迁移」的半截配置。
+
                 IReadOnlyList<ModuleBase> all = modules.Modules;
                 for (int i = 0; i < all.Count; i++)
-                    if (all[i] != null && all[i].Name == "Ninja") { ninja = all[i]; break; }
-                if (ninja == null) return;
-                int bumped = 0;
-                IReadOnlyList<Setting> settings = ninja.Settings;
-                for (int i = 0; i < settings.Count; i++)
                 {
-                    if (settings[i] is BoolSetting b && (b.Key == "drone" || b.Key == "follow") && !b.Value)
+                    ModuleBase module = all[i];
+                    IConfigMigration hook = module as IConfigMigration;
+                    if (hook == null) continue;
+                    try { hook.MigrateConfig(config, fromSchema); }
+                    catch (Exception hookError)
                     {
-                        b.Value = true;
-                        bumped++;
+                        LivePlugin.Log?.LogError("配置值迁移失败 " + module.Name + ": " + hookError);
                     }
                 }
-                if (bumped > 0)
-                    LivePlugin.Log?.LogInfo("[Config] schema " + entry.Value + " → " + CurrentSchema +
-                                            "：Ninja 冷冻无人机防护（drone/follow）按新默认开启 " + bumped + " 项");
+
+                // 历史特例兜底：Ninja 尚未迁到 IConfigMigration 钩子前，Core 代它做 schema 1→2 的迁移。
+                // Ninja 自己实现 IConfigMigration 后这里自动让位（不再执行硬编码）。
+                ModuleBase ninja = null;
+                for (int i = 0; i < all.Count; i++)
+                    if (all[i] != null && all[i].Name == "Ninja") { ninja = all[i]; break; }
+                if (ninja != null && !(ninja is IConfigMigration))
+                {
+                    int bumped = 0;
+                    IReadOnlyList<Setting> settings = ninja.Settings;
+                    for (int i = 0; i < settings.Count; i++)
+                    {
+                        if (settings[i] is BoolSetting b && (b.Key == "drone" || b.Key == "follow") && !b.Value)
+                        {
+                            b.Value = true;
+                            bumped++;
+                        }
+                    }
+                    if (bumped > 0)
+                        LivePlugin.Log?.LogInfo("[Config] schema " + fromSchema + " → " + CurrentSchema +
+                                                "：Ninja 冷冻无人机防护（drone/follow）按新默认开启 " + bumped + " 项");
+                }
             }
             catch (Exception e)
             {
@@ -292,6 +336,56 @@ namespace Live.Core
             {
                 config.SaveOnConfigSet = previousSave;
             }
+        }
+
+        /// <summary>
+        /// M4：设置项改 key 的读取阶段（只读，不写盘）：对每条「段名 → 旧 key → 新 key」，
+        /// 仅当文件里已有旧 key、且新 key 不在该段时，取出旧 key 的原始文本作为 Bind(newKey) 的默认值。
+        /// 旧 key 原样保留在文件里（不做删除性操作）；新 key 一旦存在就永远以新 key 为准。
+        /// </summary>
+        internal static Dictionary<string, Dictionary<string, string>> CollectSettingAliasDefaults(
+            ConfigFile config, IReadOnlyDictionary<string, Dictionary<string, string>> aliases)
+        {
+            var result = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+            if (config == null || aliases == null || aliases.Count == 0) return result;
+            string path = config.ConfigFilePath;
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return result;
+
+            Dictionary<string, HashSet<string>> sections = ReadSectionKeys(path);
+            if (sections.Count == 0) return result;
+
+            ConfigFile reader = null;
+            foreach (KeyValuePair<string, Dictionary<string, string>> sectionPair in aliases)
+            {
+                string section = sectionPair.Key;
+                if (string.IsNullOrEmpty(section) || sectionPair.Value == null || sectionPair.Value.Count == 0) continue;
+                if (!sections.TryGetValue(section, out HashSet<string> keys) || keys.Count == 0) continue;
+
+                foreach (KeyValuePair<string, string> pair in sectionPair.Value)
+                {
+                    if (string.IsNullOrEmpty(pair.Key) || string.IsNullOrEmpty(pair.Value)) continue;
+                    string oldKey = ConfigStore.EscapeKey(pair.Key);
+                    string newKey = ConfigStore.EscapeKey(pair.Value);
+                    if (string.Equals(oldKey, newKey, StringComparison.Ordinal)) continue;
+                    if (keys.Contains(newKey) || !keys.Contains(oldKey)) continue;
+
+                    if (reader == null)
+                    {
+                        reader = OpenReadOnlyReader(path);
+                        if (reader == null) return result;
+                    }
+                    string raw = reader.Bind<string>(section, oldKey, "").Value;
+                    Dictionary<string, string> map;
+                    if (!result.TryGetValue(section, out map))
+                    {
+                        map = new Dictionary<string, string>(StringComparer.Ordinal);
+                        result[section] = map;
+                    }
+                    map[newKey] = raw;
+                    LivePlugin.Log?.LogInfo("[Config] 设置项改名迁移：段 " + section + " 的 " + oldKey + " → " + newKey);
+                }
+            }
+            return result;
         }
 
         /// <summary>

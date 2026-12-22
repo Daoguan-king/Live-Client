@@ -921,6 +921,9 @@
   "customrules_invalid_number": "数字无效，保持原值",
   "customrules_item_pick_title": "选择物品",
   "customrules_item_db_empty": "物品库未就绪（先进入游戏）",
+  "customrules_undo_remove": "撤销删除",
+  "customrules_removed_pending": "已删除（尚未写入文件，可撤销）",
+  "customrules_undo_done": "已撤销删除",
   "cr_trigger_health": "生命",
   "cr_trigger_consciousness": "意识",
   "cr_trigger_stamina": "体力",
@@ -1120,5 +1123,6 @@
   "terraform_kind_liquid": "液体",
   "terraform_liquid_list": "液体（水 / 岩浆 …）",
   "terraform_selected_liquid": "当前液体",
-  "terraform_freeze_fluid": "凝固液体模拟（勾选后已画液体不被冲走）"
+  "terraform_freeze_fluid": "凝固液体模拟（勾选后已画液体不被冲走）",
+  "music_window_key": "打开/关闭音乐窗口快捷键"
 }

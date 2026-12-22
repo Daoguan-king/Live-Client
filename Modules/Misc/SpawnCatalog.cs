@@ -23,7 +23,7 @@ namespace Live.Modules.Misc
     /// 同名变体（编辑器副本，GameObject 名相同）：只留一条，分类取「最具体」的那一类（生物 &gt; 陷阱 &gt; 其它），
     /// 名字带 " (1)" 这类副本后缀的、且存在同名基名时跳过（LoadAll 会把它们也列出来，但它们不是可用的资源路径）。
     ///
-    /// 成本：整个进程只做一次 LoadAll（游戏开控制台时同样做一次），之后 Ensure 只是一次 bool 读；
+    /// 成本：成功前每次重试做一次 LoadAll（失败按 5 秒退避）；成功后 Ensure 只是一次 bool 读 + 语言比较；
     /// 耗时打进日志（[Misc] 生成名单：N 个预制体（生物 a / 陷阱 b / 其它 c））。
     /// </summary>
     internal static class SpawnCatalog
@@ -35,7 +35,7 @@ namespace Live.Modules.Misc
         /// <summary>单个分类的条目上限（窗口自己也会再兜一次）。</summary>
         private const int MaxEntries = 400;
 
-        /// <summary>资源还没就绪（LoadAll 返回空）时的最多重试次数，防止每帧重新 LoadAll。</summary>
+        /// <summary>空结果先按 5 秒退避重试；到这一次数才记 Warning（之后继续按 5 秒重试，不永久放弃）。</summary>
         private const int MaxEmptyBuilds = 3;
 
         private static readonly List<PickerEntry> Every = new List<PickerEntry>();
@@ -50,12 +50,16 @@ namespace Live.Modules.Misc
             new Dictionary<string, string>(StringComparer.Ordinal);
 
         private static bool _built;
-        private static bool _failed;
         private static int _emptyBuilds;
         private static int _version;
+        private static float _retryAt;
+        private static int _attempt;
 
         /// <summary>建名单时的界面语言：换语言只重算显示名（Locale 是运行期的），不重新 LoadAll。</summary>
         private static L.Lang _namesLanguage;
+
+        /// <summary>建名单时的游戏语言：显示名来自 Locale.GetBuilding，游戏语言变了也要重算。</summary>
+        private static string _gameLanguage;
 
         /// <summary>O(1) 版本号：建好一次 / 换语言各变一次（窗口只在它变化时重新拉列表）。</summary>
         internal static int Version
@@ -170,14 +174,15 @@ namespace Live.Modules.Misc
 
         private static void Ensure()
         {
-            if (_failed) return;
-
             if (_built)
             {
                 // 换语言后显示名是旧的（缓存里存的是当时 Locale 的结果）：只重算名字，代价可忽略。
-                if (_namesLanguage != L.Language) RefreshNames();
+                if (_namesLanguage != L.Language
+                    || !string.Equals(_gameLanguage, Locale.currentLangName, StringComparison.Ordinal)) RefreshNames();
                 return;
             }
+
+            if (Time.unscaledTime < _retryAt) return;
 
             Stopwatch watch = Stopwatch.StartNew();
 
@@ -187,12 +192,11 @@ namespace Live.Modules.Misc
                 GameObject[] prefabs = Resources.LoadAll<GameObject>(string.Empty);
                 if (prefabs == null || prefabs.Length == 0)
                 {
-                    if (++_emptyBuilds >= MaxEmptyBuilds)
-                    {
-                        _failed = true;
-                        MiscLog.Info("生成名单为空：资源里没有可读的预制体（已放弃重建）"
-                                     + " (spawn catalog empty: Resources.LoadAll returned nothing)");
-                    }
+                    _emptyBuilds++;
+                    _retryAt = Time.unscaledTime + 5f;
+                    if (_emptyBuilds == MaxEmptyBuilds || (_emptyBuilds > MaxEmptyBuilds && _emptyBuilds % 10 == 0))
+                        LivePlugin.Log?.LogWarning("[Misc] 生成名单为空：资源里没有可读的预制体（第 " + _emptyBuilds
+                                                   + " 次，5 秒后继续重试）(spawn catalog empty: Resources.LoadAll returned nothing)");
                     return;
                 }
 
@@ -202,6 +206,10 @@ namespace Live.Modules.Misc
 
                 _built = true;
                 _namesLanguage = L.Language;
+                _gameLanguage = Locale.currentLangName;
+                _attempt = 0;
+                _emptyBuilds = 0;
+                _retryAt = 0f;
                 _version++;
                 MiscLog.Info("生成名单：" + Every.Count + " 个预制体（生物 " + Count(Creature)
                              + " / 陷阱 " + Count(Trap) + " / 其它 " + Count(Other) + "）"
@@ -214,8 +222,11 @@ namespace Live.Modules.Misc
             }
             catch (Exception e)
             {
-                _failed = true;
-                MiscLog.Once("SpawnCatalog.Build", e);
+                _attempt++;
+                _retryAt = Time.unscaledTime + 5f;
+                if (_attempt == 1) MiscLog.Once("SpawnCatalog.Build", e);
+                if (_attempt >= 5 && (_attempt == 5 || _attempt % 10 == 0))
+                    LivePlugin.Log?.LogWarning("[Misc] SpawnCatalog 连续建立失败 " + _attempt + " 次，5 秒后继续重试: " + e.Message);
                 return;
             }
         }
@@ -382,6 +393,7 @@ namespace Live.Modules.Misc
         private static void RefreshNames()
         {
             _namesLanguage = L.Language;
+            _gameLanguage = Locale.currentLangName;
             Names.Clear();
 
             for (int i = 0; i < Cats.Count; i++)

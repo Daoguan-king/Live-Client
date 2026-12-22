@@ -116,7 +116,8 @@ namespace Live.Modules.Render
         {
             try
             {
-                if (Time.unscaledTime >= _nextDynamiteRefresh)
+                // M30：开关关掉时不再做 0.1s 一次的全场景扫（炸药棒列表只在绘制时读，开关关着不画）。
+                if (_showDynamite.Value && Time.unscaledTime >= _nextDynamiteRefresh)
                 {
                     _nextDynamiteRefresh = Time.unscaledTime + DynamiteRefresh;
                     RefreshDynamite();
@@ -126,14 +127,20 @@ namespace Live.Modules.Render
                 _nextRefresh = Time.unscaledTime + RefreshInterval;
 
                 _mines.Clear();
-                MineScript[] mines = UnityEngine.Object.FindObjectsOfType<MineScript>();
-                for (int i = 0; i < mines.Length; i++)
-                    if (mines[i] != null) _mines.Add(mines[i]);
+                if (_showMines.Value)
+                {
+                    MineScript[] mines = UnityEngine.Object.FindObjectsOfType<MineScript>();
+                    for (int i = 0; i < mines.Length; i++)
+                        if (mines[i] != null) _mines.Add(mines[i]);
+                }
 
                 _gunmines.Clear();
-                GunmineScript[] gunmines = UnityEngine.Object.FindObjectsOfType<GunmineScript>();
-                for (int i = 0; i < gunmines.Length; i++)
-                    if (gunmines[i] != null) _gunmines.Add(gunmines[i]);
+                if (_showGunmines.Value)
+                {
+                    GunmineScript[] gunmines = UnityEngine.Object.FindObjectsOfType<GunmineScript>();
+                    for (int i = 0; i < gunmines.Length; i++)
+                        if (gunmines[i] != null) _gunmines.Add(gunmines[i]);
+                }
             }
             catch (Exception e)
             {
@@ -198,6 +205,10 @@ namespace Live.Modules.Render
 
         public override void OnGui()
         {
+            // M25：纯绘制入口，只在 Repaint 趟跑（Layout/输入事件趟跳过投影与字符串）。
+            Event current = Event.current;
+            if (current != null && current.type != EventType.Repaint) return;
+
             try
             {
                 Camera camera = Camera.main;
@@ -266,12 +277,7 @@ namespace Live.Modules.Render
         }
     }
 
-    [HarmonyLib.HarmonyPatch(typeof(WorldGeneration), "RegenerateWorld")]
-    internal static class ExplosiveTimerInvalidatePatch
-    {
-        [HarmonyLib.HarmonyPostfix]
-        private static void Postfix() => ExplosiveTimer.Invalidate();
-    }
+    // RegenerateWorld 的失效补丁已并入 Snapshots/RegenerateWorldPatch.cs 的 RenderRegenerateWorldPatch（M30）。
 
     /// <summary>
     /// 地雷引爆事件：MineScript::pressed 只在 OnCollisionEnter2D 里被置 true

@@ -1,6 +1,7 @@
 using System;
 using HarmonyLib;
 using Live.Core;
+using UnityEngine;
 
 namespace Live.Modules.Movement
 {
@@ -38,24 +39,31 @@ namespace Live.Modules.Movement
     [HarmonyPatch(typeof(Body), "HandleGroundedState")]
     internal static class NoSlipperyPatch
     {
+        /// <summary>字段解析失败后的重试间隔（秒）：只对字段查找失败限时重试，不再被运行时异常永久闩死。</summary>
+        private const float LookupRetrySeconds = 60f;
+
         private static AccessTools.FieldRef<Body, bool> _slippery;
-        private static bool _failed;
+        private static float _nextLookup;
 
         private static AccessTools.FieldRef<Body, bool> Slippery
         {
             get
             {
-                if (_slippery == null && !_failed)
+                if (_slippery != null) return _slippery;
+                if (Time.unscaledTime < _nextLookup) return null;
+                try
                 {
-                    try
+                    _slippery = AccessTools.FieldRefAccess<Body, bool>("slippery");
+                    if (_slippery == null)
                     {
-                        _slippery = AccessTools.FieldRefAccess<Body, bool>("slippery");
+                        _nextLookup = Time.unscaledTime + LookupRetrySeconds;
+                        MovementLog.Info("NoSlippery: Body.slippery 字段解析为空，" + LookupRetrySeconds + " 秒后重试");
                     }
-                    catch (Exception e)
-                    {
-                        _failed = true;
-                        MovementLog.Once("NoSlippery.FieldRef", e);
-                    }
+                }
+                catch (Exception e)
+                {
+                    _nextLookup = Time.unscaledTime + LookupRetrySeconds;
+                    MovementLog.Info("NoSlippery: Body.slippery 字段解析失败，" + LookupRetrySeconds + " 秒后重试: " + e.Message);
                 }
                 return _slippery;
             }
@@ -74,7 +82,7 @@ namespace Live.Modules.Movement
             }
             catch (Exception e)
             {
-                _failed = true;
+                // 运行时异常只记日志，不再当作字段解析失败的永久闩。
                 MovementLog.Once("NoSlippery.Postfix", e);
             }
         }

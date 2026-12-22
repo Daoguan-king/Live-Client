@@ -16,7 +16,8 @@ namespace Live.GUI
             if (module == null) return;
 
             float rh = row.height;
-            bool enabled = module.Enabled;
+            // 显示运行态：故障模块（Faulted）保留用户意图 Enabled=true 但已停跑，不画成绿色。
+            bool enabled = module.Running;
             bool hover = interactive && row.Contains(localMouse);
 
             ModuleTooltips.Hover(module, row, hover);

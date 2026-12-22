@@ -5,7 +5,7 @@ using UnityEngine;
 namespace Live.Core
 {
     /// <summary>
-    /// 设置项基类：只保存数据并自带序列化，渲染由 GUI 层负责（SettingsRenderer）。
+    /// 设置项基类：只保存数据并自带序列化，渲染由 GUI 层负责（GUI/SettingsPopup.cs）。
     /// </summary>
     public abstract class Setting
     {
@@ -85,7 +85,11 @@ namespace Live.Core
         public BoolSetting(string key, string label, bool value = false) : base(key, label) => _value = value;
 
         public override string Serialize() => _value ? "1" : "0";
-        public override void Deserialize(string raw) => _value = raw == "1" || raw.Equals("true", StringComparison.OrdinalIgnoreCase);
+        public override void Deserialize(string raw) => _value = IsTrue(raw);
+
+        /// <summary>布尔配置文本的唯一解析规则（"1" 或 "true"，大小写不敏感）；其它一律视为 false。</summary>
+        internal static bool IsTrue(string raw)
+            => raw == "1" || (raw != null && raw.Equals("true", StringComparison.OrdinalIgnoreCase));
     }
 
     public sealed class SliderSetting : Setting
@@ -183,14 +187,47 @@ namespace Live.Core
 
         public EnumSetting(string key, string label, string[] options, int index = 0) : base(key, label)
         {
-            Options = options ?? new[] { "" };
+            Options = options == null || options.Length == 0 ? new[] { "" } : options;
             _index = Math.Max(0, Math.Min(Options.Length - 1, index));
         }
 
-        public override string Serialize() => _index.ToString(CultureInfo.InvariantCulture);
+        // M3：以选项文本为身份（选项增删/重排后仍指向同一项），并附带序号作为语言切换等
+        // 文本对不上时的回退（选项文本由 L.K 生成，切换语言后文本会变）。
+        private const char IndexSeparator = '\u001F';
+
+        public override string Serialize()
+            => Options[_index] + IndexSeparator + _index.ToString(CultureInfo.InvariantCulture);
+
         public override void Deserialize(string raw)
         {
-            if (int.TryParse(raw, out int i)) _index = Math.Max(0, Math.Min(Options.Length - 1, i));
+            if (string.IsNullOrEmpty(raw)) return;
+
+            string text = raw;
+            int fallback = -1;
+            int sep = raw.LastIndexOf(IndexSeparator);
+            if (sep >= 0)
+            {
+                if (int.TryParse(raw.Substring(sep + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int stored))
+                    fallback = stored;
+                text = raw.Substring(0, sep);
+            }
+            else
+            {
+                // 兼容旧版：纯序号（没有任何分隔符且不是已有选项文本时按序号解析）。
+                if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int legacy))
+                {
+                    _index = Math.Max(0, Math.Min(Options.Length - 1, legacy));
+                    return;
+                }
+            }
+
+            int byText = Array.IndexOf(Options, text);
+            if (byText >= 0)
+            {
+                _index = byText;
+                return;
+            }
+            if (fallback >= 0) _index = Math.Max(0, Math.Min(Options.Length - 1, fallback));
         }
     }
 

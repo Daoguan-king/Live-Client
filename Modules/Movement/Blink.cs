@@ -38,7 +38,17 @@ namespace Live.Modules.Movement
             }
             finally
             {
-                SetEnabled(false);
+                // 自关走 Manager（同 Immortal）：让 StateChanged 照常触发、ConfigStore 标脏；拿不到 Manager 才退回直接 SetEnabled。
+                try
+                {
+                    ModuleManager manager = LivePlugin.Instance != null ? LivePlugin.Instance.Modules : null;
+                    if (manager != null) manager.SetEnabled(this, false);
+                    else SetEnabled(false);
+                }
+                catch (Exception e)
+                {
+                    MovementLog.Once("Blink.DisableSelf", e);
+                }
             }
         }
 

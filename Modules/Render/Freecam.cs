@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Live.Core;
 using Live.GUI;
 using Live.GUI.Hud;
+using Live.Patches;
 using UnityEngine;
 using GD = Live.GUI.Draw;
 using UGUI = UnityEngine.GUI;
@@ -147,17 +148,22 @@ namespace Live.Modules.Render
             ConsoleScript console = ConsoleScript.instance;
             if (console != null)
             {
-                Vector2 delta = Vector2.zero;
-                if (Input.GetKey(KeyCode.D)) delta.x += 1f;
-                if (Input.GetKey(KeyCode.A)) delta.x -= 1f;
-                if (Input.GetKey(KeyCode.W)) delta.y += 1f;
-                if (Input.GetKey(KeyCode.S)) delta.y -= 1f;
-
-                if (delta.sqrMagnitude > 0f)
+                // M28：输入被阻断（ClickGUI 打开 / HUD 面板接管键鼠）时不读 WASD —— 否则在搜索框里输入含 wasd 的
+                // 文本时相机会持续漂移。isFreecam/冻结/钳制仍照常维持（不提前 return）。
+                if (!GameInputBlocker.Blocked && !HudLayer.WantsInput)
                 {
-                    delta.x *= _horizontal.ValueF * Time.unscaledDeltaTime;
-                    delta.y *= _vertical.ValueF * Time.unscaledDeltaTime;
-                    console.freecamPos += delta;
+                    Vector2 delta = Vector2.zero;
+                    if (Input.GetKey(KeyCode.D)) delta.x += 1f;
+                    if (Input.GetKey(KeyCode.A)) delta.x -= 1f;
+                    if (Input.GetKey(KeyCode.W)) delta.y += 1f;
+                    if (Input.GetKey(KeyCode.S)) delta.y -= 1f;
+
+                    if (delta.sqrMagnitude > 0f)
+                    {
+                        delta.x *= _horizontal.ValueF * Time.unscaledDeltaTime;
+                        delta.y *= _vertical.ValueF * Time.unscaledDeltaTime;
+                        console.freecamPos += delta;
+                    }
                 }
 
                 // 回写：相机 transform 被游戏钳在 ±limit 内，freecamPos 不受约束 —— 到边界后继续按方向键
@@ -350,6 +356,10 @@ namespace Live.Modules.Render
 
         public override void OnGui()
         {
+            // M25：纯绘制入口，只在 Repaint 趟跑（轨迹投影/旋转每帧只需一次）。
+            Event current = Event.current;
+            if (current != null && current.type != EventType.Repaint) return;
+
             try
             {
                 RenderTrail();

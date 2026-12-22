@@ -364,7 +364,24 @@ namespace Live.Modules.World.Path
 
         public override void OnEnable()
         {
+            // M19：补丁/反射一次性健康检查 —— 缺失即拒绝启用（否则拆放方块后缓存陈旧、终端 # 命令全变 Invalid command）。
+            if (!PathHealth.Check(out string problem))
+            {
+                Active = false;
+                LivePlugin.Log?.LogError("[Path] Baritone: health check failed, refusing to enable: " + problem);
+                Notifications.Show(L.T("寻路所需补丁缺失，已拒绝启用：" + problem,
+                    "Pathfinder patches missing, refusing to enable: " + problem), false);
+                try { LivePlugin.Instance?.Modules?.SetEnabled(this, false); }
+                catch (Exception e) { WorldLog.Once("Baritone.DisableOnUnhealthy", e); }
+                return;
+            }
+
             Active = true;
+            // L17：模块级 static 在禁用/语言重建后复位，重启用时不带旧会话的重算节流/状态。
+            _lastPlanAt = 0f;
+            _lastStatus = "";
+            _hasReplanCell = false;
+            _lastReplanCell = default(Vector2Int);
             // 一行带上"这次搜索实际会用到的定价"：挖掘两项 + 危险倍率，用户反馈"还是乱挖/还是往陷阱走"时先看这一行。
             MoveCosts costs = BuildCosts();
             WorldLog.Info("[Path] Baritone 启用：HUD 注册=" + _hudRegistered + "，navKey=" + _navKey.Value

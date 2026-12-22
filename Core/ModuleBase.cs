@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System;
 using UnityEngine;
 
 namespace Live.Core
@@ -22,6 +23,15 @@ namespace Live.Core
 
         public bool Enabled { get; private set; }
 
+        /// <summary>
+        /// 运行期故障标记（H4）：Enabled 保留用户意图（故障不落盘），Faulted=true 表示本实例因异常停跑。
+        /// 调度一律看 Running；用户重新启用时清掉 Faulted 并重试 OnEnable。
+        /// </summary>
+        public bool Faulted { get; internal set; }
+
+        /// <summary>实际调度判据：用户意图开启且未处于故障态。</summary>
+        public bool Running => Enabled && !Faulted;
+
         public KeybindSetting Bind { get; }
 
         public IReadOnlyList<Setting> Settings => _settings;
@@ -39,10 +49,46 @@ namespace Live.Core
 
         public void SetEnabled(bool enabled)
         {
-            if (Enabled == enabled) return;
-            Enabled = enabled;
-            if (enabled) OnEnable();
-            else OnDisable();
+            if (enabled)
+            {
+                if (Enabled && !Faulted) return;
+
+                if (Enabled)
+                {
+                    // 运行期故障后的重试：先把上一次 OnEnable 可能已经拿到的状态归还，再重新启用。
+                    try { OnDisable(); }
+                    catch (Exception e) { LivePlugin.Log?.LogError("[Module] " + Name + " OnDisable 异常: " + e); }
+                    Enabled = false;
+                    Faulted = false;
+                }
+
+                // M1：先成功再置位；OnEnable 抛出时回滚为未启用并继续向上抛，由 ModuleManager 记录/标故障。
+                try { OnEnable(); }
+                catch
+                {
+                    Enabled = false;
+                    Faulted = false;
+                    throw;
+                }
+                Enabled = true;
+                Faulted = false;
+                return;
+            }
+
+            if (!Enabled)
+            {
+                Faulted = false;
+                return;
+            }
+
+            // H4：OnDisable 异常必须 LogError（绝不静默），同时保证状态仍落到未启用。
+            try { OnDisable(); }
+            catch (Exception e) { LivePlugin.Log?.LogError("[Module] " + Name + " OnDisable 异常: " + e); }
+            finally
+            {
+                Enabled = false;
+                Faulted = false;
+            }
         }
 
         public void Toggle() => SetEnabled(!Enabled);

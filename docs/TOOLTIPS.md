@@ -44,7 +44,7 @@
 | `LifeEditor` | 人生修改器 | 把全身可调数值与器官做成一个可编辑窗口：躯干 21 项、每个肢体、负面状态、技能与经验（只在游戏中生效） | Every tunable body value and organ in one editable window: 21 torso fields, each limb, debuffs, skills and XP (in-game only) |
 | `MerchantFavor` | 刷好感 | 親密度↑——所有商人好感度拉到滑条值 | Affinity up — every trader's favor set to the slider value |
 | `Mood` | 保持心情 | 心情很重要——心情钉在设定值，界面读数也跟着一致 | Mood lock. Happiness pinned to the chosen value, and the UI finally agrees. |
-| `Ninja` | 忍者 | I'm 令甲，I like 应身——一般的坠落类、枪械类陷阱不会发现你，音波炮与顶置炮塔对你停摆，冷冻无人机如今也看不穿忍者 | Traps cannot see you. Ground-turret sight lines, gun-mine rays, the downward scan of stalactites / ice spikes / skullcrushers / falling mushroom caps and mine / coil / bear-trap contacts ignore you, and sound cannons and ceiling turrets no longer attack you (those two only ever targeted you, so they go fully idle). The same traps still work on other creatures. Pure physical contact still hurts you (falling rocks and crates, sawblades, barbed wire, radiation), and spikes/fans are only blocked through their raycast damage. Cryo drones no longer see through the ninja either: they never open for you, and an already-open drone will not shoot you, body-slam you, or chase you (drone/follow default on). |
+| `Ninja` | 忍者 | I'm 令甲，I like 应身——一般的坠落类、枪械类陷阱不会发现你，音波炮与顶置炮塔对你停摆，冷冻无人机如今也看不穿忍者 | Traps cannot see you. You are a ninja. |
 | `NoBlackout` | 无昏迷 | 同学，这里不让睡觉——意识恒 100，疼痛休克都打不昏 | No blackout. Consciousness locked at 100 — shock and pain can't put you under. |
 | `NoRagdoll` | 不倒地 | 同学，这里不让睡觉——陷阱与爆炸冲击都不再让你倒地 | No ragdoll. Traps and blasts never flop you — death still drops you as usual. |
 | `NoTinnitus` | 永不耳鸣 | 耳朵借我——听力损伤归零，炸完不再耳鸣也不再闷响 | No tinnitus. Explosions leave your ears pristine — no ringing, no 30s mute. |

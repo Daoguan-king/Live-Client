@@ -92,6 +92,8 @@ namespace Live.Modules.Player
                 Body body = PlayerUtil.PlayerBody;
                 if (body == null || !PlayerUtil.IsPlayer(body)) return;
                 if (body != Bound) return;
+                if (!body.alive) return;                       // M36：死亡不写回
+                if (Mathf.Abs(body.happiness - Mood.Target) > 0.001f) return;   // 当前值已不是我们钉的值，不覆盖
                 body.happiness = Saved;
             }
             catch (Exception e)
@@ -112,6 +114,7 @@ namespace Live.Modules.Player
             try
             {
                 if (!PlayerUtil.IsPlayer(__instance)) return;
+                if (!__instance.alive) return;                 // M36：尸体不钉值
                 if (!Mood.Captured || Mood.Bound != __instance)
                 {
                     Mood.Captured = true;
@@ -141,6 +144,7 @@ namespace Live.Modules.Player
             try
             {
                 if (!PlayerUtil.IsPlayer(__instance)) return;
+                if (!__instance.alive) return;                 // M36：尸体不钉显示值
                 __result = Mood.Target;
             }
             catch (Exception e)

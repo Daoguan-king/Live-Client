@@ -1,6 +1,7 @@
 using System;
 using HarmonyLib;
 using Live.Core;
+using UnityEngine;
 
 namespace Live.Modules.Movement
 {
@@ -47,24 +48,31 @@ namespace Live.Modules.Movement
             public bool Applied;
         }
 
+        /// <summary>字段解析失败后的重试间隔（秒）：只对字段查找失败限时重试，不再被运行时异常永久闩死。</summary>
+        private const float LookupRetrySeconds = 60f;
+
         private static AccessTools.FieldRef<Body, float> _weight;
-        private static bool _failed;
+        private static float _nextLookup;
 
         private static AccessTools.FieldRef<Body, float> WeightField
         {
             get
             {
-                if (_weight == null && !_failed)
+                if (_weight != null) return _weight;
+                if (Time.unscaledTime < _nextLookup) return null;
+                try
                 {
-                    try
+                    _weight = AccessTools.FieldRefAccess<Body, float>("<currentWeightMovementMult>k__BackingField");
+                    if (_weight == null)
                     {
-                        _weight = AccessTools.FieldRefAccess<Body, float>("<currentWeightMovementMult>k__BackingField");
+                        _nextLookup = Time.unscaledTime + LookupRetrySeconds;
+                        MovementLog.Info("CargoWalk: currentWeightMovementMult 后备字段解析为空，" + LookupRetrySeconds + " 秒后重试");
                     }
-                    catch (Exception e)
-                    {
-                        _failed = true;
-                        MovementLog.Once("CargoWalk.FieldRef", e);
-                    }
+                }
+                catch (Exception e)
+                {
+                    _nextLookup = Time.unscaledTime + LookupRetrySeconds;
+                    MovementLog.Info("CargoWalk: currentWeightMovementMult 后备字段解析失败，" + LookupRetrySeconds + " 秒后重试: " + e.Message);
                 }
                 return _weight;
             }
@@ -87,7 +95,7 @@ namespace Live.Modules.Movement
             }
             catch (Exception e)
             {
-                _failed = true;
+                // 运行时异常只记日志，不再当作字段解析失败的永久闩。
                 MovementLog.Once("CargoWalk.Prefix", e);
             }
         }

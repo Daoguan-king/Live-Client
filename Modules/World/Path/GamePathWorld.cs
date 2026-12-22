@@ -112,6 +112,9 @@ namespace Live.Modules.World.Path
 
             private const float BurningLiquidDanger = 1f;
 
+            /// <summary>M16：id → BlockDanger 备忘（与 HotById 同一理由：GetBlockInfo 每次都 new）。方块属性整局常量。</summary>
+            private static readonly Dictionary<ushort, float> DangerById = new Dictionary<ushort, float>();
+
             /// <summary>id → BlockInfo.hot 备忘：GetBlockInfo 是巨型 switch、每次 new 一个 BlockInfo，
             /// 逐格现查等于给每格分配一个对象；方块属性在整局内是常量，按 id 记一次即可。</summary>
             private static readonly Dictionary<ushort, bool> HotById = new Dictionary<ushort, bool>();
@@ -144,6 +147,7 @@ namespace Live.Modules.World.Path
             private int _height;
             private int _groundMask = -1;
             private bool _maskLogged;
+            private int _climbCount = -1;   // M18：Climbable.allClimbables.Count 失效戳
 
             // ---- 失效 / 闸门 ----
 
@@ -153,10 +157,13 @@ namespace Live.Modules.World.Path
                 _danger.Clear();
                 _dangerAt = float.NegativeInfinity;
                 _stamp = null;
+                _climbCount = -1;
+                _walkSpeed = 0f;   // M21：换世界/重生成后走速 EMA 作废（新身体/新地形不沿用旧样本）
             }
 
             internal void DropAround(int cx, int cy)
             {
+                if (_cells.Count == 0) return;   // L20：缓存为空时别白付 55 次字典删除
                 for (int x = cx - 2; x <= cx + 2; x++)
                     for (int y = cy - 8; y <= cy + 2; y++)
                         _cells.Remove(Key(x, y));
@@ -174,6 +181,16 @@ namespace Live.Modules.World.Path
                 {
                     _cells.Clear();
                     _stamp = world;
+                    _climbCount = -1;
+                    _walkSpeed = 0f;   // M21：跨世界重置走速 EMA
+                }
+
+                // M18：Climbable 增删与方块改写是两回事（不走 SetBlock 补丁），单独用列表数量做失效戳。
+                int climbCount = ClimbCount();
+                if (climbCount != _climbCount)
+                {
+                    _cells.Clear();
+                    _climbCount = climbCount;
                 }
 
                 int width = (int)world.width;
@@ -208,6 +225,14 @@ namespace Live.Modules.World.Path
                 _boxBody = body;
                 _box = PathBox.Current();
                 _cells.Clear();
+                _walkSpeed = 0f;   // M21：换角色/换 prefab，旧行走稳态样本不再可信
+            }
+
+            /// <summary>爬绳/藤蔓这类 Climbable 的全局列表数量（不存在时 -1）。</summary>
+            private static int ClimbCount()
+            {
+                List<Climbable> all = Climbable.allClimbables;
+                return all == null ? -1 : all.Count;
             }
 
             // ---- IPathWorld ----
@@ -478,11 +503,15 @@ namespace Live.Modules.World.Path
                 {
                     ushort id = world.GetBlock(new Vector2Int(x, y));
                     if (id == 0) return 0f;
+                    // M16：按方块 id 备忘（仿 HotAt）；查不到 BlockInfo 时不缓存，下次再试。
+                    float danger;
+                    if (DangerById.TryGetValue(id, out danger)) return danger;
                     BlockInfo info = world.GetBlockInfo(id);
                     if (info == null) return 0f;
-                    if (info.hot) return 1f;
-                    if (info.toxicity > 0f) return Mathf.Clamp01(0.6f + 0.4f * info.toxicity);
-                    return 0f;
+                    danger = info.hot ? 1f
+                        : (info.toxicity > 0f ? Mathf.Clamp01(0.6f + 0.4f * info.toxicity) : 0f);
+                    DangerById[id] = danger;
+                    return danger;
                 }
                 catch (Exception e)
                 {

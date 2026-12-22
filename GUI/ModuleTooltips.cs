@@ -7,7 +7,7 @@ namespace Live.GUI
     /// <summary>
     /// 模块悬停说明气泡：模块行在 interactive 且鼠标停留超过阈值时把自身登记进来，
     /// 本类在 ClickGUI 全部窗口绘制完成后统一画在最上层（避免被其它窗口盖住）。
-    /// 文案来自 ModuleTooltipText（中/英双语，逐模块一条），不使用模块自身的 Description。
+    /// 文案来自 ModuleTooltipText（中/英双语，逐模块一条）；缺键时回退模块自身的 Description（见 ModuleTooltipText.Of）。
     ///
     /// 观感约定：气泡宽度 = 360*Scale 与屏宽 34% 取小，内边距 = Padding*4；
     /// 正文与模块行同字号（可读性优先），标题大 1 号做层级，多行时额外给 1px 行距。
@@ -24,6 +24,17 @@ namespace Live.GUI
         private static ModuleBase _module;
         private static Rect _row;
         private static float _since;
+
+        // M45：正文查表结果（模块实例 + 语言）与折行结果（文本 + 宽度 + 字号 + 语言）各缓存一份。
+        // 旧实现每次 Draw 都调 ModuleTooltipText.Of（每趟 ToLowerInvariant + 查表）并整段 O(n²) 重新折行。
+        private static ModuleBase _bodyModule;
+        private static int _bodyLang = int.MinValue;
+        private static string _bodyText;
+        private static string _wrappedText;
+        private static int _wrappedWidth = int.MinValue;
+        private static int _wrappedSize = int.MinValue;
+        private static int _wrappedLang = int.MinValue;
+        private static bool _wrapValid;
 
         internal static void Hover(ModuleBase module, Rect row, bool hovered)
         {
@@ -53,7 +64,7 @@ namespace Live.GUI
             if (Time.unscaledTime - _since < HoverDelay) return;
 
             string title = string.IsNullOrEmpty(_module.DisplayName) ? _module.Name : _module.DisplayName;
-            string body = ModuleTooltipText.Of(_module);
+            string body = BodyOf(_module);
             if (string.IsNullOrEmpty(body)) return;
 
             GUIStyle titleStyle = GuiStyles.Get(TextAnchor.MiddleLeft, GuiStyles.BaseSize + 1);
@@ -66,7 +77,7 @@ namespace Live.GUI
             float titleLine = Mathf.Max(GuiStyles.LineHeightFor(titleStyle.fontSize), titleStyle.fontSize);
             float bodyLine = Mathf.Max(GuiStyles.LineHeightFor(bodyStyle.fontSize), bodyStyle.fontSize) + 1f * Theme.Scale;
 
-            Wrap(body, bodyStyle, bodyWidth);
+            EnsureWrapped(body, bodyStyle, bodyWidth);
             float height = pad * 2f + titleLine + gap + Lines.Count * bodyLine;
 
             Vector2 mouse = ctx.E.mousePosition;
@@ -99,6 +110,35 @@ namespace Live.GUI
             if (ctx.E.type == EventType.MouseDown || ctx.E.type == EventType.MouseUp) ctx.E.Use();
         }
 
+        /// <summary>M45：正文按「模块实例 + 语言」缓存；换模块或切语言才重新查表。</summary>
+        private static string BodyOf(ModuleBase module)
+        {
+            int lang = (int)L.Language;
+            if (ReferenceEquals(_bodyModule, module) && _bodyLang == lang) return _bodyText;
+            _bodyModule = module;
+            _bodyLang = lang;
+            _bodyText = ModuleTooltipText.Of(module);
+            return _bodyText;
+        }
+
+        /// <summary>M45：折行结果缓存（WelcomeNotice 同款签名缓存：文本 + 宽度 + 字号 + 语言），悬停期间 CalcSize 调用归零。</summary>
+        private static void EnsureWrapped(string text, GUIStyle style, float width)
+        {
+            int widthKey = Mathf.RoundToInt(width);
+            int size = style.fontSize;
+            int lang = (int)L.Language;
+            if (_wrapValid && _wrappedWidth == widthKey && _wrappedSize == size
+                && _wrappedLang == lang && _wrappedText == text)
+                return;
+
+            Wrap(text, style, width);
+            _wrappedText = text;
+            _wrappedWidth = widthKey;
+            _wrappedSize = size;
+            _wrappedLang = lang;
+            _wrapValid = true;
+        }
+
         /// <summary>按像素宽度断行：CJK 逐字断，拉丁文优先在空格处断；结果写进 Lines。</summary>
         private static void Wrap(string text, GUIStyle style, float width)
         {
@@ -111,7 +151,7 @@ namespace Live.GUI
                 string rest = paragraphs[p];
                 while (rest.Length > 0)
                 {
-                    if (style.CalcSize(new GUIContent(rest)).x <= width)
+                    if (Live.GUI.Draw.Measure(rest, style).x <= width)
                     {
                         Lines.Add(rest);
                         break;
@@ -123,7 +163,7 @@ namespace Live.GUI
                     {
                         if (rest[cut] == ' ') lastSpace = cut;
                         string candidate = rest.Substring(0, cut + 1);
-                        if (style.CalcSize(new GUIContent(candidate)).x > width) break;
+                        if (Live.GUI.Draw.Measure(candidate, style).x > width) break;
                         cut++;
                     }
 

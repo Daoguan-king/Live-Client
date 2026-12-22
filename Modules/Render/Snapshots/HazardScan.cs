@@ -49,6 +49,12 @@ namespace Live.Modules.Render
         private static readonly OpCode[] OneByte = new OpCode[256];
         private static readonly OpCode[] TwoByte = new OpCode[256];
 
+        // 伤害字段预解析成 FieldInfo 句柄（L23）：字段改名时句柄为 null，TypeDamages 会抛异常走 TrapRules.LegacyHazard，
+        // 而不是把「一个字段都认不出」当成「这个类型无害」悄悄返回 false。
+        private static readonly FieldInfo LimbMuscleHealth = typeof(Limb).GetField("muscleHealth", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        private static readonly FieldInfo LimbSkinHealth = typeof(Limb).GetField("skinHealth", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        private static readonly FieldInfo BodyConsciousness = typeof(Body).GetField("consciousness", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
         static HazardScan()
         {
             FieldInfo[] ops = typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static);
@@ -92,33 +98,59 @@ namespace Live.Modules.Render
             bool hazard;
             if (ByType.TryGetValue(type, out hazard)) return hazard;
 
-            hazard = false;
-            try { hazard = TypeDamages(type); }
-            catch (Exception e) { RenderLog.Once("HazardScan." + type.Name, e); }
+            // H6：异常不写缓存、直接向上抛给 TrapRules.HazardOf —— 那里有 catch 退回 LegacyHazard 旧名单。
+            // 旧实现在这里 catch 并 ByType[type] = false，等于把「IL 读不出来」永久记成「这个类型无害」，
+            // 让 LegacyHazard 兜底变成死代码。
+            hazard = TypeDamages(type);
             ByType[type] = hazard;
             return hazard;
         }
 
         private static bool TypeDamages(Type type)
         {
+            if (LimbMuscleHealth == null || LimbSkinHealth == null || BodyConsciousness == null)
+            {
+                RenderLog.Once("HazardScan.Fields", new MissingFieldException(
+                    "Limb.muscleHealth / Limb.skinHealth / Body.consciousness not found"));
+                throw new InvalidOperationException(
+                    "HazardScan: damage fields could not be resolved (Limb.muscleHealth / Limb.skinHealth / Body.consciousness)");
+            }
+
             MethodInfo[] methods = type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic |
                                                    BindingFlags.Instance | BindingFlags.Static |
                                                    BindingFlags.DeclaredOnly);
+            int withBody = 0;
+            int readable = 0;
             for (int i = 0; i < methods.Length; i++)
             {
                 MethodInfo method = methods[i];
                 MethodBody body;
                 try { body = method.GetMethodBody(); }
-                catch (Exception) { continue; }
+                catch (Exception e)
+                {
+                    RenderLog.Once("HazardScan.Body." + type.Name + "." + method.Name, e);
+                    continue;
+                }
                 if (body == null) continue;
+                withBody++;
 
                 byte[] il;
                 try { il = body.GetILAsByteArray(); }
-                catch (Exception) { continue; }
+                catch (Exception e)
+                {
+                    RenderLog.Once("HazardScan.IL." + type.Name + "." + method.Name, e);
+                    continue;
+                }
                 if (il == null || il.Length == 0) continue;
+                readable++;
 
                 if (ScanIl(method.Module, il)) return true;
             }
+
+            // 有方法体但一个都读不出来：不能当作「无害」缓存，抛给 TrapRules 走旧名单兜底。
+            if (withBody > 0 && readable == 0)
+                throw new InvalidOperationException(
+                    "HazardScan: " + type.FullName + " has " + withBody + " method body(ies) but none could be read");
             return false;
         }
 
@@ -198,10 +230,8 @@ namespace Live.Modules.Render
         private static bool IsDamageField(FieldInfo field)
         {
             if (field == null) return false;
-            Type owner = field.DeclaringType;
-            if (owner == typeof(Limb)) return field.Name == "muscleHealth" || field.Name == "skinHealth";
-            if (owner == typeof(Body)) return field.Name == "consciousness";
-            return false;
+            // 与预解析的句柄比较（而不是拼字段名字符串）：字段改名在 TypeDamages 入口就会被发现。
+            return field.Equals(LimbMuscleHealth) || field.Equals(LimbSkinHealth) || field.Equals(BodyConsciousness);
         }
 
         private static bool IsDamageCall(MethodBase method)

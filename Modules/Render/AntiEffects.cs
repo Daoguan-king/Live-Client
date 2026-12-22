@@ -134,11 +134,14 @@ namespace Live.Modules.Render
                 if (all || Stamina.Value) main.SetFloat("_Stamina", 1f);
                 if (all || Fogginess.Value) main.SetFloat("_Consciousness", 1f);
                 if (all || Saturation.Value) main.SetFloat("_SaturationMult", 1f);
-                if (all || Bright.Value) main.SetFloat("_Brightness", 1f);
+                // M27：与 NightVision 仲裁 —— 夜视开着时 _Brightness/_NightVisAmount 归 NightVision 写
+                // （它的 Postfix 标了 Priority.Last），这里不抢，否则谁生效取决于补丁注册顺序。
+                bool nightVisionActive = NightVision.Active;
+                if (!nightVisionActive && (all || Bright.Value)) main.SetFloat("_Brightness", 1f);
                 if (all || BrightMult.Value) main.SetFloat("_BrightMult", 1f);
                 // 非夜视角色游戏写 124（色阶分层数），夜视角色写 800；取 800 = 不分层。
                 if (all || Posterize.Value) main.SetFloat("_PosterizeSteps", 800f);
-                if (all || NightVis.Value) main.SetFloat("_NightVisAmount", 0f);
+                if (!nightVisionActive && (all || NightVis.Value)) main.SetFloat("_NightVisAmount", 0f);
             }
 
             Material blur = camera.blurPass;
@@ -304,6 +307,11 @@ namespace Live.Modules.Render
             // 三态判据：Busy/Unknown 都不写，只有确认 Idle 才压暗并收敛 darkening。
             if (world != null && WorldGenState.Phase(world) != WorldGenPhase.Idle) return;
 
+            // H7：fail-open —— darkening 字段解析不到时绝不先 SetDarkAmount(0)。
+            // 否则 darkProgress 被按在 0 ⇒ darkening 永不复位 ⇒ WaitUntil(!IsDarkening()) 协程死等；
+            // 哪怕我们只压暗、不收敛，也等于把游戏状态机锁死，所以解析失败就完全不碰游戏。
+            if (!TryResolveDarkening()) return;
+
             dark.SetDarkAmount(0f);
             ConvergeDarkening(dark);
         }
@@ -314,12 +322,41 @@ namespace Live.Modules.Render
         /// 关闭模块时不还原：写回 true 在 darkProgress = 0 时会把屏幕推到全黑，遇 stayDark
         /// （PauseHandler::TryQuit / MercEnding）就永远不解除；而 false 正是游戏 Update 本会写的值。
         /// </summary>
+        private static bool _darkeningFailed;
+        private static float _darkeningRetryAt;
+
+        /// <summary>H7：先解析 darkening 字段（失败记一次日志并在一段时间内不再试），成功才允许写游戏状态。</summary>
+        private static bool TryResolveDarkening()
+        {
+            if (_darkeningField != null) return true;
+            if (_darkeningFailed && Time.unscaledTime < _darkeningRetryAt) return false;
+
+            try
+            {
+                _darkeningField = typeof(GlobalDark).GetField("darkening", BindingFlags.Instance | BindingFlags.NonPublic);
+            }
+            catch (Exception e)
+            {
+                _darkeningField = null;
+                RenderLog.Once("AntiEffects.DarkeningField", e);
+            }
+
+            if (_darkeningField != null)
+            {
+                _darkeningFailed = false;
+                return true;
+            }
+
+            _darkeningFailed = true;
+            _darkeningRetryAt = Time.unscaledTime + 30f;
+            RenderLog.Once("AntiEffects.DarkeningField",
+                new MissingFieldException("GlobalDark.darkening not found; darkening suppression disabled (fail-open)"));
+            return false;
+        }
+
         private static void ConvergeDarkening(GlobalDark dark)
         {
             if (!dark.IsDarkening()) return;
-
-            if (_darkeningField == null)
-                _darkeningField = typeof(GlobalDark).GetField("darkening", BindingFlags.Instance | BindingFlags.NonPublic);
             if (_darkeningField == null) return;
 
             _darkeningField.SetValue(dark, false);

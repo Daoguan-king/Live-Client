@@ -148,7 +148,6 @@ namespace Live.Modules.World
             _arm.Value = false;
 
             Vector2 origin = body.transform.position;
-            Transform player = body.transform;
             float radius = _radius.ValueF;
             float sqrRadius = radius * radius;
 
@@ -165,7 +164,7 @@ namespace Live.Modules.World
                         Item item = snapshot[i];
                         if (item == null) continue;
                         if (!IsTarget(item.id, ids)) continue;
-                        if (IsCarried(item.transform, player)) continue;
+                        if (PlayerCarry.IsCarriedBy(item, body)) continue;
                         Vector2 pos = item.transform.position;
                         if ((pos - origin).sqrMagnitude > sqrRadius) continue;
                         UnityEngine.Object.Destroy(item.gameObject);
@@ -199,23 +198,6 @@ namespace Live.Modules.World
             if (string.IsNullOrEmpty(id)) return false;
             for (int i = 0; i < ids.Length; i++)
                 if (string.Equals(id, ids[i], StringComparison.OrdinalIgnoreCase)) return true;
-            return false;
-        }
-
-        /// <summary>
-        /// 玩家携带物：沿 parent 上溯命中玩家 transform 即算（Body::PickUpItem / WearWearable 用
-        /// Transform::SetParent 挂到肢体，Container::LoadItem 挂到容器，容器再挂到玩家身上）。
-        /// 深度封顶 16 层：正常挂载最多「肢体 → 容器 → 物品」三层，超过就是世界里的物体。
-        /// </summary>
-        private static bool IsCarried(Transform item, Transform player)
-        {
-            if (item == null || player == null) return false;
-            Transform t = item;
-            for (int depth = 0; depth < 16 && t != null; depth++)
-            {
-                if (t == player) return true;
-                t = t.parent;
-            }
             return false;
         }
 

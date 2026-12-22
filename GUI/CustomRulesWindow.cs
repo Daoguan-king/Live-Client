@@ -78,6 +78,19 @@ namespace Live.GUI
         private bool _dragging;
         private Vector2 _dragOffset;
 
+        // 上次落盘时的窗口位置：Close / 拖动结束只在位置真的变了（>0.5px）时才写 custom.json。
+        private float _savedX = float.NaN;
+        private float _savedY = float.NaN;
+
+        // 软删除：规则先从内存列表移走，但直到下一次规则改动/落盘前不写文件；状态栏给「撤销删除」。
+        private CustomRule _pendingDelete;
+        private int _pendingDeleteIndex;
+
+        // 模块下拉标签缓存：键 = (modules.Count, L.Language)，签名不变就不重建/不排序（M47）。
+        private int _moduleLabelKey = int.MinValue;
+        private string[] _moduleLabels = new string[0];
+        private string[] _moduleNames = new string[0];
+
         private string _status = "";
         private bool _statusError;
 
@@ -107,6 +120,10 @@ namespace Live.GUI
                 }
 
                 _open = true;
+                _pendingDelete = null;
+                _pendingDeleteIndex = 0;
+                _savedX = _x;
+                _savedY = _y;
                 _selected = store.Rules.Count > 0 ? 0 : -1;
                 _ruleScroll = 0;
                 _dropdownScroll = 0;
@@ -135,6 +152,8 @@ namespace Live.GUI
         internal void Close()
         {
             if (!_open) return;
+            // 尚未落盘的删除：关窗即撤销（文件从没写过，内存也与文件对齐）。
+            if (_pendingDelete != null) UndoRemove();
             _open = false;
             _dragging = false;
             _openDropdown = null;
@@ -145,11 +164,7 @@ namespace Live.GUI
             HudLayer.Unregister(this);
             HudLayer.ReleaseInput(this);
 
-            if (!float.IsNaN(_x) && !float.IsNaN(_y))
-            {
-                try { CustomRuleStore.Instance.SaveUi(_x, _y); }
-                catch (Exception e) { LogOnce(e); }
-            }
+            PersistPosition(true);
         }
 
         public void Draw()
@@ -344,15 +359,45 @@ namespace Live.GUI
             Save();
         }
 
+        /// <summary>
+        /// 软删除：先从内存列表移走并给「撤销删除」，但这次改动不立即写 custom.json ——
+        /// 下一次真正的规则改动（新增/复制/编辑/启用）才把删除一并落盘；关窗或点撤销则不落盘。
+        /// </summary>
         private void RemoveRule()
         {
             CustomRuleStore store = CustomRuleStore.Instance;
             if (_selected < 0 || _selected >= store.Rules.Count) return;
             CommitEdit();
-            store.Rules.RemoveAt(_selected);
+
+            // 上一次删除还没落盘：先把它写进文件，再删下一条（失败就不叠加第二次删除，保留撤销机会）。
+            if (_pendingDelete != null)
+            {
+                Save();
+                if (_pendingDelete != null) return;
+            }
+
+            int index = _selected;
+            CustomRule removed = store.Rules[index];
+            store.Rules.RemoveAt(index);
+            _pendingDelete = removed;
+            _pendingDeleteIndex = index;
             if (_selected >= store.Rules.Count) _selected = store.Rules.Count - 1;
             _openDropdown = null;
-            Save();
+            _itemPickerOpen = false;
+            SetStatus(L.K("customrules_removed_pending"), false);
+        }
+
+        private void UndoRemove()
+        {
+            if (_pendingDelete == null) return;
+            CustomRuleStore store = CustomRuleStore.Instance;
+            int index = Mathf.Clamp(_pendingDeleteIndex, 0, store.Rules.Count);
+            store.Rules.Insert(index, _pendingDelete);
+            _pendingDelete = null;
+            _pendingDeleteIndex = 0;
+            _selected = index;
+            _openDropdown = null;
+            SetStatus(L.K("customrules_undo_done"), false);
         }
 
         private CustomRule SelectedRule()
@@ -370,6 +415,7 @@ namespace Live.GUI
             {
                 GD.Text(new Rect(area.x, area.y, area.width, Theme.RowHeight),
                     L.K("customrules_select_hint"), GuiStyles.Left, Theme.TextDim);
+                DrawStatus(area);   // 刚删掉最后一条时仍要画「撤销删除」
                 return;
             }
 
@@ -514,12 +560,30 @@ namespace Live.GUI
                 SetStatus((ok ? L.K("customrules_test_ok") : L.K("customrules_test_fail")) + " · " + message, !ok);
             }
 
-            string footer = string.IsNullOrEmpty(_status)
+            DrawStatus(area);
+        }
+
+        /// <summary>右栏底部状态行：有待撤销的删除时，右侧留一个「撤销删除」按钮。</summary>
+        private void DrawStatus(Rect area)
+        {
+            float rowH = Theme.RowHeight;
+            Rect footer = new Rect(area.x, area.yMax - rowH, area.width, rowH);
+            if (_pendingDelete != null)
+            {
+                float bw = 96f * Theme.Scale;
+                if (Button(new Rect(footer.xMax - bw, footer.y, bw, rowH), L.K("customrules_undo_remove")))
+                {
+                    UndoRemove();
+                    return;
+                }
+                footer.width = Mathf.Max(1f, footer.width - bw - Theme.Padding);
+            }
+
+            string footerText = string.IsNullOrEmpty(_status)
                 ? L.K("customrules_auto_save") + " · " + CustomRuleStore.Instance.FilePath
                 : _status;
-            GD.TextScrolled(new Rect(area.x, area.yMax - Theme.RowHeight, area.width, Theme.RowHeight),
-                footer, GuiStyles.Left, _statusError ? Theme.Disabled : Theme.TextDim,
-                "CustomRulesWindow/status", _statusError && new Rect(area.x, area.yMax - Theme.RowHeight, area.width, Theme.RowHeight).Contains(_mouse));
+            GD.TextScrolled(footer, footerText, GuiStyles.Left, _statusError ? Theme.Disabled : Theme.TextDim,
+                "CustomRulesWindow/status", _statusError && footer.Contains(_mouse));
         }
 
         private void Label(Rect area, float y, float labelW, string text)
@@ -539,38 +603,51 @@ namespace Live.GUI
             IReadOnlyList<Live.Core.ModuleBase> modules = manager == null ? null : manager.Modules;
             if (modules == null || modules.Count == 0) return;
 
-            List<KeyValuePair<string, Live.Core.ModuleBase>> entries =
-                new List<KeyValuePair<string, Live.Core.ModuleBase>>(modules.Count);
-            for (int i = 0; i < modules.Count; i++)
+            // 标签缓存：键 = (modules.Count, L.Language)。DisplayName 会走 L.K，语言变了要重建；
+            // 注册表增删模块时 Count 变，也重建。其余每趟直接复用上一份已排序的数组，不再 new 66 项 + 排序。
+            int key = (modules.Count * 397) ^ (int)L.Language;
+            if (key != _moduleLabelKey)
             {
-                Live.Core.ModuleBase module = modules[i];
-                if (module == null) continue;
-                string display = module.DisplayName;
-                string label = string.IsNullOrEmpty(display) ? module.Name : display;
-                entries.Add(new KeyValuePair<string, Live.Core.ModuleBase>(label, module));
+                List<KeyValuePair<string, Live.Core.ModuleBase>> entries =
+                    new List<KeyValuePair<string, Live.Core.ModuleBase>>(modules.Count);
+                for (int i = 0; i < modules.Count; i++)
+                {
+                    Live.Core.ModuleBase module = modules[i];
+                    if (module == null) continue;
+                    string display = module.DisplayName;
+                    string label = string.IsNullOrEmpty(display) ? module.Name : display;
+                    entries.Add(new KeyValuePair<string, Live.Core.ModuleBase>(label, module));
+                }
+                if (entries.Count == 0) return;
+
+                entries.Sort((a, b) =>
+                {
+                    int compare = StringComparer.CurrentCultureIgnoreCase.Compare(a.Key, b.Key);
+                    if (compare != 0) return compare;
+                    return string.CompareOrdinal(a.Value.Name, b.Value.Name);
+                });
+
+                string[] labels = new string[entries.Count];
+                string[] names = new string[entries.Count];
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    labels[i] = entries[i].Key;
+                    names[i] = entries[i].Value.Name;
+                }
+                _moduleLabels = labels;
+                _moduleNames = names;
+                _moduleLabelKey = key;
             }
-            if (entries.Count == 0) return;
+            if (_moduleLabels.Length == 0) return;
 
-            entries.Sort((a, b) =>
-            {
-                int compare = StringComparer.CurrentCultureIgnoreCase.Compare(a.Key, b.Key);
-                if (compare != 0) return compare;
-                return string.CompareOrdinal(a.Value.Name, b.Value.Name);
-            });
-
-            string[] labels = new string[entries.Count];
-            string[] names = new string[entries.Count];
             int index = 0;
-            for (int i = 0; i < entries.Count; i++)
-            {
-                labels[i] = entries[i].Key;
-                names[i] = entries[i].Value.Name;
-                if (string.Equals(names[i], rule.ActionArg, StringComparison.OrdinalIgnoreCase)) index = i;
-            }
+            for (int i = 0; i < _moduleNames.Length; i++)
+                if (string.Equals(_moduleNames[i], rule.ActionArg, StringComparison.OrdinalIgnoreCase)) { index = i; break; }
 
-            Dropdown(area, "module", labels, index, pick =>
+            string[] cachedNames = _moduleNames;
+            Dropdown(area, "module", _moduleLabels, index, pick =>
             {
-                rule.ActionArg = names[pick];
+                rule.ActionArg = cachedNames[pick];
                 Save();
             });
         }
@@ -1116,7 +1193,8 @@ namespace Live.GUI
             if (!Input.GetMouseButton(0))
             {
                 _dragging = false;
-                CustomRuleStore.Instance.SaveUi(_x, _y);
+                // 只有位置真的变了才写；有待撤销的删除时先只记在内存（SaveUiQuiet），等下一次改动一并落盘。
+                PersistPosition(_pendingDelete == null);
                 return;
             }
 
@@ -1125,12 +1203,39 @@ namespace Live.GUI
             _y = Mathf.Clamp(position.y, 0f, Mathf.Max(0f, Screen.height - _panelHeight));
         }
 
+        /// <summary>
+        /// 写入 custom.json：一次成功的保存会把「待撤销的删除」一并落盘（软删除的「下次改动前才落盘」）。
+        /// 失败时保留 _pendingDelete，撤销机会还在。
+        /// </summary>
         private void Save()
         {
             CustomRuleStore store = CustomRuleStore.Instance;
             bool ok = store.Save();
+            if (ok)
+            {
+                _pendingDelete = null;
+                _pendingDeleteIndex = 0;
+            }
             SetStatus(ok ? L.K("customrules_saved")
                          : L.K("customrules_save_failed") + " · " + store.LastError, !ok);
+        }
+
+        /// <summary>位置记账：只有与上次落盘位置相差 &gt;0.5px 才调用 SaveUi；allowWrite=false 时只更新内存（SaveUiQuiet）。</summary>
+        private void PersistPosition(bool allowWrite)
+        {
+            if (float.IsNaN(_x) || float.IsNaN(_y)) return;
+            bool moved = float.IsNaN(_savedX) || float.IsNaN(_savedY)
+                || Mathf.Abs(_x - _savedX) > 0.5f || Mathf.Abs(_y - _savedY) > 0.5f;
+            if (!moved) return;
+
+            try
+            {
+                if (allowWrite) CustomRuleStore.Instance.SaveUi(_x, _y);
+                else CustomRuleStore.Instance.SaveUiQuiet(_x, _y);
+            }
+            catch (Exception e) { LogOnce(e); }
+            _savedX = _x;
+            _savedY = _y;
         }
 
         private void SetStatus(string text, bool error)

@@ -10,6 +10,9 @@
 - **模块调试**浮窗（界面设置按钮）：按模块显示名列调试项（`debug_timing` / `diag` 等），可拖可滚动；这些调试项在普通模块设置弹层里自动隐藏。
 - **首启「温馨提示」模态**：配置 `[LiveGUI] FirstRunNotice` 默认 false，首次启动自动打开界面提示本模组完全开源免费并给出作者与仓库地址，确认后写回 true。
 - **界面小彩蛋**：界面设置右下角版号小字（现 v1.4.0）；1.5 秒内连点 5 次开启彩虹界面（第 1–4 次逐步提示、第 5 次开启，节日日期弹节日问候；彩虹开启后再点一次版号即静默关闭、计数清零，只改显示、不改写用户 Accent）；按日期自动的节日配色与装饰（圣诞 / 新年 / 万圣节，不写配置）。
+- **音响快捷键**：新增 `window_key` 设置（语言键 `music_window_key` = 打开/关闭音乐窗口快捷键），一键开关 `MusicWindow`；改键中 / 文本编辑态 / 首启弹窗捕获时不触发；与模块开关键同键时跳过并记一次日志；开窗同一帧吞掉 Space/Esc，避免一开窗就开始播放或立刻关掉。
+- **宏：删除可撤销**：删掉的规则先标记为「已删除（尚未写入文件，可撤销）」，点「撤销删除」即可恢复（`customrules_undo_remove` / `customrules_removed_pending` / `customrules_undo_done`）。
+- 语言键 zh / en 各 1126。
 
 ### 修复
 
@@ -18,6 +21,19 @@
 - **通知 toast**：自动换行（中文逐字、英文优先断词），每条高度动态、最多 6 行超出加省略号、宽度上限 320px。
 - **滚动条**：统一 `Theme.ScrollBarWidth = max(4, OutlineWidth×5)`（Scale 1 → 5px）用于全部滚动条的轨道/滑块与几何，命中抓取带 `max(ScrollBarWidth, 8×Scale)`（1x 时 8px）；点轨道空白翻一页、按住可拖（`Input` 轮询），覆盖 Window / MusicWindow / LifeEditorWindow / ModuleDebugWindow / TerraformWindow / PickerWindow。
 - **忍者**：移除 `safe` 保守模式设置；新增 `LaserDroneScript.Open` 拦截——忍者生效时开壳发现整段跳过（伪装态不现形、闭合态不开壳），`drone` / `follow` 默认开，冷冻无人机不再能看穿忍者。
+
+### 修复（第二版审计，SHIT-MOUNTAIN-AUDIT-2.md）
+
+- **数据安全**：`SaveFile` 写入改为 tmp + `File.Replace` 原子替换 + 回读校验，`RestoreBackup` 同样；回滚失败记日志；`InMainMenu` 增加读档过渡判据；槽缓存按 path + mtime + size。`FragileCreatures` 还原加存活门禁 / ID 复用校验 / OnDisable 顺序。`CustomRules` 的 `custom.json` 原子写、延迟加载、5 秒重试；宏窗口软删除可撤销、模块标签缓存、仅位置变化 > 0.5px 才落盘。
+- **核心**：`Plugin.Awake` 的 `GetTypes` 捕获 `ReflectionTypeLoadException` 并逐条输出 LoaderExceptions；模块故障态 `Faulted` 与用户意图分离（`Running = Enabled && !Faulted`，Fail 不再写 enabled=0，OnDisable 异常记日志，Immortal / Blink 自关走 Manager，模块行与调试面板计数显示 Running）；`ConfigStore.WithBatchSave` 关 `SaveOnConfigSet` 批量只写一次；`ModuleLog` 去重表加计数 + Reset（语言重建 / 场景卸载 / 世界重载）；`HudLayer.ReleaseAllInput` / `PruneDead` / `SyncEditMode`；`EnumSetting` 存「文本 + 序号」兼容旧序号与切语言；`SettingAliases` 空迁移表 + `ConfigMigrations` 读磁盘 schema 判定；`ReloadForLanguage` try/finally 保底重建；`GameInputBlocker` 松手不再把 GUI 期间拖拽回放到世界（只清引用）。
+- **反射 / 静默失效**：`HazardScan` 异常不缓存并穿透到 `TrapRules` 的 LegacyHazard 兜底；`AntiEffects` 先解析 darkening 成功才压暗（fail-open）；`GunCycle` 暴露 `TryGetGasTime` / `SetGasTime`、失败 60s 重试，`NoJam` 删第二份反射；失败闩家族（ItemDatabase / SpawnCatalog / LanguageSwitch / LocaleAliases / CustomRules / NightVision / BandageMaster / CargoWalk / NoSlippery）改带时间戳重试；Ninja / PathBox / PathCommands / EntityNames / Esp 反射缺失有日志；Ninja OnEnable 补补丁健康行；`PathHealth` 用 `Harmony.GetPatchInfo` 校验寻路补丁，Baritone 健康检查失败拒绝启用；`BoneMaster` limb==null 放行；Ninja 炮塔状态还原改 `HarmonyFinalizer`。
+- **性能**：`PathRenderer` 仅 Repaint + 预览折线每 2 格取点 + 虚线节上限 32；7 个渲染模块 OnGUI 加 Repaint 门控（Esp / Trajectories / Freecam / LockHighlight / ExplosiveTimer / Radar / StatusHud，Freecam 另加输入阻断感知）；`SnapshotScheduler` 每拍一次 `BuildingEntity` 扫描并传两层、ExplosiveTimer 开关早退、6 个 `RegenerateWorld` Postfix 合并为 1；A* 时间片检查间隔 64→8；`DangerById` 按 id 缓存；Terraform 撤销重做进每帧预算、UI 命中 / 投影每帧缓存一次；FLAC 解码 scratch 复用 + 64 位 `ReadBits` + 上传块缓冲复用；`Draw.Measure` 复用 GUIContent、FitCache 结构体键、GuiStyles 整数键；`ModuleTooltips` 折行缓存；Search 命中上限 300 并显示「已显示最近 300 / 共 N」；Radar「显示自己」染色修好；NightVision 优先级仲裁与 AntiEffects 同步。
+- **行为 / 正确性**：Timer 冻结 + 跳层（生成期写回基准 + unscaled 看门狗）；`WorldGenState` / `SkipLayer` 改 unscaledTime；玩家携带判据统一 `PlayerCarry`；跨隙跳无走速样本不再放行、WalkSpeed EMA 跨世界重置；`PathService` 失败清 Result + LastError、`RegenerateWorld` 失效走 Invalidate、Climbable 失效戳；`InfiniteAmmo` 不再把背包空弹匣无条件回满、关闭清幽灵弹量；`GravityArbiter`（Flight > Jesus > AntiGravity）；Mood / Radiation / Temperature / Wet 加 alive 门禁；`Immortal` 失败退避 1/2/3s；`Fov` 相机丢失基线不再累积、叠加层可重新捕获；Eye / Fov 的 VisionMask 统一解析；Freecam 输入阻断感知；`SoundPlayer` 单曲失败自动跳下一首（上限 10）；跳转状态 `ResetSeekState` 收口。
+
+### 备注（审计中明确未做）
+
+- 大结构去重未做：`HudFloatingWindow` 基类、`PinnedBodyModule` / M36 合并、视线 / 血条 / 线段统一、`GunScriptUpdateHub`。
+- FLAC seek 仍为顺序解码尾段；GUI 侧显式 `Config.Save` 未改为置脏 + 1s 节流（本轮只修了 `ConfigStore` 批量写）；ItemNames 迁入 Snapshots 未做。
 
 ## 1.3.1 / 2026-12-15
 

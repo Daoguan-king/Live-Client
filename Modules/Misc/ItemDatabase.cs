@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using Live.Core;
+using UnityEngine;
 
 namespace Live.Modules.Misc
 {
@@ -19,7 +20,8 @@ namespace Live.Modules.Misc
     ///   · Item::id / Item::label 是实例字段，建库时没有 Item 实例（只枚举 GlobalItems），所以静态匹配用
     ///     GlobalItems 的 Key 加 fullName；label 是玩家改名，不参与建库。
     /// GlobalItems 由 Item::SetupItems 在生成世界时重建，所以建库必须等表非空；
-    /// Key 集合与 prefab 绑定，换图不变，因此建好后只缓存一次。
+    /// Key 集合与 prefab 绑定，换图不变，但显示名（ItemInfo::fullName）随游戏语言变化，
+    /// 因此建好后按 Locale.currentLangName 失效重枚举（失败按 5 秒退避重试，不永久放弃）。
     /// </summary>
     internal static class ItemDatabase
     {
@@ -52,8 +54,10 @@ namespace Live.Modules.Misc
 
         private static bool _mapBuilt;
         private static bool _built;
-        private static bool _failed;
         private static int _version;
+        private static float _retryAt;
+        private static int _attempt;
+        private static string _builtLanguage;
 
         /// <summary>建库版本号：变化一次即表示下拉选项需要重建。</summary>
         internal static int Version => _version;
@@ -85,11 +89,19 @@ namespace Live.Modules.Misc
 
         /// <summary>
         /// 世界还没生成（GlobalItems 为空）时直接返回，下一帧再试；
-        /// 成功一次后 _built 短路，做到「只枚举一次」。
+        /// 成功一次后 _built 短路，直到游戏语言变化才重建；失败按 5 秒退避重试，不永久放弃。
         /// </summary>
         internal static void Ensure()
         {
-            if (_built || _failed) return;
+            if (_built)
+            {
+                // 显示名来自游戏 Locale（ItemInfo::fullName）：游戏语言变了（LanguageSwitch 会重载场景重赋名）
+                // 就重建一次；成功后 _version++ 让调用方既有的 Revision / 缓存签名重建。
+                if (string.Equals(_builtLanguage, Locale.currentLangName, StringComparison.Ordinal)) return;
+                _built = false;
+            }
+            if (Time.unscaledTime < _retryAt) return;
+
             try
             {
                 Dictionary<string, ItemInfo> all = Item.GlobalItems;
@@ -158,6 +170,9 @@ namespace Live.Modules.Misc
                 for (int i = 0; i < leftovers.Count; i++) AddCategory(leftovers[i], buckets[leftovers[i]]);
 
                 _built = true;
+                _builtLanguage = Locale.currentLangName;
+                _attempt = 0;
+                _retryAt = 0f;
                 _version++;
                 MiscLog.Info("物品数据库已建立：" + CategoryKeys.Count + " 个分类 / " + total + " 个物品（wiki 匹配 "
                              + matched + "，未匹配 " + unmatched + "）"
@@ -171,8 +186,11 @@ namespace Live.Modules.Misc
             }
             catch (Exception e)
             {
-                _failed = true;
-                MiscLog.Once("ItemDatabase.Build", e);
+                _attempt++;
+                _retryAt = Time.unscaledTime + 5f;
+                if (_attempt == 1) MiscLog.Once("ItemDatabase.Build", e);
+                if (_attempt >= 5 && (_attempt == 5 || _attempt % 10 == 0))
+                    LivePlugin.Log?.LogWarning("[Misc] ItemDatabase 连续建立失败 " + _attempt + " 次，5 秒后继续重试: " + e.Message);
             }
         }
 

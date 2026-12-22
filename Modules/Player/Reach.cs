@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using HarmonyLib;
 using UnityEngine;
 
@@ -24,6 +25,26 @@ namespace Live.Modules.Player
         internal static float Multiplier = 3f;
 
         private static float _applied = 1f;
+
+        private struct Original
+        {
+            public UsableObject Usable;
+            public float Value;
+        }
+
+        /// <summary>L27：每个被本模块写过的 UsableObject 的原始 rangeMultiplier（实例 id → 原值），还原时只还仍是我们写入的值。</summary>
+        private static readonly Dictionary<int, Original> Originals = new Dictionary<int, Original>();
+
+        /// <summary>写一个实例并记下它的原值（已记过则不覆盖原值）。</summary>
+        internal static void ApplyTo(UsableObject usable)
+        {
+            if (usable == null) return;
+            int id = usable.GetInstanceID();
+            Original existing;
+            if (!Originals.TryGetValue(id, out existing) || existing.Usable != usable)
+                Originals[id] = new Original { Usable = usable, Value = usable.rangeMultiplier };
+            usable.rangeMultiplier = Multiplier;
+        }
 
         private readonly Live.Core.SliderSetting _range =
             new Live.Core.SliderSetting("range", Live.Core.L.K("reach_range_multiplier"), 3, 1, 20, 1, "x");
@@ -76,11 +97,7 @@ namespace Live.Modules.Player
             try
             {
                 UsableObject[] all = PlayerUtil.All<UsableObject>();
-                for (int i = 0; i < all.Length; i++)
-                {
-                    UsableObject usable = all[i];
-                    if (usable != null) usable.rangeMultiplier = Multiplier;
-                }
+                for (int i = 0; i < all.Length; i++) ApplyTo(all[i]);
             }
             catch (Exception e)
             {
@@ -92,12 +109,15 @@ namespace Live.Modules.Player
         {
             try
             {
-                UsableObject[] all = PlayerUtil.All<UsableObject>();
-                for (int i = 0; i < all.Length; i++)
+                foreach (KeyValuePair<int, Original> kv in Originals)
                 {
-                    UsableObject usable = all[i];
-                    if (usable != null) usable.rangeMultiplier = 1f;
+                    UsableObject usable = kv.Value.Usable;
+                    if (usable == null) continue;
+                    // 只还原「当前值仍是我们写进去的那个倍率」的实例；被游戏/别人改过的不覆盖。
+                    if (Math.Abs(usable.rangeMultiplier - _applied) > 0.001f) continue;
+                    usable.rangeMultiplier = kv.Value.Value;
                 }
+                Originals.Clear();
             }
             catch (Exception e)
             {
@@ -115,7 +135,7 @@ namespace Live.Modules.Player
             if (!Reach.Active) return;
             try
             {
-                if (__instance != null) __instance.rangeMultiplier = Reach.Multiplier;
+                Reach.ApplyTo(__instance);
             }
             catch (Exception e)
             {

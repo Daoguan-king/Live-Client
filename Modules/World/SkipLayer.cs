@@ -45,7 +45,10 @@ namespace Live.Modules.World
         private WorldGenState _gen;
 
         private bool _suppress;
-        private bool _suspendedIntel;
+        /// <summary>IgnoreIntelligence 写入是否被本模块暂停（全局单一状态；静态保存，语言重建换实例也不丢）。</summary>
+        private static bool _suspendedIntel;
+        /// <summary>生成中途停止时把恢复推迟到世界生成结束（L12）。</summary>
+        private static bool _resumePending;
         private bool _armed;
         private bool _pending;
         private float _nextPoll;
@@ -186,7 +189,8 @@ namespace Live.Modules.World
                 return;
             }
 
-            _nextPoll = Time.time + WorldGenState.PollInterval;
+            // H9：轮询节拍用 unscaledTime（Timer 冻结时 Time.time 不前进）。
+            _nextPoll = Time.unscaledTime + WorldGenState.PollInterval;
             Notifications.Show(L.T("正在生成第 " + target + " 层", "Generating layer " + target), true);
         }
 
@@ -206,8 +210,8 @@ namespace Live.Modules.World
         /// <summary>等待完成：判定与超时分类都在 WorldGenState，这里只分派结果。</summary>
         private void Poll()
         {
-            if (Time.time < _nextPoll) return;
-            _nextPoll = Time.time + WorldGenState.PollInterval;
+            if (Time.unscaledTime < _nextPoll) return;
+            _nextPoll = Time.unscaledTime + WorldGenState.PollInterval;
 
             WorldGeneration world = WorldGeneration.world;
             if (world == null) { Stop("world reference lost"); return; }
@@ -310,14 +314,39 @@ namespace Live.Modules.World
             ResumeIntel(reason);
         }
 
-        /// <summary>恢复被本模块暂停的写入（重复调用安全；只有第一次会写日志）。</summary>
-        private void ResumeIntel(string reason)
+        /// <summary>
+        /// 恢复被本模块暂停的写入（重复调用安全；只有第一次会写日志）。
+        /// L12：生成仍在进行（Phase != Idle）时绝不立即恢复 —— 那会让 IgnoreIntelligence 在生成期
+        /// 每帧写玩家状态（chunks 可能还没就绪）。改由 ResumeIntelWhenIdle 在世界生成结束后补做。
+        /// </summary>
+        private static void ResumeIntel(string reason)
         {
             InFlight = false;
             if (!_suspendedIntel) return;
+            WorldGeneration world = WorldGeneration.world;
+            if (world != null && WorldGenState.Phase(world) != WorldGenPhase.Idle)
+            {
+                _resumePending = true;
+                LivePlugin.Log?.LogInfo("[World] SkipLayer: " + reason +
+                    "; world generation still in flight, IgnoreIntelligence resume deferred until it finishes");
+                return;
+            }
             _suspendedIntel = false;
+            _resumePending = false;
             IgnoreIntelligence.SetSuspended(false);
             LivePlugin.Log?.LogInfo("[World] SkipLayer: " + reason + "; IgnoreIntelligence resumed");
+        }
+
+        /// <summary>被推迟的 IgnoreIntelligence 恢复：世界生成结束或世界已不在后补做，每帧 O(1)。</summary>
+        internal static void ResumeIntelWhenIdle()
+        {
+            if (!_resumePending || !_suspendedIntel) return;
+            WorldGeneration world = WorldGeneration.world;
+            if (world != null && WorldGenState.Phase(world) != WorldGenPhase.Idle) return;
+            _resumePending = false;
+            _suspendedIntel = false;
+            IgnoreIntelligence.SetSuspended(false);
+            LivePlugin.Log?.LogInfo("[World] SkipLayer: world generation finished; deferred IgnoreIntelligence resume done");
         }
 
         private void ResetButtons()
@@ -343,6 +372,21 @@ namespace Live.Modules.World
         {
             if (!SkipLayer.InFlight) return;
             LivePlugin.Log?.LogInfo("[World] SkipLayer: IncreaseDepthByLayer entered (grants Skills::AddExp(2,80) INT exp)");
+        }
+    }
+
+    /// <summary>
+    /// L12：被推迟的 IgnoreIntelligence 恢复。挂在 WorldGeneration.Update（每帧）而不是协程方法本身：
+    /// FinishWorldGeneration 是 IEnumerator，其 postfix 在协程启动那一刻就跑了，不是生成结束时。
+    /// </summary>
+    [HarmonyPatch(typeof(WorldGeneration), "Update")]
+    internal static class SkipLayerIntelResumePatch
+    {
+        [HarmonyPostfix]
+        private static void Postfix()
+        {
+            try { SkipLayer.ResumeIntelWhenIdle(); }
+            catch (Exception e) { WorldLog.Once("SkipLayer.ResumeIntel", e); }
         }
     }
 }

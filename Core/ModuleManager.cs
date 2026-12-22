@@ -50,12 +50,16 @@ namespace Live.Core
         private static bool IsDebugSettingKey(string key)
         {
             if (string.IsNullOrEmpty(key)) return false;
-            if (key.IndexOf("debug", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (key.IndexOf("verbose", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (key.IndexOf("trace", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (string.Equals(key, "diag", StringComparison.OrdinalIgnoreCase)) return true;
-            if (key.StartsWith("diag_", StringComparison.OrdinalIgnoreCase)) return true;
-            if (key.EndsWith("_diag", StringComparison.OrdinalIgnoreCase)) return true;
+            // L1：按分隔符分词后整词比较，避免 showTracers / allowDiagonal 这类普通 key 被误判成调试项。
+            string[] parts = key.Split(new[] { '_', '-', '.' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string part = parts[i];
+                if (part.Equals("debug", StringComparison.OrdinalIgnoreCase)
+                    || part.Equals("verbose", StringComparison.OrdinalIgnoreCase)
+                    || part.Equals("trace", StringComparison.OrdinalIgnoreCase)
+                    || part.Equals("diag", StringComparison.OrdinalIgnoreCase)) return true;
+            }
             return false;
         }
 
@@ -77,11 +81,27 @@ namespace Live.Core
 
         public void SetEnabled(ModuleBase module, bool enabled)
         {
-            if (module == null || module.Enabled == enabled) return;
-            // 重新开启即视为「用户要求再试一次」：清掉上一次的自停用记录，
-            // 否则一次换图瞬时的 NRE 会让该模块整个会话再也开不起来。
-            if (enabled) ClearFailures(module);
-            module.SetEnabled(enabled);
+            if (module == null) return;
+            if (enabled)
+            {
+                if (module.Running) return;
+                // 重新开启即视为「用户要求再试一次」：清掉上一次的自停用记录，
+                // 否则一次换图瞬时的 NRE 会让该模块整个会话再也开不起来。
+                ClearFailures(module);
+            }
+            else if (!module.Enabled && !module.Faulted)
+            {
+                return;
+            }
+
+            // M1 + H4：OnEnable 失败由 ModuleBase 回滚 Enabled=false，这里标 Faulted 并记录；
+            // OnDisable 异常已由 ModuleBase 记 Error。两种情况都必须照常触发 StateChanged（toast/标脏）。
+            try { module.SetEnabled(enabled); }
+            catch (Exception e)
+            {
+                if (enabled) module.Faulted = true;
+                LivePlugin.Log?.LogError("[Module] " + module.DisplayName + (enabled ? " 启用失败，已回滚: " : " 停用失败: ") + e);
+            }
             StateChanged?.Invoke(module);
         }
 
@@ -94,7 +114,7 @@ namespace Live.Core
             for (int i = 0; i < _modules.Count; i++)
             {
                 ModuleBase m = _modules[i];
-                if (!m.Enabled) continue;
+                if (!m.Enabled && !m.Faulted) continue;
                 try { m.SetEnabled(false); }
                 catch (Exception e) { LivePlugin.Log?.LogError("[Module] 卸载 " + m.Name + " 异常: " + e); }
             }
@@ -108,7 +128,8 @@ namespace Live.Core
             Failed.RemoveWhere(k => k.StartsWith(prefix, StringComparison.Ordinal));
         }
 
-        public void Toggle(ModuleBase module) => SetEnabled(module, !module.Enabled);
+        // 故障态（Enabled=true、Faulted=true）按「未运行」处理：按一次热键/GUI 点击即重试启用。
+        public void Toggle(ModuleBase module) => SetEnabled(module, !module.Running);
 
         /// <summary>每帧处理模块自定义快捷键。</summary>
         public void HandleKeybinds()
@@ -116,6 +137,7 @@ namespace Live.Core
             for (int i = 0; i < _modules.Count; i++)
             {
                 ModuleBase m = _modules[i];
+                // 这里不能按 Running 过滤：关闭或故障的模块正是要靠热键重新打开/重试的。
                 KeyCode key = m.Bind.Value;
                 if (key == KeyCode.None) continue;
                 if (Input.GetKeyDown(key)) Toggle(m);
@@ -127,7 +149,7 @@ namespace Live.Core
             for (int i = 0; i < _modules.Count; i++)
             {
                 ModuleBase m = _modules[i];
-                if (!m.Enabled) continue;
+                if (!m.Running) continue;
                 try { m.OnUpdate(); }
                 catch (System.Exception e) { Fail(m, "OnUpdate", e); }
             }
@@ -138,7 +160,7 @@ namespace Live.Core
             for (int i = 0; i < _modules.Count; i++)
             {
                 ModuleBase m = _modules[i];
-                if (!m.Enabled) continue;
+                if (!m.Running) continue;
                 try { m.OnGui(); }
                 catch (System.Exception e) { Fail(m, "OnGui", e); }
             }
@@ -150,22 +172,23 @@ namespace Live.Core
         /// 单个模块抛异常不得冒泡出 Plugin.Update：否则同一帧后续的输入阻断/EditMode 刷新被跳过，
         /// Blocked 会闩死在上一帧（GUI 还能开关，但游戏键鼠全哑）。抛一次的模块直接关掉并记一条日志。
         /// </summary>
-        private static void Fail(ModuleBase module, string where, System.Exception e)
+        private void Fail(ModuleBase module, string where, System.Exception e)
         {
             string key = module.GetType().Name + "." + where;
             if (Failed.Add(key))
             {
                 BepInEx.Logging.ManualLogSource log = LivePlugin.Log;
-                if (log != null) log.LogError("[Module] " + module.DisplayName + "." + where + " 异常，已停用: " + e);
+                if (log != null) log.LogError("[Module] " + module.DisplayName + "." + where + " 异常，因异常已停用（故障态）: " + e);
             }
-            try { module.SetEnabled(false); }
-            catch { /* 忽略 */ }
+            // H4：不再把 Enabled 写 0（用户意图与运行态分离，故障不落盘、OnDisable 不在这里被吞异常）。
+            module.Faulted = true;
+            StateChanged?.Invoke(module);
         }
 
         public void DisableAll()
         {
             for (int i = 0; i < _modules.Count; i++)
-                if (_modules[i].Enabled) SetEnabled(_modules[i], false);
+                if (_modules[i].Enabled || _modules[i].Faulted) SetEnabled(_modules[i], false);
         }
     }
 }

@@ -31,26 +31,74 @@ namespace Live.Modules.Combat
         /// <summary>Update 的「静止」标记：gasTime 只可能是 desiredGasTime 递减后的值或这个常量。</summary>
         private const float IdleGas = -100f;
 
+        /// <summary>字段解析失败后的重试间隔（秒）：不再永久闩死，过一段时间再试并再次报告。</summary>
+        private const float LookupRetrySeconds = 60f;
+
         private static AccessTools.FieldRef<GunScript, float> _gasTime;
-        private static bool _lookupFailed;
+        private static float _nextLookup;
 
         private static AccessTools.FieldRef<GunScript, float> GasTime
         {
             get
             {
-                if (_gasTime == null && !_lookupFailed)
+                if (_gasTime != null) return _gasTime;
+                if (Time.unscaledTime < _nextLookup) return null;
+                try
                 {
-                    try
+                    _gasTime = AccessTools.FieldRefAccess<GunScript, float>("gasTime");
+                    if (_gasTime == null)
                     {
-                        _gasTime = AccessTools.FieldRefAccess<GunScript, float>("gasTime");
-                    }
-                    catch (System.Exception e)
-                    {
-                        _lookupFailed = true;
-                        CombatLog.Once("GunCycle.GasTimeField", e);
+                        _nextLookup = Time.unscaledTime + LookupRetrySeconds;
+                        CombatLog.Line("GunCycle: GunScript.gasTime 字段解析返回空，" + LookupRetrySeconds + " 秒后重试");
                     }
                 }
+                catch (System.Exception e)
+                {
+                    _nextLookup = Time.unscaledTime + LookupRetrySeconds;
+                    CombatLog.Line("GunCycle: GunScript.gasTime 字段解析失败，" + LookupRetrySeconds + " 秒后重试: " + e.Message);
+                }
                 return _gasTime;
+            }
+        }
+
+        /// <summary>读取私有 gasTime；字段未解析（或读取抛异常）时返回 false 并安排限时重试。</summary>
+        internal static bool TryGetGasTime(GunScript gun, out float value)
+        {
+            value = 0f;
+            if (gun == null) return false;
+            AccessTools.FieldRef<GunScript, float> gasTime = GasTime;
+            if (gasTime == null) return false;
+            try
+            {
+                value = gasTime(gun);
+                return true;
+            }
+            catch (System.Exception e)
+            {
+                _gasTime = null;
+                _nextLookup = Time.unscaledTime + LookupRetrySeconds;
+                CombatLog.Line("GunCycle: 读取 gasTime 失败，" + LookupRetrySeconds + " 秒后重试: " + e.Message);
+                return false;
+            }
+        }
+
+        /// <summary>写入私有 gasTime；字段未解析（或写入抛异常）时返回 false 并安排限时重试。</summary>
+        internal static bool SetGasTime(GunScript gun, float value)
+        {
+            if (gun == null) return false;
+            AccessTools.FieldRef<GunScript, float> gasTime = GasTime;
+            if (gasTime == null) return false;
+            try
+            {
+                gasTime(gun) = value;
+                return true;
+            }
+            catch (System.Exception e)
+            {
+                _gasTime = null;
+                _nextLookup = Time.unscaledTime + LookupRetrySeconds;
+                CombatLog.Line("GunCycle: 写入 gasTime 失败，" + LookupRetrySeconds + " 秒后重试: " + e.Message);
+                return false;
             }
         }
 
@@ -75,9 +123,9 @@ namespace Live.Modules.Combat
         /// <summary>引擎是否正在自己推进这把枪（gasTime 还在倒计时）：倒计时期间绝不插手。</summary>
         private static bool Cycling(GunScript gun)
         {
-            AccessTools.FieldRef<GunScript, float> gasTime = GasTime;
-            if (gasTime == null) return true;                       // 读不到状态就当作"别动"，宁可少修不乱改
-            return gasTime(gun) > IdleGas + 0.001f;
+            float gas;
+            if (!TryGetGasTime(gun, out gas)) return true;          // 读不到状态就当作"别动"，宁可少修不乱改
+            return gas > IdleGas + 0.001f;
         }
 
         /// <summary>
@@ -105,8 +153,7 @@ namespace Live.Modules.Combat
             }
             gun.lastRacked = false;                                  // 与 racked 对齐，下一帧不会跑出多余的边沿
 
-            AccessTools.FieldRef<GunScript, float> gasTime = GasTime;
-            if (gasTime != null) gasTime(gun) = IdleGas;
+            SetGasTime(gun, IdleGas);
             return true;
         }
     }

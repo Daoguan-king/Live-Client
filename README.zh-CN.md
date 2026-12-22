@@ -4,7 +4,7 @@
 
 # Live —— 《未知伤亡 / Casualties Unknown》模组菜单
 
-单机生存恐怖游戏[《未知伤亡》](https://store.steampowered.com/app/4576490)（Casualties Unknown，Unity 2022.3.62 / Mono / x64）的 **mod menu** 与 **trainer**：78 个功能开关装在同一个游戏内 ClickGUI 里。
+单机生存恐怖游戏[《未知伤亡》](https://store.steampowered.com/app/4576490)（Casualties Unknown，Unity 2022.3.62 / Mono / x64）的 **mod menu** 与 **trainer**：80 个功能开关装在同一个游戏内 ClickGUI 里。
 透视 **ESP**、自瞄 **aimbot**、**god mode** 式全身治疗、**无限子弹**、穿墙 **noclip**、定点 **teleport**，外加雷达、状态栏 HUD 与弹道预测。
 游戏中按 **R-SHIFT** 打开，点几下开关，再按一次（或按 **Esc**）关掉继续玩：不需要启动器、不额外开进程、不改存档。
 
@@ -19,12 +19,12 @@
 | 游戏 | Casualties Unknown（Unity 2022.3.62，Mono，x64） |
 | 加载器 | BepInEx **5.4.x x64**（按 5.4.23.5 编译；不支持 BepInEx 6） |
 | 编译环境 | .NET Framework 4.8，C# 9 |
-| 版本 | 1.3.0 —— 8 个分类，78 个模块 |
+| 版本 | 1.4.0 —— 8 个分类，80 个模块 |
 | 许可 | MIT，免费 |
 
 ## 功能
 
-全部是运行时开关：不重启、不改存档。下面是 1.3.0 里真实存在的模块；每个模块的实现依据与已知限制见 [docs/MODULES.md](docs/MODULES.md)。
+全部是运行时开关：不重启、不改存档。下面是 1.4.0 里真实存在的模块；每个模块的实现依据与已知限制见 [docs/MODULES.md](docs/MODULES.md)。
 
 ### 战斗（12）
 
@@ -74,11 +74,12 @@
 - **灵魂出窍 / 开锁高亮 / 爆炸物倒计时** —— 自由相机、发光的撬锁点与密码锁、屏幕上的引信读秒。
 - **杀意感知** —— 画出陷阱真实的攻击范围：砸落 40m、尖刺 6m、炮塔与枪雷 200m 且被地面截断、地雷 12m 爆炸圆、辐射等剂量线，音波炮画径向与视线而不是扇形（默认关闭）。
 
-### 世界（11）
+### 世界（13）
 
 - **秒撬锁 / 自动拾取 / 超级矿工 / 一键引爆 / 强制保存 / 讲价高手 / 大扫除 / 跳层** —— 瞬间开锁、自动收地上的物品、更快破方块、引爆场景与背包里的炸药、随时存盘回主菜单、讲价讲到扣好感之前、按物品 id 清理周边、直接下到指定层。
 - **存档修改器** —— 只在主菜单：逐页签读写 save.sv（身体 36 / 技能 15 / 肢体 / 物品 / 世界 14），写前备份 .bak，回读不一致自动回滚。
 - **无视距离放置** —— 废料、脚手架、攀爬绳放到你指的位置，而不是固定 5 单位外。
+- **时间控制器 / 创世神** —— `Timer` 把游戏速度调到 0.1–25×（带时间静止开关与快捷键）；`Terraform` 用 1–16 格圆/方笔刷自由绘制或擦除方块与 7 种液体，支持直线/矩形、吸管与 16 步撤销重做（仅当前层，不随存档保存）。
 
 ### 杂项（7）
 
@@ -110,10 +111,10 @@
 
    ```
    [Live] 输入拦截补丁已挂载，覆盖 44 个方法
-   [Live] Live 1.3.0 已加载，模块 78 个
+   [Live] Live 1.4.0 已加载，模块 80 个
    ```
 
-   第一行表示输入拦截补丁挂载完成（覆盖 N 个方法），第二行表示 Live 1.3.0 已加载、模块 78 个。两行都没有，就检查 BepInEx 是不是 5（不是 6）、游戏是不是 x64 版本、dll 是不是真的在 `plugins\Live\` 里。
+   第一行表示输入拦截补丁挂载完成（覆盖 N 个方法），第二行表示 Live 1.4.0 已加载、模块 80 个。两行都没有，就检查 BepInEx 是不是 5（不是 6）、游戏是不是 x64 版本、dll 是不是真的在 `plugins\Live\` 里。
 
 4. 进游戏按 **R-SHIFT**。
 
@@ -179,7 +180,7 @@ dotnet build -c Release -p:GameFolder="D:\Steam\steamapps\common\Casualties Unkn
 
 | 文件 | 内容 |
 | --- | --- |
-| [docs/MODULES.md](docs/MODULES.md) | 78 个模块总表、每个模块改的是哪一处、已知限制 |
+| [docs/MODULES.md](docs/MODULES.md) | 80 个模块总表、每个模块改的是哪一处、已知限制 |
 | [docs/GUI-API.md](docs/GUI-API.md) | 模块与 GUI 的契约（设置类型、路由、绘制原语） |
 | [docs/AIM.md](docs/AIM.md) | 自瞄链路取证（FireInfo / TurretScript::Shoot / targetLookPos） |
 | [docs/MISC.md](docs/MISC.md) | 刷物品、查找、音响、语言切换、智力等侦察记录 |

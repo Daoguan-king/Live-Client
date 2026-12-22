@@ -55,6 +55,9 @@ namespace Live.Modules.World.Path
 
         internal static string Status { get; private set; } = "";
 
+        /// <summary>M17：上一次 Tick 异常退出时的错误文本（null = 没有异常）；面板据此在「无路径」提示旁展示原因。</summary>
+        internal static string LastError { get; private set; }
+
         /// <summary>上一次 Tick 的实测耗时（毫秒）：HUD 读数，也是"时间预算怎么测的"的现场证据。</summary>
         internal static float LastTickMs { get; private set; }
 
@@ -76,6 +79,7 @@ namespace Live.Modules.World.Path
             Goal = goal;
             GoalLabel = label ?? "";
             Result.Clear();
+            LastError = null;
             Running = goal != null;
             Status = goal == null ? "" : StatusPending;
             _lastExpanded = 0;
@@ -91,6 +95,7 @@ namespace Live.Modules.World.Path
             Goal = null;
             GoalLabel = "";
             Result.Clear();
+            LastError = null;
             // 保留"被叫停"这一态：UI 才能区分"从没设过目标"（""）和"刚被停掉"
             Status = StatusStopped;
             _lastExpanded = 0;
@@ -114,7 +119,7 @@ namespace Live.Modules.World.Path
 
         internal static void Tick()
         {
-            if (!Running || Goal == null) return;
+            if (!Running || Goal == null) { ObserveClock(); return; }
 
             Clock.Restart();
             try
@@ -172,6 +177,7 @@ namespace Live.Modules.World.Path
                     // D10：只在本次没有触发限制时清空，重复的同一条限制不再刷屏（旧代码无条件清零导致每次重算都重记）。
                     _limitLogged = null;
                 }
+                LastError = null;
                 Status = Code(phase);
                 WorldLog.Info("[Path] 搜索结束 status=" + Status + " nodes=" + Result.NodesExpanded
                     + " cost=" + Result.Cost.ToString("F1") + " cells=" + Result.Cells.Count
@@ -189,7 +195,11 @@ namespace Live.Modules.World.Path
             }
             catch (Exception e)
             {
-                WorldLog.Once("path.tick", e);
+                // H11：key 带上异常类型/消息，不同故障不再共用同一条去重键。
+                WorldLog.Once("path.tick." + e.GetType().Name + ":" + e.Message, e);
+                // M17：失败后清空 Result，绝不残留上一份预览路径（否则面板显示 failed 却还画着虚线）。
+                Result.Clear();
+                LastError = e.GetType().Name + ": " + e.Message;
                 Status = StatusFailed;
                 Running = false;
                 _search = null;
@@ -197,7 +207,16 @@ namespace Live.Modules.World.Path
             finally
             {
                 LastTickMs = (float)Clock.Elapsed.TotalMilliseconds;
+                ObserveClock();
             }
+        }
+
+        /// <summary>L20：面板耗时时钟直接采样（原先挂 Harmony Postfix 打自家 Tick 的间接层）。</summary>
+        private static void ObserveClock()
+        {
+            if (!Baritone.Active) return;
+            try { PathClock.Observe(); }
+            catch (Exception e) { WorldLog.Once("path.clock", e); }
         }
 
         /// <summary>世界重生成 / 拆方块后丢弃所有按格缓存；当前搜索作废，下次 Tick 用同一 Goal 重开。</summary>
@@ -215,6 +234,7 @@ namespace Live.Modules.World.Path
             _search = null;
             _lastExpanded = 0;
             Result.Clear();
+            LastError = null;
             LastTickMs = 0f;
             LastTickNodes = 0;
             if (Goal != null)
@@ -383,22 +403,26 @@ namespace Live.Modules.World.Path
             MoveSet moves = new MoveSet(world, Costs, UnbreathableWeight, minX, maxX, minY, maxY);
 
             int step = top ? -1 : 1;
+            int probes = 0;
             for (int y = (top ? maxY : minY) + step; y >= minY && y <= maxY; y += step)
             {
-                if (!TryFindRowGoal(moves, y, fromX, left, right, out int standableX)) continue;
-
-                row = y;
-                message = "";
-                WorldLog.Info("[Path] " + (top ? "顶部" : "底部") + "目标 = 整行第 " + row + " 行（玩家列 x=" + fromX
-                    + "，行内可站格 x=" + standableX + "）");
-                return true;
+                if (TryFindRowGoal(moves, y, fromX, left, right, ref probes, out int standableX))
+                {
+                    row = y;
+                    message = "";
+                    WorldLog.Info("[Path] " + (top ? "顶部" : "底部") + "目标 = 整行第 " + row + " 行（玩家列 x=" + fromX
+                        + "，行内可站格 x=" + standableX + "）");
+                    return true;
+                }
+                if (probes >= EdgeScanProbeLimit) break;   // L19：探测预算用完，不再整列扫世界
             }
 
             message = top
                 ? L.K("no_standable_row_from_the_top")
                 : L.K("no_standable_row_from_the_bottom");
             WorldLog.Info("[Path] " + (top ? "顶部" : "底部") + "目标未定：没有可站立的行（玩家列 x=" + fromX
-                + "，扫描 x " + left + ".." + right + "）");
+                + "，扫描 x " + left + ".." + right + "，"
+                + (probes >= EdgeScanProbeLimit ? "达到探测上限 " + EdgeScanProbeLimit + " 格" : "探测 " + probes + " 格") + "）");
             return false;
         }
 
@@ -408,7 +432,10 @@ namespace Live.Modules.World.Path
         /// 但把物理查询量摁在「几十格/行」—— 每个冷格要 3~4 次物理查询（GamePathWorld.CellInfo 注释），
         /// 整行整行地扫整个世界宽度会明显卡主线程。
         /// </summary>
-        private static bool TryFindRowGoal(MoveSet moves, int y, int fromX, int left, int right, out int standableX)
+        /// <summary>端点行扫描的探测预算（格）：竖井地形里整列扫世界会单帧打十几万次物理查询（L19）。</summary>
+        private const int EdgeScanProbeLimit = 4000;
+
+        private static bool TryFindRowGoal(MoveSet moves, int y, int fromX, int left, int right, ref int probes, out int standableX)
         {
             standableX = 0;
             int span = right - left;
@@ -419,10 +446,12 @@ namespace Live.Modules.World.Path
                     if (d == 0 && side > 0) continue;
                     int x = fromX + side * d;
                     if (x < left || x > right) continue;
+                    probes++;
                     if (!RowCellStandable(moves, x, y)) continue;
                     standableX = x;
                     return true;
                 }
+                if (probes >= EdgeScanProbeLimit) return false;
             }
             return false;
         }

@@ -81,10 +81,10 @@ namespace Live.Modules.Player
         internal static bool Contact = true;
         internal static bool Droppers = true;
         internal static bool SoundCannons = true;
-        internal static bool Drones;
+        internal static bool Drones = true;      // L30：与 _drone 默认值 true 对齐
         internal static bool Ceilings = true;
         internal static bool Diagnostic;
-        internal static bool Follow;
+        internal static bool Follow = true;      // L30：与 _follow 默认值 true 对齐
         internal static bool RaycastDamage = true;
 
         private readonly BoolSetting _turrets = new BoolSetting("turrets", L.K("ninja_turrets"), true);
@@ -135,6 +135,16 @@ namespace Live.Modules.Player
                 + " soundcannon=" + B(SoundCannons) + " drone=" + B(Drones) + " ceiling=" + B(Ceilings)
                 + " diag=" + B(Diagnostic) + " follow=" + B(Follow)
                 + " raycast=" + B(RaycastDamage));
+            // M31：自检不只看开关——三处反射字段是否真的取到要单独报，取不到时给 Warn（不再假装生效）。
+            bool turretReady = NinjaTurretPatch.Ready;
+            bool dropperReady = NinjaDropperPatch.Ready;
+            bool ceilingReady = NinjaCeilingPatch.Ready;
+            PlayerLog.Info("Ninja 补丁健康：turret=" + (turretReady ? "ok" : "missing(beepTime)")
+                + " dropper=" + (dropperReady ? "ok" : "missing(counting)")
+                + " ceiling=" + (ceilingReady ? "ok" : "missing(timeSawMovement)"));
+            if (!turretReady) PlayerLog.Warn("Ninja: TurretScript.beepTime 字段未找到，炮塔屏蔽失效（游戏字段可能改名）");
+            if (!dropperReady) PlayerLog.Warn("Ninja: StalactiteDropper.counting 字段未找到，掉落式陷阱屏蔽失效（游戏字段可能改名）");
+            if (!ceilingReady) PlayerLog.Warn("Ninja: CeilingTurret.timeSawMovement 字段未找到，顶置炮塔屏蔽失效（游戏字段可能改名）");
         }
 
         public override void OnUpdate()
@@ -204,6 +214,9 @@ namespace Live.Modules.Player
         private static readonly FieldInfo BeepTime = AccessTools.Field(typeof(TurretScript), "beepTime");
         private static int _sightMask;
 
+        /// <summary>M31：反射字段取到 = 补丁真能生效；OnEnable 自检据此输出。</summary>
+        internal static bool Ready => BeepTime != null;
+
         [HarmonyPrefix]
         private static void Prefix(TurretScript __instance, out Saved __state)
         {
@@ -213,35 +226,41 @@ namespace Live.Modules.Player
             try
             {
                 if (!SeesPlayer(__instance)) return;
-                __state.Touched = true;
                 __state.Beep = __instance.didBeep;
                 __state.BeepTime = (float)BeepTime.GetValue(__instance);
+                __state.Touched = true;
                 __instance.didBeep = true;
                 BeepTime.SetValue(__instance, -999f);
             }
             catch (Exception e)
             {
-                __state = new Saved();
+                // 保留已经写下的 __state.Touched，让 Finalizer 负责还原部分写入的字段。
                 PlayerLog.Once("Ninja.TurretPrefix", e);
             }
         }
 
-        [HarmonyPostfix]
-        private static void Postfix(TurretScript __instance, Saved __state)
+        /// <summary>M32：还原放 Finalizer —— 原方法抛异常时 Harmony 也会跑 Finalizer，炮塔不会永久停在 didBeep=true。</summary>
+        [HarmonyFinalizer]
+        private static void Finalizer(TurretScript __instance, Saved __state)
         {
             if (!__state.Touched || __instance == null) return;
             try
             {
                 __instance.didBeep = __state.Beep;
-                BeepTime.SetValue(__instance, __state.BeepTime);
+                if (BeepTime != null) BeepTime.SetValue(__instance, __state.BeepTime);
             }
             catch (Exception e)
             {
-                PlayerLog.Once("Ninja.TurretPostfix", e);
+                PlayerLog.Once("Ninja.TurretFinalizer", e);
             }
         }
 
-        /// <summary>复刻 TurretScript::Update IL_01cb-0341 的扫描顺序，返回「第一个会挨打的目标是不是玩家」。</summary>
+        /// <summary>
+        /// 复刻 TurretScript::Update IL_01cb-0341 的扫描顺序，返回「第一个会挨打的目标是不是玩家」。
+        /// SYNC-WITH IL: TurretScript::Update（门禁平方 10000、200 单位 RaycastAll、层 6 地形 break、首个热身体）。
+        /// 注意：本版 UnityEngine.Physics2DModule 的 RaycastAll 没有 List/NonAlloc 重载（AsmScan 已核对，
+        /// 只有 Raycast 单命中有 List），全量命中仍返回数组。
+        /// </summary>
         private static bool SeesPlayer(TurretScript turret)
         {
             Body player = NinjaTargets.PlayerBody;
@@ -376,6 +395,9 @@ namespace Live.Modules.Player
         private static readonly FieldInfo Counting = AccessTools.Field(typeof(StalactiteDropper), "counting");
         private static int _dropMask;
 
+        /// <summary>M31：反射字段取到 = 补丁真能生效；OnEnable 自检据此输出。</summary>
+        internal static bool Ready => Counting != null;
+
         [HarmonyPrefix]
         private static bool Prefix(StalactiteDropper __instance)
         {
@@ -446,6 +468,7 @@ namespace Live.Modules.Player
                 if (_beamMask == 0) _beamMask = LayerMask.GetMask("Ground", "Body", "Limb");
                 if (_beamMask == 0) return true;
                 Transform tr = __instance.transform;
+                // SYNC-WITH IL: LaserDroneScript::FireShot IL_0014-02ec（64 单位 RaycastAll、建筑 continue、层 6 break、首个身体结算）
                 RaycastHit2D[] hits = Physics2D.RaycastAll(__instance.barrel.position, __instance.barrel.up, 64f, _beamMask);
                 for (int i = 0; i < hits.Length; i++)
                 {
@@ -603,6 +626,9 @@ namespace Live.Modules.Player
     internal static class NinjaCeilingPatch
     {
         private static readonly FieldInfo SawMovement = AccessTools.Field(typeof(CeilingTurret), "timeSawMovement");
+
+        /// <summary>M31：反射字段取到 = 补丁真能生效；OnEnable 自检据此输出。</summary>
+        internal static bool Ready => SawMovement != null;
 
         [HarmonyPrefix]
         private static bool Prefix(CeilingTurret __instance)

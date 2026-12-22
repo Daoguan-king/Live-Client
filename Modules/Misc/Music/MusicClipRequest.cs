@@ -52,6 +52,7 @@ namespace Live.Modules.Misc.Music
 
         private AudioClip _uploadClip;
         private float[] _uploadSamples;
+        private float[] _chunkBuffer;
         private int _uploadOffsetFrames;
         private int _uploadTotalFrames;
         private int _uploadChannels;
@@ -244,11 +245,14 @@ namespace Live.Modules.Misc.Music
                    && upload.ElapsedMilliseconds < UploadBudgetMilliseconds)
             {
                 int frames = Math.Min(UploadChunkFrames, _uploadTotalFrames - _uploadOffsetFrames);
-                float[] chunk = new float[frames * _uploadChannels];
-                Array.Copy(_uploadSamples, _uploadOffsetFrames * _uploadChannels, chunk, 0, chunk.Length);
+                int need = frames * _uploadChannels;
+                // 满块复用同一个缓冲；只有最后一块长度不同才重新分配一次。
+                if (_chunkBuffer == null || _chunkBuffer.Length != need)
+                    _chunkBuffer = new float[need];
+                Array.Copy(_uploadSamples, _uploadOffsetFrames * _uploadChannels, _chunkBuffer, 0, need);
                 try
                 {
-                    if (!_uploadClip.SetData(chunk, _uploadOffsetFrames))
+                    if (!_uploadClip.SetData(_chunkBuffer, _uploadOffsetFrames))
                     {
                         Done = true;
                         Error = "AudioClip.SetData returned false at frame " + _uploadOffsetFrames;
@@ -274,6 +278,7 @@ namespace Live.Modules.Misc.Music
                 Clip = _uploadClip;
                 _uploadClip = null;
                 _uploadSamples = null;
+                _chunkBuffer = null;
                 _flac.Samples = null;
                 Done = true;
             }
@@ -337,6 +342,7 @@ namespace Live.Modules.Misc.Music
             }
 
             _uploadSamples = null;
+            _chunkBuffer = null;
             Done = true;
         }
 

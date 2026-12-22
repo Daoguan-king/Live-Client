@@ -81,7 +81,9 @@ namespace Live.Modules.World
 
         private WorldGenState()
         {
-            _started = Time.time;
+            // H9：跳层计时用不随 timeScale 停摆的墙钟 —— Timer 冻结时 Time.time 恒 0，
+            // 观察窗/90s 超时会把「跳层进行中」永久挂起。
+            _started = Time.unscaledTime;
         }
 
         /// <summary>开始观察窗（与 StartCoroutine 同帧；观察期 2.5s，启动阶段的毫秒级误差无影响）。</summary>
@@ -156,7 +158,9 @@ namespace Live.Modules.World
         /// </summary>
         internal WorldGenOutcome Observe(WorldGeneration world)
         {
-            float elapsed = Time.time - _started;
+            // 暂停菜单期间不判定（既不判完成也不判超时）：unscaledTime 照走，暂停里超时没有意义。
+            if (PauseHandler.paused) return WorldGenOutcome.None;
+            float elapsed = Time.unscaledTime - _started;
             if (elapsed <= MinObserve) return WorldGenOutcome.None;
             if (Phase(world) == WorldGenPhase.Idle) return WorldGenOutcome.Finished;
             return elapsed > HardTimeout ? WorldGenOutcome.TimedOut : WorldGenOutcome.None;
@@ -197,7 +201,7 @@ namespace Live.Modules.World
         internal float OnFinished()
         {
             Live.Modules.Render.EntityCache.Invalidate();
-            return Time.time - _started;
+            return Time.unscaledTime - _started;
         }
 
         /// <summary>
@@ -225,8 +229,7 @@ namespace Live.Modules.World
             if (_before.Count == 0) return 0;
             PlayerCamera camera = PlayerCamera.main;
             Body body = camera != null ? camera.body : null;
-            Transform player = body != null ? body.transform : null;
-            if (player == null)
+            if (body == null || body.transform == null)
             {
                 // 拿不到玩家就没法区分「随身」与「遗留」：宁可不清，也不能把玩家的背包一起烧了。
                 _before.Clear();
@@ -245,7 +248,7 @@ namespace Live.Modules.World
             for (int i = 0; i < snapshot.Length; i++)
             {
                 Item item = snapshot[i];
-                if (item == null || !IsLeftover(item) || IsCarriedByPlayer(item.transform, player)) continue;
+                if (item == null || !IsLeftover(item) || PlayerCarry.IsCarriedBy(item, body)) continue;
                 UnityEngine.Object.Destroy(item.gameObject);
                 removed++;
             }
@@ -270,22 +273,6 @@ namespace Live.Modules.World
             if (!_before.TryGetValue(item.GetInstanceID(), out original)) return false;
             if (original == null) return false;
             return ReferenceEquals(original, item);
-        }
-
-        /// <summary>
-        /// 玩家携带物：沿 parent 上溯命中玩家 transform 即算（Body::PickUpItem / Body::WearWearable 用
-        /// Transform::SetParent 挂到肢体，Container::LoadItem 挂到容器，容器再挂到玩家身上）。
-        /// </summary>
-        private static bool IsCarriedByPlayer(Transform item, Transform player)
-        {
-            if (item == null) return false;
-            Transform t = item;
-            for (int depth = 0; depth < 16 && t != null; depth++)
-            {
-                if (t == player) return true;
-                t = t.parent;
-            }
-            return false;
         }
 
         /// <summary>日志用闩快照，便于用户复现后直接判断卡在哪一段。</summary>

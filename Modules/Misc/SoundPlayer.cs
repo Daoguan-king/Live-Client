@@ -29,6 +29,7 @@ namespace Live.Modules.Misc
     {
         /// <summary>音频解码失败时最多提示几次，避免「自动下一首」把日志/Toast 刷爆。</summary>
         private const int MaxLoadFailureToasts = 3;
+        private const int MaxAutoSkipChain = 10;
 
         private readonly TextSetting _folder;
         private readonly SliderSetting _volume;
@@ -39,6 +40,7 @@ namespace Live.Modules.Misc
         private readonly BoolSetting _debug;
         private readonly BoolSetting _flacGate;
         private readonly SliderSetting _flacMemory;
+        private readonly KeybindSetting _windowKey;
         private readonly HashSet<string> _flacSkipNotified = new HashSet<string>();
 
         private readonly MusicLibrary _library = new MusicLibrary();
@@ -86,6 +88,8 @@ namespace Live.Modules.Misc
 
         private string _error;
         private int _loadFailureToasts;
+        private int _skipChain;
+        private bool _windowKeyConflictLogged;
 
         public SoundPlayer()
         {
@@ -101,6 +105,7 @@ namespace Live.Modules.Misc
             _flacMemory = Add(new SliderSetting("flac_memory_mb", L.K("music_flac_memory"),
                 300, 100, 1000, 0, " MB"));
             _flacMemory.DependsOn(_flacGate);
+            _windowKey = Add(new KeybindSetting("window_key", L.K("music_window_key"), KeyCode.None));
             Add(new ActionSetting("open", OpenWindowText, ToggleWindow));
 
             _folder.Changed += OnFolderChanged;
@@ -149,6 +154,7 @@ namespace Live.Modules.Misc
 
         public override void OnUpdate()
         {
+            TickWindowHotkey();
             TickLoad();
             if (_request != null) return;
             TickSeekVerify();
@@ -364,6 +370,7 @@ namespace Live.Modules.Misc
 
         internal void PlayTrack(int index)
         {
+            _skipChain = 0;
             PlayIndex(index);
         }
 
@@ -376,6 +383,7 @@ namespace Live.Modules.Misc
                 if (_library.Tracks.Count == 0) Rescan();
                 if (_library.Tracks.Count == 0) return;
                 int index = _index >= 0 && _index < _library.Tracks.Count ? _index : 0;
+                _skipChain = 0;
                 PlayIndex(index);
                 return;
             }
@@ -402,6 +410,7 @@ namespace Live.Modules.Misc
         internal void PlayNext()
         {
             if (_library.Tracks.Count == 0) return;
+            _skipChain = 0;
             int next;
             if (_shuffle.Value)
             {
@@ -418,6 +427,7 @@ namespace Live.Modules.Misc
         internal void PlayPrevious()
         {
             if (_library.Tracks.Count == 0) return;
+            _skipChain = 0;
             int previous;
             if (_shuffle.Value)
             {
@@ -488,6 +498,7 @@ namespace Live.Modules.Misc
 
         internal void Rescan()
         {
+            _skipChain = 0;
             CancelPreload();
             _flacSkipNotified.Clear();
             string playing = _currentPath;
@@ -635,6 +646,30 @@ namespace Live.Modules.Misc
             if (_window == null) _window = new MusicWindow(this);
             if (_window.IsOpen) _window.Close();
             else _window.Open();
+            _window.SuppressKeysThisFrame();
+        }
+
+        /// <summary>音乐窗口快捷键：仅在模块启用（OnUpdate 被调用）时轮询；改键/文本编辑期间不触发。</summary>
+        private void TickWindowHotkey()
+        {
+            KeyCode key = _windowKey.Value;
+            if (key == KeyCode.None || !Input.GetKeyDown(key)) return;
+
+            ClickGuiManager gui = LivePlugin.Instance == null ? null : LivePlugin.Instance.ClickGui;
+            if (gui != null && gui.CapturingKey) return;
+
+            if (Bind.Value == key)
+            {
+                if (!_windowKeyConflictLogged)
+                {
+                    _windowKeyConflictLogged = true;
+                    MiscLog.Info("SoundPlayer window hotkey conflicts with module bind: " + key);
+                }
+                return;
+            }
+
+            _windowKeyConflictLogged = false;
+            ToggleWindow();
         }
 
         private void OnFolderChanged()
@@ -733,6 +768,34 @@ namespace Live.Modules.Misc
             _source = null;
         }
 
+        /// <summary>跳转相关 8 个字段的唯一重置入口；切歌、加载失败、停止、跳转开始与成功时统一调用。</summary>
+        private void ResetSeekState()
+        {
+            _clipOffset = 0f;
+            _seekInProgress = false;
+            _seekPaused = false;
+            _seekTargetSeconds = 0f;
+            _seekBlocked = false;
+            _seekVerifyFrame = -1;
+            _seekVerifyTarget = 0f;
+            _seekVerifyPaused = false;
+        }
+
+        /// <summary>单曲解码失败/FLAC 超限：连续失败少于 10 次才自动跳过，成功加载后清零。</summary>
+        private void TryAutoSkipAfterFailure()
+        {
+            if (_library.Tracks.Count <= 1) return;
+            if (_skipChain >= MaxAutoSkipChain)
+            {
+                MiscLog.Info("SoundPlayer auto-skip limit reached: " + _skipChain);
+                return;
+            }
+            _skipChain++;
+            MiscLog.Info("SoundPlayer auto-skip failed track " + _skipChain + "/" + MaxAutoSkipChain
+                         + " · " + (_currentPath ?? "?"));
+            PlayNextAuto();
+        }
+
         private void PlayIndex(int index)
         {
             if (index < 0 || index >= _library.Tracks.Count) return;
@@ -770,12 +833,7 @@ namespace Live.Modules.Misc
             _index = index;
             _currentPath = track.Path;
             _error = null;
-            _clipOffset = 0f;
-            _seekInProgress = false;
-            _seekPaused = false;
-            _seekTargetSeconds = 0f;
-            _seekBlocked = false;
-            _seekVerifyFrame = -1;
+            ResetSeekState();
             UpdateShufflePosition(index);
             _sheet = Lyrics.Load(track.Path, L.Language == L.Lang.Chinese);
 
@@ -814,10 +872,9 @@ namespace Live.Modules.Misc
                     {
                         if (done.MemoryLimited) SkipFlac(done);
                         else FailLoad(done.Error);
-                        _seekInProgress = false;
-                        _seekPaused = false;
-                        _seekTargetSeconds = 0f;
+                        ResetSeekState();
                         CancelPreload();
+                        TryAutoSkipAfterFailure();
                     }
                     else
                     {
@@ -826,9 +883,7 @@ namespace Live.Modules.Misc
                         bool seek = _seekInProgress;
                         float offset = seek ? _seekTargetSeconds : 0f;
                         bool startPaused = seek && _seekPaused;
-                        _seekInProgress = false;
-                        _seekPaused = false;
-                        _seekTargetSeconds = 0f;
+                        ResetSeekState();
                         StartClip(done.Clip, owner, done.EstimatedPcmBytes, offset, startPaused);
                         done.Clip = null;
                         LogSwitch(done.Source, done);
@@ -858,11 +913,7 @@ namespace Live.Modules.Misc
             _lastPosition = 0f;
             _duration = 0f;
             _currentPcmEstimate = 0;
-            _clipOffset = 0f;
-            _seekInProgress = false;
-            _seekPaused = false;
-            _seekTargetSeconds = 0f;
-            _seekVerifyFrame = -1;
+            ResetSeekState();
             _bgmDuck.Restore();
         }
 
@@ -881,11 +932,9 @@ namespace Live.Modules.Misc
             _paused = false;
             _lineIndex = -1;
             _lastPosition = 0f;
-            _clipOffset = 0f;
-            _seekInProgress = false;
-            _seekPaused = false;
-            _seekTargetSeconds = 0f;
-            _seekVerifyFrame = -1;
+            _duration = 0f;
+            _currentPcmEstimate = 0;
+            ResetSeekState();
             _bgmDuck.Restore();
         }
 
@@ -895,6 +944,7 @@ namespace Live.Modules.Misc
             _clip = clip;
             _clipOwner = owner;
             _currentPcmEstimate = pcmEstimate;
+            ResetSeekState();
             _clipOffset = Mathf.Max(0f, clipOffset);
             if (_source == null)
             {
@@ -915,8 +965,7 @@ namespace Live.Modules.Misc
             _lastPosition = 0f;
             _duration = _clipOffset + _clip.length;
             _lineIndex = -1;
-            _seekBlocked = false;
-            _seekVerifyFrame = -1;
+            _skipChain = 0;
             if (startPaused)
             {
                 _source.Pause();
@@ -1057,15 +1106,12 @@ namespace Live.Modules.Misc
             _lastPosition = 0f;
             _duration = 0f;
             _currentPcmEstimate = 0;
-            _clipOffset = 0f;
-            _seekInProgress = false;
-            _seekPaused = false;
-            _seekTargetSeconds = 0f;
-            _seekVerifyFrame = -1;
+            ResetSeekState();
         }
 
         private void StopPlayback()
         {
+            _skipChain = 0;
             StopCurrent();
             CancelPreload();
         }
@@ -1109,12 +1155,10 @@ namespace Live.Modules.Misc
             _paused = paused;
             _lineIndex = -1;
             _lastPosition = 0f;
-            _clipOffset = 0f;
+            ResetSeekState();
             _seekInProgress = true;
             _seekPaused = paused;
             _seekTargetSeconds = offset;
-            _seekBlocked = false;
-            _seekVerifyFrame = -1;
             _request = MusicClipRequest.Begin(_currentPath, _debug.Value, MemoryLimitBytes, 0L, startFrame);
             _currentPcmEstimate = _request.EstimatedPcmBytes;
         }
@@ -1123,12 +1167,15 @@ namespace Live.Modules.Misc
         private void TickSeekVerify()
         {
             if (_seekVerifyFrame < 0 || Time.frameCount < _seekVerifyFrame) return;
+            float target = _seekVerifyTarget;
+            bool wasPaused = _seekVerifyPaused;
             _seekVerifyFrame = -1;
+            _seekVerifyTarget = 0f;
+            _seekVerifyPaused = false;
             if (_request != null || !_started || _source == null || _source.clip == null) return;
 
             float actual = _source.time;
-            float target = _seekVerifyTarget;
-            bool ok = _seekVerifyPaused
+            bool ok = wasPaused
                 ? Mathf.Abs(actual - target) <= 0.25f
                 : actual >= target - 0.1f && actual <= target + 1.0f;
             if (ok) return;

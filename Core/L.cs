@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 
 namespace Live.Core
 {
@@ -8,7 +7,7 @@ namespace Live.Core
     ///   · 文案的唯一文本源是编进 DLL 的语言文件（Live/Lang/{zh-CN,en}.json，csproj 里 EmbeddedResource）；
     ///   · 调用点写语义键 —— L.K("noclip")，不再内联中英双份；
     ///   · 运行期拼串（键无法静态化，例如 "已清理 " + n + " 个物品"）继续用 L.T(中文, English)，
-    ///     L.T 的查找顺序仍是「进程内 Override → 语言表（外部覆盖层可用中文原文作键）→ 内联参数」。
+    ///     L.T 的查找顺序仍是「语言表（外部覆盖层可用中文原文作键）→ 内联参数」。
     /// 查找顺序（L.K）：嵌入表 → BepInEx/config/Live/lang/*.json 覆盖 → 另一语言 → 键名本身（只记一条日志）。
     /// 语言在启动时由 Plugin 从配置读出（早于模块构造），运行期切换对「绘制时解析」的文案立即生效；
     /// 在模块构造函数里一次性写死的设置项标签由 Plugin.ReloadForLanguage 重建模块刷新。
@@ -19,8 +18,6 @@ namespace Live.Core
 
         private static Lang _language = Lang.Chinese;
 
-        public static event Action Changed;
-
         public static Lang Language
         {
             get { return _language; }
@@ -30,14 +27,10 @@ namespace Live.Core
                 _language = value;
                 // 表本身与语言无关；重读只为让用户手改过的 JSON 在切换语言时立即生效（读不出来就继续走回退）。
                 LangTable.Refresh();
-                Action handler = Changed;
-                if (handler != null) handler();
             }
         }
 
         public static void SetLanguage(Lang lang) { Language = lang; }
-
-        private static readonly Dictionary<string, string> Overrides = new Dictionary<string, string>();
 
         /// <summary>
         /// 语义键取文案（v2 的主入口）。键由英文原文按固定规则生成（见 Live/Lang 的说明与迁移报告），
@@ -75,18 +68,12 @@ namespace Live.Core
         {
             if (zh != null && zh.Length > 0)
             {
-                string custom;
-                if (Overrides.TryGetValue(zh, out custom) && !string.IsNullOrWhiteSpace(custom)) return custom;
-
                 string hit = LangTable.Get(zh, _language == Lang.Chinese);
                 if (hit != null) return hit;
             }
 
             return _language == Lang.Chinese ? zh : en;
         }
-
-        /// <summary>允许运行期用配置文件覆盖某条文案（key 为原文中文串），优先级高于 JSON 语言表。</summary>
-        public static void Override(string zh, string text) => Overrides[zh] = text;
 
         public static string Of(string zh, string en) => T(zh, en);
     }

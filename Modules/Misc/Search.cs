@@ -38,6 +38,8 @@ namespace Live.Modules.Misc
         private const float BoxSizeBase = 12f;
         private const float LabelWidthBase = 190f;
         private const int LabelFontBase = 10;
+        /// <summary>单次重建最多保留的命中数（按到玩家的距离截断，照 Xray MaxHits 的做法）。</summary>
+        private const int MaxMatches = 300;
 
         internal static bool Active;
 
@@ -66,6 +68,7 @@ namespace Live.Modules.Misc
         private float _nextSceneScan;
 
         private readonly List<Entity> _matches = new List<Entity>();
+        private int _totalMatches;
         private readonly HashSet<int> _carriedIds = new HashSet<int>();
         private readonly List<HudArrow.Hit> _arrows = new List<HudArrow.Hit>();
         private readonly HashSet<string> _followSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -267,17 +270,42 @@ namespace Live.Modules.Misc
 
             _matches.Clear();
             _carriedIds.Clear();
+            _totalMatches = 0;
             if (query.Length == 0 && _followSet.Count == 0) return;
 
             StringComparison cmp = caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
             Collect(EntityCache.Items, query, cmp, true);
             Collect(EntityCache.Bodies, query, cmp, false);
-            if (itemsOnly) return;
-            Collect(EntityCache.Traps, query, cmp, false);
-            Collect(EntityCache.Containers, query, cmp, false);
-            Collect(EntityCache.Crystals, query, cmp, false);   // 「水晶 · 传送」这类合成标签也能搜
-            // 生物/守卫这类「有血量但不是 Body」的敌对实体（暗影爬行者等）在 Hostiles 层里。
-            Collect(EntityCache.Hostiles, query, cmp, false);
+            if (!itemsOnly)
+            {
+                Collect(EntityCache.Traps, query, cmp, false);
+                Collect(EntityCache.Containers, query, cmp, false);
+                Collect(EntityCache.Crystals, query, cmp, false);   // 「水晶 · 传送」这类合成标签也能搜
+                // 生物/守卫这类「有血量但不是 Body」的敌对实体（暗影爬行者等）在 Hostiles 层里。
+                Collect(EntityCache.Hostiles, query, cmp, false);
+            }
+
+            _totalMatches = _matches.Count;
+            if (_matches.Count > MaxMatches)
+            {
+                Vector3 origin = SearchOrigin();
+                _matches.Sort((a, b) => SqrDistance(a, origin).CompareTo(SqrDistance(b, origin)));
+                _matches.RemoveRange(MaxMatches, _matches.Count - MaxMatches);
+            }
+        }
+
+        private static Vector3 SearchOrigin()
+        {
+            Body player = EntityCache.PlayerBody;
+            if (player != null) return player.transform.position;
+            Camera cam = Camera.main;
+            return cam != null ? cam.transform.position : Vector3.zero;
+        }
+
+        private static float SqrDistance(Entity e, Vector3 origin)
+        {
+            Transform t = e.Transform;
+            return t == null ? float.MaxValue : (t.position - origin).sqrMagnitude;
         }
 
         private void Collect(List<Entity> source, string query, StringComparison cmp, bool item)
@@ -544,6 +572,17 @@ namespace Live.Modules.Misc
             int screenHeight = Screen.height;
             Vector2 center = new Vector2(screenWidth * 0.5f, screenHeight * 0.5f);
             int limit = (int)Math.Round(_arrowLimit.Value);
+
+            // 命中被 MaxMatches 截断时，在 HUD 顶部注明显示了多少 / 共命中多少。
+            if (_totalMatches > _matches.Count)
+            {
+                string note = L.T("已显示最近 " + _matches.Count + " / 共 " + _totalMatches,
+                                  "showing nearest " + _matches.Count + " / " + _totalMatches + " total");
+                float noteWidth = 420f * scale;
+                global::Live.GUI.Draw.Text(
+                    new Rect((screenWidth - noteWidth) * 0.5f, 8f * scale, noteWidth, _labelHeight),
+                    note, _labelStyle, color);
+            }
 
             Body player = EntityCache.PlayerBody;
             Vector3 origin = player != null ? player.transform.position : cam.transform.position;

@@ -274,7 +274,7 @@ namespace Live.GUI
                 total = list.Count;
                 for (int i = 0; i < total; i++)
                 {
-                    if (list[i] != null && list[i].Enabled) enabled++;
+                    if (list[i] != null && list[i].Running) enabled++;
                 }
             }
             _lineModules = L.K("modules") + enabled + " / " + total + " " + L.K("enabled");

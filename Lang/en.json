@@ -921,6 +921,9 @@
   "customrules_invalid_number": "Invalid number; value kept",
   "customrules_item_pick_title": "Pick item",
   "customrules_item_db_empty": "Item database not ready (enter a world first)",
+  "customrules_undo_remove": "Undo delete",
+  "customrules_removed_pending": "Deleted (not saved yet; undo available)",
+  "customrules_undo_done": "Deletion undone",
   "cr_trigger_health": "Health",
   "cr_trigger_consciousness": "Consciousness",
   "cr_trigger_stamina": "Stamina",
@@ -1021,7 +1024,7 @@
   "le_exp_str": "Strength XP",
   "le_exp_res": "Resilience XP",
   "le_exp_int": "Intelligence XP",
-  "tooltip_ninja": "Traps cannot see you. Ground-turret sight lines, gun-mine rays, the downward scan of stalactites / ice spikes / skullcrushers / falling mushroom caps and mine / coil / bear-trap contacts ignore you, and sound cannons and ceiling turrets no longer attack you (those two only ever targeted you, so they go fully idle). The same traps still work on other creatures. Pure physical contact still hurts you (falling rocks and crates, sawblades, barbed wire, radiation), and spikes/fans are only blocked through their raycast damage. Cryo drones no longer see through the ninja either: they never open for you, and an already-open drone will not shoot you, body-slam you, or chase you (drone/follow default on).",
+  "tooltip_ninja": "Traps cannot see you. You are a ninja.",
   "tooltip_conjure": "Crafting skips the ingredient check. Missing parts are free; whatever you already carry is still consumed. Nothing is duplicated and no stack goes negative.",
   "tooltip_lifeeditor": "Every tunable body value and organ in one editable window: 21 torso fields, each limb, debuffs, skills and XP (in-game only)",
   "saveeditor_no_save_explained": "No save found: none created yet, or it was lost when the game exited unexpectedly (the game deletes save.sv after loading; only saving in-game writes it again)",
@@ -1120,5 +1123,6 @@
   "terraform_kind_liquid": "Liquids",
   "terraform_liquid_list": "Liquids (water, magma …)",
   "terraform_selected_liquid": "Selected liquid",
-  "terraform_freeze_fluid": "Freeze liquid simulation (painted liquid stays put)"
+  "terraform_freeze_fluid": "Freeze liquid simulation (painted liquid stays put)",
+  "music_window_key": "Music window hotkey"
 }

@@ -456,8 +456,13 @@ namespace Live.Modules.Render
         {
             // 我们画的是游戏自己的真实投掷弧线，两边同时画会出现两条重叠的线。
             // OnGUI 在 Update 之后、相机渲染之前，这里关掉游戏的 LineRenderer 才会生效（游戏每帧在 HandleThrowLine 里自己置位）。
+            // 压掉游戏自带预览线写的是游戏状态（line.enabled），每趟都要维持，不能只放在 Repaint 里。
             try { SuppressGameThrowLine(); }
             catch (Exception e) { RenderLog.Once("Trajectories.Suppress", e); }
+
+            // M25：纯绘制部分只在 Repaint 趟跑（Layout/输入事件趟跳过全部投影与扇形绘制）。
+            Event current = Event.current;
+            if (current != null && current.type != EventType.Repaint) return;
 
             try { RenderLines(); }
             catch (Exception e) { RenderLog.Once("Trajectories.Gui", e); }

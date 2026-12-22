@@ -201,6 +201,7 @@ namespace Live.Modules.Misc
             // 默认开启：用户配好规则就该直接生效。ConfigStore 首次 Bind 的默认值取的是此刻的
             // Enabled（见 ConfigStore.Restore:191-199），所以新用户第一次启动就是 "1"；
             // 老用户已有 [Module.CustomRules].enabled 时仍以文件里的值为准。
+            // 构造期只置 Enabled/OnEnable 的 Active 标志：OnEnable 不再碰 custom.json（文件 IO 延迟到首次 OnUpdate/开窗）。
             SetEnabled(true);
         }
 
@@ -219,12 +220,9 @@ namespace Live.Modules.Misc
 
         public override void OnEnable()
         {
+            // 只置标志：构造（ModuleRegistry 的 Activator.CreateInstance → SetEnabled(true)）不再读写 custom.json。
+            // 规则文件延迟到首次 OnUpdate（:EnsureLoaded）或打开编辑器时加载。
             Active = true;
-            try
-            {
-                CustomRuleStore.Instance.EnsureLoaded();
-            }
-            catch (Exception e) { Log.Once("Enable.Load", e); }
         }
 
         public override void OnDisable()
@@ -785,6 +783,12 @@ namespace Live.Modules.Misc
         private bool _loaded;
         private bool _broken;
 
+        // 加载失败不再一闩永逸：5s 后重试，最多 5 次，之后放弃并记一条 Warn（H10）。
+        private const int MaxLoadAttempts = 5;
+        private const float RetryDelay = 5f;
+        private float _retryAt;
+        private int _loadAttempts;
+
         internal List<CustomRule> Rules => _rules;
         internal float UiX = -1f;
         internal float UiY = -1f;
@@ -795,8 +799,28 @@ namespace Live.Modules.Misc
         internal bool EnsureLoaded()
         {
             if (_loaded) return true;
-            _loaded = true;
-            return Load();
+
+            float now = Time.unscaledTime;
+            if (now < _retryAt) return false;
+            if (_loadAttempts >= MaxLoadAttempts) return false;
+
+            _loadAttempts++;
+            bool ok = false;
+            try { ok = Load(); }
+            catch (Exception e) { Log.Once("Load." + FilePath, e); }
+
+            if (ok)
+            {
+                _loaded = true;
+                _retryAt = 0f;
+                _loadAttempts = 0;
+                return true;
+            }
+
+            _retryAt = now + RetryDelay;
+            if (_loadAttempts >= MaxLoadAttempts)
+                Log.Warn("custom.json 连续加载失败 " + _loadAttempts + " 次，本会话不再重试: " + LastError);
+            return false;
         }
 
         internal bool Load()
@@ -973,7 +997,27 @@ namespace Live.Modules.Misc
                 sb.Append("  }\n");
                 sb.Append("}\n");
 
-                File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+                // 原子写：先写 .tmp，再 File.Replace 覆盖（同一步原子替换）；首写没有原文件时 File.Move。
+                // 崩溃/断电只会留下不匹配 *.json 的 .tmp，不会把 custom.json 截成半截。
+                string tmp = path + ".tmp";
+                try
+                {
+                    File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
+                    if (File.Exists(path)) File.Replace(tmp, path, null, true);
+                    else File.Move(tmp, path);
+                }
+                catch
+                {
+                    try
+                    {
+                        if (File.Exists(tmp)) File.Delete(tmp);
+                    }
+                    catch (Exception cleanup)
+                    {
+                        Log.Once("Save.Cleanup." + cleanup.GetType().Name, cleanup);
+                    }
+                    throw;
+                }
                 _broken = false;
                 return true;
             }
@@ -1280,6 +1324,8 @@ namespace Live.Modules.Misc
                         break;
                     }
                 }
+                // 不在已加载的 SFX 表里：按需从 Resources 取这一个（含 BGM 目录），取到后缓存。
+                if (clip == null) clip = LoadOnDemand(name);
             }
             else
             {
@@ -1320,8 +1366,9 @@ namespace Live.Modules.Misc
                 }
 
                 Type clipType = _play.GetParameters()[0].ParameterType;
+                // 只预载音效目录；Sounds/music 是游戏 BGM，LoadAll 一次会让几十 MB 音频常驻（L33），
+                // 规则真点了 BGM 名字时由 LoadOnDemand 按需加载。
                 AddClips(clipType, "Sounds");
-                AddClips(clipType, "Sounds/music");
 
                 // 同名音效保第一个：与 SoundPlayer 的去重规则一致。
                 List<string> names = new List<string>(Clips.Keys);
@@ -1331,6 +1378,25 @@ namespace Live.Modules.Misc
             catch (Exception e)
             {
                 Log.Once("Sound.Load", e);
+            }
+        }
+
+        /// <summary>按需加载：只为规则里点名的音频去 Resources 取一次并缓存。</summary>
+        private static UnityEngine.Object LoadOnDemand(string name)
+        {
+            try
+            {
+                if (_play == null || string.IsNullOrEmpty(name)) return null;
+                Type clipType = _play.GetParameters()[0].ParameterType;
+                UnityEngine.Object clip = Resources.Load("Sounds/" + name, clipType);
+                if (clip == null) clip = Resources.Load("Sounds/music/" + name, clipType);
+                if (clip != null) Clips[name] = clip;
+                return clip;
+            }
+            catch (Exception e)
+            {
+                Log.Once("Sound.OnDemand." + e.GetType().Name, e);
+                return null;
             }
         }
 
