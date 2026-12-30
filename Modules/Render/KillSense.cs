@@ -38,6 +38,13 @@ namespace Live.Modules.Render
     ///     Shoot IL_0000-003c：Physics2D.RaycastAll(pos, dir, 200, Ground|Body|Limb|Descriptor)，
     ///       IL_0302-0317 命中 layer 6（Ground）即 break。⇒ 判定 = 枪口沿朝向 200 m 的即时命中线。
     ///     绘制：barrel.position 沿 transform.right * sign(localScale.x) 的直线，截断于 Ground。
+    ///     遮挡（GroundReach）取证：世界地形每个 64×64 chunk 是**一个** Collider2D ——
+    ///       WorldGeneration::<InstantiateWorld>d__223 IL_01cb-0232 建 "Chunk"（layer 6 / tag
+    ///       BlockGround）挂 TilemapCollider2D + CompositeCollider2D。Unity2D 的 RaycastAll/
+    ///       RaycastNonAlloc 对同一个 collider 只报一次（最近命中）；且游戏 Physics2DSettings
+    ///       （UnityPy 读 globalgamemanagers）m_QueriesStartInColliders = True：起点落在方块内时
+    ///       该 chunk 碰撞体以 fraction 0（distance 0）报出。所以旧代码 `hit.distance < 0.1` 跳过
+    ///       等于把整个 chunk（连同里面所有墙）一起放过 —— 这就是炮口被方块盖住时红线穿墙 200m 的根因。
     ///
     ///  ④ 会转向的直线 —— 顶置炮塔 ceilingturret
     ///     CeilingTurret::OnWillRenderObject IL_0300-0311 把 gunAngle 钳到 [-80,80]（desiredAngle =
@@ -123,9 +130,10 @@ namespace Live.Modules.Render
         private const float RadiationFalloff = 0.3f;    // RadioactiveObject::Update IL_002a
         private const int MaxHazards = 128;
         private const int RayBudgetPerFrame = 64;
+        private const float RayStartShift = 0.02f;      // GroundReach：射线起点前移量（见 GroundReach）
 
         private static readonly string[] GroundLayers = { "Ground" };
-        private static readonly RaycastHit2D[] GroundHits = new RaycastHit2D[8];
+        private static readonly RaycastHit2D[] GroundHits = new RaycastHit2D[16];   // 静态复用；16 容纳 1 个 chunk 碰撞体 + 沿线多个陷阱
 
         private readonly ColorSetting _color;
         private readonly SliderSetting _width;
@@ -500,14 +508,34 @@ namespace Live.Modules.Render
         }
 
         /// <summary>
-        /// Ground 截断：与 Esp/Aim 同一条掩码（LayerMask.GetMask("Ground")），只排除陷阱自己的层级，
-        /// 否则贴墙/贴天花板的装置会被自己的安装面截成 0 长度。每帧射线数由 RayBudgetPerFrame 约束。
+        /// Ground 截断：与 Esp/Aim 同一条掩码（LayerMask.GetMask("Ground")），只排除陷阱自己的层级
+        /// （本体 / 子树 / 父链），否则装置自己的碰撞体（预制作证：炮塔 2×2、天花板炮塔 2.5×2、枪雷
+        /// 1.75×1.5、尖刺 3×1、钟乳石 r=1，全在 layer 6）会把起点算成 distance 0。
+        ///
+        /// 不再跳过 distance &lt; 0.1：
+        ///   · 游戏 Physics2DSettings m_QueriesStartInColliders = True（UnityPy 读 globalgamemanagers；
+        ///     全程序集无 set_queriesStartInColliders 调用）⇒ 起点在碰撞体内时 Raycast 以 fraction 0、
+        ///     distance 0 报出该碰撞体（Unity 文档：RaycastNonAlloc 同样检测起点处 Collider）。
+        ///   · 地形是「每个 64×64 chunk 一个 TilemapCollider2D」（InstantiateWorld IL_01cb-0232，layer 6），
+        ///     RaycastAll 对同一 collider 只返回一次命中（最近处）。起点在方块里时 chunk 的唯一命中
+        ///     就是 distance 0：旧代码 &lt; 0.1 跳过 → 整个 chunk（含其后的所有墙）被放过 → 红线穿墙 200m。
+        ///     游戏自己的 Shoot 不跳过 distance 0（layer 6 即 DamageBlock 并 break，IL_0302-0317），
+        ///     所以方块确实挡炮。
+        ///   · 安装面豁免改用「起点沿 dir 前移 RayStartShift」实现：安装面总在射线**后方**（贴地尖刺
+        ///     原点正好在格顶面 —— DistributeEntities spawnYOffset=0；Dropper 在顶面下方 1.0/1.5 m；
+        ///     Gunmine 原点在自身根 +0.25 且在自身 collider 内；Ceiling 的根在顶面下方 1.25 m，
+        ///     lowerGun 的预制体局部位置比根低 2.75 m，运行时由 barrelAnimCurve 重设 localPosition），
+        ///     前移 2 cm 后起点离开安装面边界（边界在 Box2D 里算「在内」），不会误截成 0；而真正盖住
+        ///     炮口的方块（起点在其内部，或起点外 2 cm 内贴面）在前方包住新起点，distance 0 → 截到 0.02。
+        /// 每帧射线数仍由 RayBudgetPerFrame 约束（一条直线一次 RaycastNonAlloc）。
         /// </summary>
         private float GroundReach(Transform owner, Vector2 origin, Vector2 dir, float maxLen)
         {
             if (_groundMask == 0 || !TakeRay()) return maxLen;
 
-            int count = Physics2D.RaycastNonAlloc(origin, dir, GroundHits, maxLen, _groundMask);
+            float shift = Mathf.Min(RayStartShift, maxLen);
+            Vector2 start = origin + dir * shift;
+            int count = Physics2D.RaycastNonAlloc(start, dir, GroundHits, maxLen - shift, _groundMask);
             float best = maxLen;
             for (int i = 0; i < count; i++)
             {
@@ -516,10 +544,9 @@ namespace Live.Modules.Render
 
                 Transform ht = hit.collider.transform;
                 if (owner != null && (ht == owner || ht.IsChildOf(owner) || owner.IsChildOf(ht))) continue;
-                // 起点落在自己的安装面（天花板/地板）里时 Unity 会给出 distance≈0 的自碰撞：忽略它，
-                // 否则贴顶的钟乳石/贴地的尖刺会被自己的方块截成 0 长度。
-                if (hit.distance < 0.1f) continue;
-                if (hit.distance < best) best = hit.distance;
+                // 起点前移后仍在碰撞体内（distance 0）的是真正挡在前方的方块/陷阱，不能跳过。
+                float reach = hit.distance + shift;
+                if (reach < best) best = reach;
             }
 
             return Mathf.Max(0.02f, best);

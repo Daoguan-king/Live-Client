@@ -49,6 +49,12 @@ namespace Live.GUI
         private const float ValueFraction = 0.16f;
         private const float ButtonFraction = 0.16f;
 
+        // 人体图 15 个热点的百分比坐标（x 向右、y 向下，相对图块矩形；与 SaveEditor/src/panels/Limbs.tsx:16-22 一致）。
+        // 已用 AsmScan 复核游戏 Body::limbs 顺序：Head, UpTorso, DownTorso, UpArmF/DownArmF/HandF, UpArmB/DownArmB/HandB,
+        // ThighF/CrusF/FootF, ThighB/CrusB/FootB（F=右、B=左），与 SaveEditor 的假设一致。
+        private static readonly float[] LimbHotX = { 50f, 50f, 50f, 33f, 19f, 7f, 66f, 80f, 93f, 42f, 42f, 42f, 57f, 57f, 57f };
+        private static readonly float[] LimbHotY = { 15f, 31f, 45f, 31f, 31f, 31f, 31f, 31f, 31f, 60f, 75f, 86f, 60f, 75f, 86f };
+
         /// <summary>唯一实例：模块只拿它做 Open/Close，不构造第二份状态。</summary>
         internal static readonly LifeEditorWindow Instance = new LifeEditorWindow();
 
@@ -204,6 +210,8 @@ namespace Live.GUI
         private Body _rowsBody;
         private int _rowsLimbCount = -1;
         private Limb _rowsLimbFirst;
+        private Limb[] _rowsLimbs;
+        private int _selectedLimb = -1;
 
         private readonly List<Section> _sections = new List<Section>();
         private readonly List<Row> _allRows = new List<Row>();
@@ -239,6 +247,8 @@ namespace Live.GUI
                 _rowsBody = null;          // 下次绘制重建行（换局/读档后 Limb 实例会变）
                 _rowsLimbCount = -1;
                 _rowsLimbFirst = null;
+                _rowsLimbs = null;
+                _selectedLimb = -1;
 
                 HudLayer.Register(this);
                 HudLayer.RequestInput(this);
@@ -502,6 +512,9 @@ namespace Live.GUI
                 y += headerHeight;
                 if (collapsed) continue;
 
+                // 「器官（按肢体）」分组展开后，先画可点击的人体图（高度已计入 MeasureSections）。
+                if (section.Key == "organs") y = DrawBodyMap(width, local, y);
+
                 for (int r = 0; r < section.Rows.Count; r++)
                 {
                     DrawRow(section.Rows[r], new Rect(0f, y, width, Theme.RowHeight), local, indent, section.Title);
@@ -522,10 +535,203 @@ namespace Live.GUI
                 Section section = sections[i];
                 height += Theme.OptionRowHeight;
                 if (_collapsed.Contains(section.Key)) continue;
+                if (section.Key == "organs") height += BodyMapBlockHeight();
                 height += section.Rows.Count * Theme.RowHeight;
                 height += MeasureSections(section.Children);
             }
             return height;
+        }
+
+        // ───────────────────────────── 人体图（器官（按肢体））─────────────────────────────
+
+        /// <summary>人体图图块高（× Theme.Scale）；热点百分比按它换算，总占位见 BodyMapBlockHeight。</summary>
+        private static float BodyMapHeight() => 210f * Theme.Scale;
+
+        private float BodyMapBlockHeight()
+        {
+            if (!HasBodyMap()) return 0f;
+            return BodyMapHeight() + Theme.RowHeight + Theme.Padding * 3f;
+        }
+
+        private bool HasBodyMap()
+        {
+            return _rowsLimbs != null && _rowsLimbs.Length > 0;
+        }
+
+        /// <summary>伤病状态：0 正常 / 1 受伤 / 2 严重（dismembered/broken/dislocated/infected/出血/高痛/低健康度）。</summary>
+        private static int LimbState(Limb limb)
+        {
+            if (limb == null) return 0;
+            if (limb.dismembered || limb.broken || limb.dislocated || limb.infected ||
+                limb.bleedAmount > 0f || limb.pain > 60f || limb.infectionAmount > 20f ||
+                limb.skinHealth < 50f || limb.muscleHealth < 50f) return 2;
+            if (limb.splinted || limb.pain > 20f || limb.infectionAmount > 0f ||
+                limb.skinHealth < 99.5f || limb.muscleHealth < 99.5f) return 1;
+            return 0;
+        }
+
+        private static Color LimbStateColor(int state)
+        {
+            if (state >= 2) return new Color(0.90f, 0.28f, 0.22f, 0.95f);
+            if (state == 1) return new Color(0.95f, 0.75f, 0.20f, 0.95f);
+            return Theme.WithAlpha(Theme.Enabled, 0.92f);
+        }
+
+        /// <summary>百分比坐标 → 内容组坐标（图块矩形内）。</summary>
+        private static Rect MapRect(Rect map, float x0, float y0, float x1, float y1)
+        {
+            return new Rect(
+                map.x + map.width * (x0 / 100f),
+                map.y + map.height * (y0 / 100f),
+                map.width * ((x1 - x0) / 100f),
+                map.height * ((y1 - y0) / 100f));
+        }
+
+        private static Rect HotRect(Rect map, int index, float radius)
+        {
+            float cx = map.x + map.width * (LimbHotX[index] / 100f);
+            float cy = map.y + map.height * (LimbHotY[index] / 100f);
+            return new Rect(cx - radius, cy - radius, radius * 2f, radius * 2f);
+        }
+
+        private void DrawSilhouette(Rect map)
+        {
+            Color fill = Theme.WithAlpha(Theme.TextDim, 0.22f);
+            Color line = Theme.WithAlpha(Theme.TextDim, 0.6f);
+
+            // 头 / 胸 / 腹
+            SilhouetteBlock(map, 42f, 5f, 58f, 22f, fill, line);
+            SilhouetteBlock(map, 38f, 23f, 62f, 38f, fill, line);
+            SilhouetteBlock(map, 40f, 39f, 60f, 52f, fill, line);
+
+            // 右臂（画面左侧）：上臂 → 前臂 → 手
+            SilhouetteBlock(map, 26f, 27f, 38f, 35f, fill, line);
+            SilhouetteBlock(map, 12f, 27.5f, 26f, 34.5f, fill, line);
+            SilhouetteBlock(map, 2f, 28f, 12f, 34f, fill, line);
+
+            // 左臂（画面右侧）
+            SilhouetteBlock(map, 62f, 27f, 74f, 35f, fill, line);
+            SilhouetteBlock(map, 74f, 27.5f, 87f, 34.5f, fill, line);
+            SilhouetteBlock(map, 87f, 28f, 98f, 34f, fill, line);
+
+            // 右腿（画面左侧）：大腿 → 小腿 → 脚
+            SilhouetteBlock(map, 36f, 53f, 48f, 66f, fill, line);
+            SilhouetteBlock(map, 37f, 66f, 47f, 80f, fill, line);
+            SilhouetteBlock(map, 35f, 80f, 49f, 92f, fill, line);
+
+            // 左腿（画面右侧）
+            SilhouetteBlock(map, 52f, 53f, 64f, 66f, fill, line);
+            SilhouetteBlock(map, 52f, 66f, 62f, 80f, fill, line);
+            SilhouetteBlock(map, 50f, 80f, 64f, 92f, fill, line);
+        }
+
+        private static void SilhouetteBlock(Rect map, float x0, float y0, float x1, float y1, Color fill, Color line)
+        {
+            Rect block = MapRect(map, x0, y0, x1, y1);
+            GD.Fill(block, fill);
+            GD.Border(block, line, Theme.OutlineWidth);
+        }
+
+        /// <summary>
+        /// 器官（按肢体）分组内的人体图：静态剪影 + 15 个按 LIMB_HOT 百分比定位的热点。
+        /// 热点颜色按伤病状态区分；悬停/选中在下方一行显示「名字 + 皮肤 x% / 肌肉 y%」；
+        /// 点击 → 选中高亮 + 展开 limb.&lt;i&gt; + 把 _scroll 滚到该子分组标题。
+        /// 矩形与 local 都是「内容组」坐标系（与 DrawRow 的命中判定同一约定）。
+        /// </summary>
+        private float DrawBodyMap(float width, Vector2 local, float y)
+        {
+            if (!HasBodyMap()) return y;
+
+            float mapW = Mathf.Min(Mathf.Max(1f, width - Theme.Padding * 4f), 360f * Theme.Scale);
+            float mapH = BodyMapHeight();
+            Rect map = new Rect(Mathf.Max(Theme.Padding * 2f, (width - mapW) * 0.5f), y + Theme.Padding, mapW, mapH);
+
+            GD.Fill(map, Theme.WithAlpha(Color.black, 0.18f));
+            GD.Border(map, Theme.WithAlpha(Theme.TextDim, 0.35f), Theme.OutlineWidth);
+            DrawSilhouette(map);
+
+            float radius = Mathf.Max(6f * Theme.Scale, map.width * 0.036f);
+            Limb[] limbs = _rowsLimbs;
+            int hovered = -1;
+            float best = float.MaxValue;
+            for (int i = 0; i < 15 && i < limbs.Length; i++)
+            {
+                if (limbs[i] == null) continue;
+                Rect hot = HotRect(map, i, radius);
+                if (!hot.Contains(local)) continue;
+                float dx = local.x - (hot.x + radius);
+                float dy = local.y - (hot.y + radius);
+                float dist = dx * dx + dy * dy;
+                if (dist < best)
+                {
+                    best = dist;
+                    hovered = i;
+                }
+            }
+
+            for (int i = 0; i < 15 && i < limbs.Length; i++)
+            {
+                Limb limb = limbs[i];
+                if (limb == null) continue;
+                Rect hot = HotRect(map, i, radius);
+                bool selected = i == _selectedLimb;
+                Color color = LimbStateColor(LimbState(limb));
+                if (i == hovered) color = Theme.Lighten(color, 0.25f);
+                GD.Fill(hot, color);
+                GD.Border(hot, selected ? Color.white : Theme.WithAlpha(Color.black, 0.65f),
+                    selected ? Mathf.Max(2f, Theme.OutlineWidth * 2f) : Theme.OutlineWidth);
+                if (selected)
+                    GD.Fill(new Rect(hot.x + hot.width * 0.35f, hot.y + hot.height * 0.35f,
+                        hot.width * 0.3f, hot.height * 0.3f), Color.white);
+            }
+
+            if (hovered >= 0 && Clicked(HotRect(map, hovered, radius), local)) SelectLimb(hovered);
+
+            int infoIndex = hovered >= 0 ? hovered : _selectedLimb;
+            if (infoIndex >= 0 && infoIndex < limbs.Length && limbs[infoIndex] != null)
+            {
+                Limb shown = limbs[infoIndex];
+                string info = LimbTitle(shown, infoIndex) + "   " +
+                    L.K("le_skin_health") + " " + shown.skinHealth.ToString("F0", CultureInfo.InvariantCulture) + "% / " +
+                    L.K("le_muscle_health") + " " + shown.muscleHealth.ToString("F0", CultureInfo.InvariantCulture) + "%";
+                GD.Text(new Rect(map.x, map.yMax + Theme.Padding, mapW, Theme.RowHeight), info, GuiStyles.Center, Theme.Text);
+            }
+
+            return y + BodyMapBlockHeight();
+        }
+
+        /// <summary>点击热点：选中高亮 → 展开 limb.i（父分组 organs 也确保展开）→ 把该子分组标题滚到可视区顶部。</summary>
+        private void SelectLimb(int index)
+        {
+            if (index < 0 || index >= 15) return;
+            _selectedLimb = index;
+            string key = "limb." + index;
+            _collapsed.Remove("organs");   // 人体图在 organs 分组里：父分组折叠时子分组不可见
+            _collapsed.Remove(key);        // 已展开时 Remove 无副作用，照样滚动定位
+            float cursor = 0f;
+            float top;
+            if (TrySectionTop(_sections, key, ref cursor, out top)) _scroll = Mathf.Max(0f, top);
+        }
+
+        /// <summary>与 DrawSections/MeasureSections 同一套布局：求 section.Key 标题在内容坐标里的顶部偏移。</summary>
+        private bool TrySectionTop(List<Section> sections, string key, ref float y, out float top)
+        {
+            for (int i = 0; i < sections.Count; i++)
+            {
+                Section section = sections[i];
+                if (string.Equals(section.Key, key, StringComparison.Ordinal))
+                {
+                    top = y;
+                    return true;
+                }
+                y += Theme.OptionRowHeight;
+                if (_collapsed.Contains(section.Key)) continue;
+                if (section.Key == "organs") y += BodyMapBlockHeight();
+                y += section.Rows.Count * Theme.RowHeight;
+                if (TrySectionTop(section.Children, key, ref y, out top)) return true;
+            }
+            top = 0f;
+            return false;
         }
 
         private void DrawRow(Row row, Rect area, Vector2 local, float indent, string category)
@@ -744,6 +950,8 @@ namespace Live.GUI
             _rowsBody = body;
             _rowsLimbCount = count;
             _rowsLimbFirst = first;
+            _rowsLimbs = limbs;
+            if (_selectedLimb >= count) _selectedLimb = -1;
 
             _sections.Clear();
             _allRows.Clear();
@@ -982,6 +1190,15 @@ namespace Live.GUI
 
         private static string LimbTitle(Limb limb, int index)
         {
+            // 优先用本插件自己的语言键 le_limb_0..14（带左右），不依赖游戏 Locale 的 limb.shortName/fullName。
+            if (index >= 0 && index < 15)
+            {
+                string key = "le_limb_" + index;
+                string localized = L.K(key);
+                if (!string.IsNullOrEmpty(localized) && !string.Equals(localized, key, StringComparison.Ordinal))
+                    return localized;
+            }
+
             string name = null;
             try { name = limb.shortName; }
             catch (Exception) { }

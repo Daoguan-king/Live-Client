@@ -26,7 +26,10 @@ namespace Live.Modules.Misc
     /// 取不到译文时退回表里的 Zh/En。不相等 = 游戏改了 id 顺序（名字会整体错位，旧代码只会显示错名字、不报错）；此时
     ///   · 只记一条日志（附前几条「id key → 实际名字」差异，以及表外的 43..63 新 id）；
     ///   · 把该 id 标成 drift，界面下拉框/按钮显示「未命名 #id」，不显示错误的名字。
-    /// 比对只在世界实例/语言变化时做一次，每帧只做两次引用比较与一次字符串比较，不扫世界。
+    /// 比对只在世界实例/游戏语言变化时做一次，每帧只做两次引用比较与一次字符串比较，不扫世界。
+    ///
+    /// 显示名与自检分开：Name/Label/GroupLabel 按我们的界面语言 L.Language 取表内 Zh/En（L.T），
+    /// 切界面语言当场生效、不需要重载场景或切游戏语言；游戏 Locale 只用于上面的自检（ExpectedName）。
     /// </summary>
     internal static class BlockTable
     {
@@ -133,7 +136,8 @@ namespace Live.Modules.Misc
         private static readonly Row[] _byId;
         private static readonly bool[] _duplicate;
 
-        // 运行时名字：世界实例 / 语言变了才重建一次，之后每帧只做引用比较。
+        // 游戏语言下的原始名快照：世界实例 / 游戏语言变了才重建一次（只用于自检与 drift，不用于界面显示；
+        // 界面显示由 Name() 按 L.Language 当场从表内 Zh/En 取，因此 _names 不需要按界面语言失效）。
         private static string[] _names;
         private static bool[] _drift;
         private static WorldGeneration _world;
@@ -241,12 +245,14 @@ namespace Live.Modules.Misc
             return _ready;
         }
 
-        /// <summary>表里的名字（显示名）：有运行时真名且未 drift 就用游戏本地化名，否则用表里的中英文名。</summary>
+        /// <summary>
+        /// 表里的显示名：按界面语言 L.Language 取表内 row.Zh / row.En（L.T 每次现读语言，切语言立即生效）；
+        /// drift / 表外 / 表里没有的 id 退回「未命名 #id」。游戏 Locale 的 BlockInfo.name 只参与自检，不参与显示。
+        /// </summary>
         internal static string Name(int id)
         {
             if (id < 0 || id >= ScanLimit) return Unnamed(id);
             if (Drifted(id)) return Unnamed(id);
-            if (_names != null && !string.IsNullOrEmpty(_names[id])) return _names[id];
             Row row = _byId[id];
             return row == null ? Unnamed(id) : L.T(row.Zh, row.En);
         }
@@ -351,6 +357,7 @@ namespace Live.Modules.Misc
                 }
             }
 
+            // _names 只是游戏语言快照（自检用），界面显示走 Name() → 表内 Zh/En，按 L.Language 现取。
             _names = names;
             _drift = drift;
             _world = world;

@@ -100,6 +100,8 @@ namespace Live.Modules.World
         private readonly EnumSetting _mode;
         private readonly SliderSetting _budget;
         private readonly BoolSetting _freezeFluid;
+        private readonly KeybindSetting _windowKey;
+        private bool _windowKeyConflictLogged;
 
         internal const int MinLiquidId = 1;
         internal const int MaxLiquidId = 7;
@@ -173,6 +175,7 @@ namespace Live.Modules.World
         {
             Instance = this;
             Add(new ActionSetting("open", () => L.K("terraform_open"), () => TerraformWindow.Instance.Toggle()));
+            _windowKey = Add(new KeybindSetting("window_key", L.K("terraform_window_key"), KeyCode.None));
             _size = Add(new SliderSetting("brush_size", L.K("terraform_brush_size"), 2.0, MinBrushSize, MaxBrushSize, 0));
             _shape = Add(new EnumSetting("shape", L.K("terraform_shape"),
                 new[] { L.K("terraform_shape_circle"), L.K("terraform_shape_square") }));
@@ -277,29 +280,21 @@ namespace Live.Modules.World
             }
         }
 
-        /// <summary>液体名：游戏自己的 Locale.GetOther(key)（与 FluidManager.LiquidName 一致），取不到时回退英文名。</summary>
+        /// <summary>
+        /// 液体名：按界面语言 L.Language 取内置中/英文名（与游戏 other.&lt;key&gt; 的 zh-CN / EN 译文一致），
+        /// 切界面语言立即生效；不再读游戏 Locale.GetOther（它只跟游戏语言，要重载场景才变）。
+        /// </summary>
         internal static string LiquidName(int id)
         {
-            string key = LiquidKey(id);
-            if (key == null) return "#" + id;
-            try
-            {
-                string name = Locale.GetOther(key);
-                if (!string.IsNullOrWhiteSpace(name) && !string.Equals(name, key, StringComparison.Ordinal)) return name;
-            }
-            catch (Exception e)
-            {
-                WorldLog.Once("Terraform.LiquidLocale", e);
-            }
             switch (id)
             {
-                case 1: return "Water";
-                case 2: return "Lumalgae";
-                case 3: return "Oil";
-                case 4: return "Tree sap";
-                case 5: return "Dirty water";
-                case 6: return "Magma";
-                case 7: return "Red sludge";
+                case 1: return L.T("水", "Water");
+                case 2: return L.T("荧光藻", "Lumalgae");
+                case 3: return L.T("原油", "Oil");
+                case 4: return L.T("树汁", "Tree sap");
+                case 5: return L.T("污水", "Dirty water");
+                case 6: return L.T("岩浆", "Magma");
+                case 7: return L.T("猩红垢泥", "Red sludge");
                 default: return "#" + id;
             }
         }
@@ -395,6 +390,8 @@ namespace Live.Modules.World
 
         public override void OnUpdate()
         {
+            // 窗口热键最先轮询：窗口没开、世界未就绪时也要能打开；模块禁用时 OnUpdate 不被调用，天然只在启用时生效。
+            TickWindowHotkey();
             try
             {
                 WorldGeneration world = WorldGeneration.world;
@@ -466,6 +463,32 @@ namespace Live.Modules.World
                 _stroke = null;
                 _strokeClosing = false;
             }
+        }
+
+        /// <summary>
+        /// 创世神窗口快捷键（照 SoundPlayer.TickWindowHotkey）：改键捕获 / 文本编辑（ClickGuiManager.CapturingKey）期间不触发；
+        /// 与模块自身 Bind 同键时只记一次日志、不触发；命中则开/关 TerraformWindow。
+        /// </summary>
+        private void TickWindowHotkey()
+        {
+            KeyCode key = _windowKey.Value;
+            if (key == KeyCode.None || !Input.GetKeyDown(key)) return;
+
+            ClickGuiManager gui = LivePlugin.Instance == null ? null : LivePlugin.Instance.ClickGui;
+            if (gui != null && gui.CapturingKey) return;
+
+            if (Bind.Value == key)
+            {
+                if (!_windowKeyConflictLogged)
+                {
+                    _windowKeyConflictLogged = true;
+                    WorldLog.Info("Terraform window hotkey conflicts with module bind: " + key);
+                }
+                return;
+            }
+
+            _windowKeyConflictLogged = false;
+            TerraformWindow.Instance.Toggle();
         }
 
         private static bool IsClickGuiVisible()
