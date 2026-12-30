@@ -1,32 +1,73 @@
-[English](README.md) · [简体中文](README.zh-CN.md)
+<div align="center">
 
-[Nexus Mods Site](https://www.nexusmods.com/scavprototype/mods/1153)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Nexus Mods](https://www.nexusmods.com/scavprototype/mods/1153) · [Demo video](https://www.bilibili.com/video/BV1eSCRzzEoR/)
 
-[Demo video](https://www.bilibili.com/video/BV1eSCRzzEoR/)
+<img src="assets/readme/hero-en.svg" width="100%" alt="Live — Casualties Unknown mod menu: 80 cheats behind one in-game menu">
 
-# Live — Casualties Unknown mod menu
+</div>
 
-**Live** is a **Casualties Unknown mod menu** and offline **trainer** for the single-player survival-horror game *Casualties Unknown* (Unity 2022.3 / Mono / x64).
-It puts 80 **cheats** behind one in-game ClickGUI — **ESP** through walls, an **aimbot** that only ever touches your own gun, **god mode**, **infinite ammo**, **noclip** and **teleport**, plus a radar, a status HUD and trajectory preview.
-Press **R-SHIFT** mid-run, flip the switches you want, press it again (or **Esc**) and keep playing: no launcher, no second process, no save editing.
+**Live** is a free, open-source **mod menu** for the single-player survival-horror game *Casualties Unknown* (Unity 2022.3, Mono, x64). It puts **80 cheats** behind one in-game menu — wall-hack **ESP**, an **aimbot** that only ever touches your own gun, a one-click **god-mode heal**, **infinite ammo**, **noclip**, **flight**, **teleport**, a **terrain editor**, even a **save editor** and a **music player**.
 
-> Why “Live”? Because I just want the little dog to live. 🥲
+Press **R-SHIFT** mid-run, flip the switches, press it again (or **Esc**) and keep playing. No launcher, no second process, no save editing.
 
-![Live ClickGUI running in Casualties Unknown](docs/GUI.EN.png)
+> Why "Live"? Because I just want the little dog to live. 🥲
 
-Changelog: [CHANGELOG.md](CHANGELOG.md). Per-module evidence and known limits: [docs/MODULES.md](docs/MODULES.md). Structure overview: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+<p align="center">
+  <img src="docs/GUI.EN.png" width="100%" alt="The Live ClickGUI open over a Casualties Unknown run: category windows of module switches, a radar, a status HUD and the interface settings window">
+</p>
+
+<p align="center"><em>Real in-game capture — ClickGUI, radar, status HUD and settings, all in one screen. <a href="https://www.bilibili.com/video/BV1eSCRzzEoR/">Watch it in motion ▶</a></em></p>
 
 | At a glance | |
 | --- | --- |
 | Game | Casualties Unknown (Unity 2022.3.62, Mono, x64) |
 | Loader | BepInEx **5.4.x x64** (built against 5.4.23.5; BepInEx 6 is not supported) |
-| Built with | .NET Framework 4.8, C# 9 |
 | Version | 1.4.1 — 80 modules in 8 categories |
+| UI languages | 简体中文 / English, switchable in-game |
 | License | MIT, free |
 
-## Features
+<p align="center"><img src="assets/readme/section-install-en.svg" width="100%" alt="01 — Get started"></p>
+
+1. Install **BepInEx 5.4.x x64** into the game folder ([BepInEx 5 releases](https://github.com/BepInEx/BepInEx/releases)), then run the game once so `BepInEx\plugins` is created.
+2. Drop `Live.dll` into:
+
+   ```
+   <Steam>\steamapps\common\Casualties Unknown\BepInEx\plugins\Live\Live.dll
+   ```
+
+3. Start the game and press **R-SHIFT**.
+
+<details>
+<summary>Check that it loaded (log lines)</summary>
+
+Open `BepInEx\LogOutput.log` in the game folder. You should see:
+
+```
+[Live] 输入拦截补丁已挂载，覆盖 70 个方法
+[Live] Live 1.4.1 已加载，模块 80 个
+```
+
+These two loader lines are hard-coded Chinese: the first says the input-blocking patches are mounted over N methods, the second says Live 1.4.1 loaded with 80 modules. If neither line appears, check that BepInEx is version 5 (not 6), that the game is the x64 build, and that the dll really sits in `plugins\Live\`.
+
+</details>
+
+<p align="center"><img src="assets/readme/section-inside-en.svg" width="100%" alt="02 — What is inside"></p>
 
 Everything is a live toggle: no restart, no save file to edit. Module names below are the ones that exist in 1.4.1; the full table with per-module reasoning and known limits is in [docs/MODULES.md](docs/MODULES.md).
+
+### Highlights
+
+- **Aimbot & ESP** — every shot you fire bends toward the closest hostile inside your view cone (turret, guard and trap-gun fire is filtered out by call stack, so it never redirects anything but your own gun). ESP draws boxes and names for creatures, items, traps, containers and crystals, with health bars for hostiles.
+- **God-mode heal & a body that listens** — one click heals every limb, bleeding, fracture, infection and radiation; no blackout, no ragdoll, no tinnitus. Pin temperature, stamina, mood or radiation to any value with a slider.
+- **Infinite ammo & no durability loss** — magazines refill as you shoot, even an emptied one or none inserted; guns, armor and pack items stop wearing out.
+- **Move like you mean it** — noclip, WASD flight, speed, jump, climb, cursor teleport (default **F**), air jump, anti-gravity, no fall damage, walk on fluids.
+- **Time and terrain are yours** — **Time Controller** scales game speed 0.1–25× or freezes it (with a hotkey); **God Hand** paints or erases blocks and 7 liquids with circle/square brushes, line/rect fill, an eyedropper and 16-step undo/redo.
+- **Life Editor & Save Editor** — a clickable body map: 15 hotspots coloured by condition, hover for skin/muscle integrity, click to jump to that limb; plus 21 torso fields, debuffs and skill XP. The Save Editor opens `save.sv` in seven tabs at the main menu, with a `.bak` backup and automatic rollback on mismatch.
+- **Ninja & Kill Sense** — turrets and gun mines never raise the alarm, and mines, shock rings and bear traps let you walk away. Kill Sense draws the real reach of every trap — dropper lines, spike reach, turret lines that stop at the ground, blast circles and radiation isodose curves.
+- **Everything else you'll want** — spawn 300+ items and any creature, search anything in Chinese *or* English with a watch list and off-screen arrows, local music with lyrics, macros, auto eat & drink, auto pickup, instant lockpick, skip layer, bargain, force save and more.
+
+<details>
+<summary><strong>Full module list — 80 modules in 8 categories</strong></summary>
 
 ### Combat (12)
 
@@ -50,7 +91,7 @@ Everything is a live toggle: no restart, no save file to edit. Module names belo
 - **Merchant favor / Clean / Fragile creatures / Injection HUD** — max trader reputation, never get dirty, drop a chosen creature to 1 HP, and read exactly how much of each drug went into you.
 - **Ninja** — turrets and gun mines never raise the alarm, and mines, shock rings and bear traps let you walk away (the ceiling turret has no such branch, a known exception).
 - **Conjure** — craft the recipe in your hand even with missing parts; empty slots stay empty and you get one product per craft.
-- **Life editor** — 21 torso fields, 9 per limb, debuffs and skill XP in one window, clamped to the game's own ranges, with one-click heal / full blood / clear debuffs / reset.
+- **Life editor** — a clickable body map with 15 hotspots, 21 torso fields, 9 per limb, debuffs and skill XP in one window, clamped to the game's own ranges, with one-click heal / full blood / clear debuffs / reset, and localised limb names (right upper arm, left foot…).
 
 ### Medical (7)
 
@@ -74,47 +115,29 @@ Everything is a live toggle: no restart, no save file to edit. Module names belo
 - **Eye / Night vision / Anti screen effects / FOV** — see past the line-of-sight mask, brighten the dark, kill the pain/blackout overlays, widen the camera.
 - **Trajectory prediction** — the real bullet path for guns, a spread fan for shotguns, bouncing arcs for thrown items.
 - **Freecam / Lock highlight / Explosive timers** — a camera you can fly around, glowing lockpick and keypad targets, and fuses counted down on screen.
-- **KillSense** — the real attack range of each trap: dropper lines (40 m), spike reach (6 m), turret and gun-mine lines (200 m) that stop at the ground, the 12 m mine blast circle, radiation isodose curves, and a sonic cannon's line of sight instead of a fan (off by default).
+- **KillSense** — the real attack range of each trap: dropper lines (40 m), spike reach (6 m), turret and gun-mine lines (200 m) that stop at blocks and the ground, the 12 m mine blast circle, radiation isodose curves, and a sonic cannon's line of sight instead of a fan (off by default).
 
 ### World (13)
 
 - **Instant lockpick / Auto pickup / Super miner / Detonate / Force save / Bargain / Big cleanup / Skip layer** — open any lock instantly, hoover up loot, mine faster, blow what you place, save from anywhere, haggle to max, clean the map by item id, and drop straight to a chosen layer.
-- **Save editor** — main menu only: read and write `save.sv` tab by tab (body 36 / skills 15 / limbs / items / world 14), with a `.bak` backup before writing and an automatic rollback if the read-back does not match.
+- **Save editor** — main menu only: read and write `save.sv` tab by tab (body 36 / skills 15 / limbs / items / world 14 / run settings / recipes), with a `.bak` backup before writing and an automatic rollback if the read-back does not match.
 - **No place limit** — scrap, scaffolding and climbing rope go where you point instead of a fixed 5 units away.
 - **Time controller / God hand** — `Timer` sets the game speed 0.1–25× (plus a freeze toggle and hotkey); `Terraform` paints or erases blocks and 7 liquids with 1–16 circle/square brushes, line/rect fill, an eyedropper and 16-step undo/redo (current layer only, not saved).
 
 ### Misc (7)
 
-- **Spawn item** — 300 items by wiki category, spawned with full condition and ammo.
+- **Spawn item** — 300+ items by wiki category, spawned with full condition and ammo.
 - **Creature spawner** — search any creature prefab by name and spawn it at your cursor; the same picker now drives item spawning too.
 - **Search** — highlight anything by name in Chinese *or* English, with a watch list and off-screen arrows.
-- **Xray**, **Ignore intelligence**, **Music player** (local wav/ogg/mp3 with lyrics), **Language switch** (switches the *game* language, reloads the scene).
+- **Xray**, **Ignore intelligence**, **Music player** (local wav/ogg/mp3/flac with lyrics), **Language switch** (switches the *game* language, reloads the scene).
 
 ### Macro (1)
 
 - **Macros** — build your own rules from a trigger and an action (15 triggers, 10 actions, plus cooldown, dose and body part), saved to `custom.json` and applied immediately, with a "test now" button.
 
-## Install
+</details>
 
-1. Install **BepInEx 5.4.x x64** into the game folder ([BepInEx 5 releases](https://github.com/BepInEx/BepInEx/releases)), then run the game once so `BepInEx\plugins` is created.
-2. Copy `Live.dll` to:
-
-   ```
-   <Steam>\steamapps\common\Casualties Unknown\BepInEx\plugins\Live\Live.dll
-   ```
-
-3. Start the game and open `BepInEx\LogOutput.log`. You should see:
-
-   ```
-   [Live] 输入拦截补丁已挂载，覆盖 44 个方法
-   [Live] Live 1.4.1 已加载，模块 80 个
-   ```
-
-   These two loader lines are hard-coded Chinese in 1.4.1: the first says the input-blocking patches are mounted over N methods, the second says Live 1.4.1 loaded with 80 modules. If neither line appears, check that BepInEx is version 5 (not 6), that the game is the x64 build, and that the dll really sits in `plugins\Live\`.
-
-4. Press **R-SHIFT** in game.
-
-## Usage
+<p align="center"><img src="assets/readme/section-controls-en.svg" width="100%" alt="03 — Controls"></p>
 
 | Input | What it does |
 | --- | --- |
@@ -132,6 +155,7 @@ Notes:
 
 - **Esc** does double duty: while capturing a key or editing text it cancels that action, otherwise it closes the menu. Your open key (R-SHIFT by default) still works as before.
 - While the menu is open, game input is blocked, so you cannot walk or shoot through it.
+- Window hotkeys: the **Music window**, **Life Editor** and **God Hand (Terrain editor)** can each be bound to their own key in their module's settings (unbound by default).
 - Everything you change is written to `BepInEx\config\com.live.casualties.cfg`: a `LiveGUI` section for appearance and window positions, one section per module for its switches and keybinds.
 - Deleting that file (with the game closed) resets the whole mod to defaults.
 
@@ -153,9 +177,10 @@ Close the game, delete `BepInEx\config\com.live.casualties.cfg`, and start again
 `BepInEx\LogOutput.log` in the game folder. Error lines from the mod start with `[Live]`.
 
 **Is the menu in English?**
-Yes. The UI ships with **Chinese and English**; the first launch picks your system language, and you can switch at any time in `Interface → Language` (or `LiveGUI/Language` in the config, `0` = Chinese, `1` = English). Labels drawn inside module settings are built at startup, so a switch mid-session applies fully after a restart.
+Yes. The UI ships with **Chinese and English**; the first launch picks your system language, and you can switch at any time in `Interface → Language` (or `LiveGUI/Language` in the config, `0` = Chinese, `1` = English). The switch applies immediately to the Live UI. To change the language of the game itself, use the **Language switch** module (it reloads the scene).
 
-## Build from source
+<details>
+<summary><strong>Build from source</strong></summary>
 
 Requirements: .NET SDK 8 or newer (it compiles the `net48` target) and a game install with BepInEx already in place.
 
@@ -172,11 +197,15 @@ dotnet build -c Release -p:GameFolder="D:\Steam\steamapps\common\Casualties Unkn
 
 `deploy.cmd` builds and copies the result to `BepInEx\plugins\Live\` (it is `dotnet build -p:Deploy=true`). Close the game first — the dll is file-locked while it runs.
 
+</details>
+
 ## Docs
 
 | File | Contents |
 | --- | --- |
+| [CHANGELOG.md](CHANGELOG.md) | what changed in each version |
 | [docs/MODULES.md](docs/MODULES.md) | all 80 modules, what each one patches, and the known limits |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | structure overview |
 | [docs/GUI-API.md](docs/GUI-API.md) | the module ↔ GUI contract (setting types, routing, draw primitives) |
 | [docs/AIM.md](docs/AIM.md) | aimbot evidence chain (FireInfo / TurretScript::Shoot / targetLookPos) |
 | [docs/MISC.md](docs/MISC.md) | spawn, search, sound, language switch, intelligence notes |
