@@ -1,4 +1,4 @@
-# Live — Casualties Unknown mod menu (v1.4.0)
+# Live — Casualties Unknown mod menu (v1.4.1)
 
 > A BepInEx 5 plugin for **Casualties Unknown**: 80 modules in 8 categories, a Wurst-style ClickGUI
 > (open with `R-SHIFT`), full English / 简体中文 UI, and a live status HUD.
@@ -29,6 +29,12 @@ Config lives in `BepInEx/config/com.live.casualties.cfg`; language tables can be
 | World | 13 | Pathfinder (Baritone-style A* with a quick-nav panel and `#` commands), Big Cleanup, Item/Creature Spawner panel, Save Editor (main menu only), Skip Layer, Force Save, One-Key Detonate, Instant Lockpick, Auto Pickup, Master Bargainer, Super Miner, Ignore Placement Range |
 | Misc | 7 | Search, X-Ray, Ignore Intelligence, Language Switch, Item Spawner, Creature Spawner, Sound Player (local music with lyrics) |
 | Macro | 1 | No-code macros: trigger + action + parameters, saved to `custom.json` |
+
+## 1.4.1 highlights
+
+- **Life Editor**: a clickable body map with 15 hotspots (head, chest, abdomen, upper arms, forearms, hands, thighs, shins, feet) coloured by condition — green normal / amber injured / red severe. Hover or select a hotspot to see the part name plus skin% / muscle%; click it to select the part, expand its limb group and scroll straight to it. Limb names are now localised with left/right (right upper arm, left shin, …), and a new **Life Editor window hotkey** (unbound by default) opens the window.
+- **God Hand (Terraform)**: block, group and liquid names now follow the UI language immediately — no need to wait for the game language or a scene reload. New **Terraform window hotkey** (unbound by default).
+- **Kill Sense**: red trace lines are now cut off where a block gets in the way (Ground layer), matching how blocks stop turrets and disable traps in the game — the old line ran straight through every wall. Wall- and ceiling-mounted traps (stalactites, spikes, ceiling turrets, gun mines, …) are no longer clipped to zero by their own mounting surface.
 
 ## 1.4.0 highlights
 
@@ -78,6 +84,7 @@ Config lives in `BepInEx/config/com.live.casualties.cfg`; language tables can be
 《Casualties Unknown》的 BepInEx 5 模组：**80 个模块 / 8 个分类**，Wurst 风格界面（`R-SHIFT` 开关），中英双语。
 
 - 安装：先装 BepInEx 5，把 `Live.dll` 放进 `BepInEx/plugins/Live/`，进游戏按 `R-SHIFT`。
+- 1.4.1：人生修改器新增可点击人体图（15 个部位热点按伤情着色，悬停/选中显示部位名与皮肤/肌肉完整度，点击跳到对应肢体）、带左右的本地化肢体名、窗口快捷键（默认无）；创世神的方块名/分组名/液体名随界面语言即时切换，并新增窗口快捷键（默认无）；杀意感知红线在遮挡方块处截断（与游戏里方块挡炮一致），贴墙/贴顶安装的陷阱不再被自身安装面误截。
 - 1.4.0：时间控制器（时间流速 0.1–25× / 时间静止）、创世神（自由绘制方块与 7 种液体，可撤销）、音响随机播放/拖动进度条/独立 BGM 音量/音乐窗口快捷键/音量百分数；界面滑条与滚动条更好拖、中文输入可用、模块调试窗口、首启提示、搜索上限 300、删宏规则可撤销；忍者挡得住冷冻无人机；节日外观；以及一批稳定性与性能修复（沙盒禁止跳层、存档写入更安全、悬浮窗不再点穿等）。
 - 1.3.0 新增：医疗分类（7 个）、宏（参数化自定义规则）、杀意感知、刷生物、存档修改器、人生修改器、忍者、无中生有、抗干扰；所有列表统一成可搜索面板；寻路默认不走岩浆；音响支持 FLAC 与内嵌歌词。
 - 已知限制：寻路只画路线不代走；存档修改器只在主菜单可用；忍者现在也挡得住冷冻无人机（Open 被拦，drone/follow 默认开，safe 设置已移除）；电锯/铁丝网/地刺玻璃/仙人掌/落石/辐射仍会伤到你；联机未测试。

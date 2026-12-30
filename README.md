@@ -21,12 +21,12 @@ Changelog: [CHANGELOG.md](CHANGELOG.md). Per-module evidence and known limits: [
 | Game | Casualties Unknown (Unity 2022.3.62, Mono, x64) |
 | Loader | BepInEx **5.4.x x64** (built against 5.4.23.5; BepInEx 6 is not supported) |
 | Built with | .NET Framework 4.8, C# 9 |
-| Version | 1.4.0 — 80 modules in 8 categories |
+| Version | 1.4.1 — 80 modules in 8 categories |
 | License | MIT, free |
 
 ## Features
 
-Everything is a live toggle: no restart, no save file to edit. Module names below are the ones that exist in 1.4.0; the full table with per-module reasoning and known limits is in [docs/MODULES.md](docs/MODULES.md).
+Everything is a live toggle: no restart, no save file to edit. Module names below are the ones that exist in 1.4.1; the full table with per-module reasoning and known limits is in [docs/MODULES.md](docs/MODULES.md).
 
 ### Combat (12)
 
@@ -107,10 +107,10 @@ Everything is a live toggle: no restart, no save file to edit. Module names belo
 
    ```
    [Live] 输入拦截补丁已挂载，覆盖 44 个方法
-   [Live] Live 1.4.0 已加载，模块 80 个
+   [Live] Live 1.4.1 已加载，模块 80 个
    ```
 
-   These two loader lines are hard-coded Chinese in 1.4.0: the first says the input-blocking patches are mounted over N methods, the second says Live 1.4.0 loaded with 80 modules. If neither line appears, check that BepInEx is version 5 (not 6), that the game is the x64 build, and that the dll really sits in `plugins\Live\`.
+   These two loader lines are hard-coded Chinese in 1.4.1: the first says the input-blocking patches are mounted over N methods, the second says Live 1.4.1 loaded with 80 modules. If neither line appears, check that BepInEx is version 5 (not 6), that the game is the x64 build, and that the dll really sits in `plugins\Live\`.
 
 4. Press **R-SHIFT** in game.
 
