@@ -22,7 +22,7 @@
 | --- | --- |
 | 游戏 | Casualties Unknown（Unity 2022.3.62，Mono，x64） |
 | 加载器 | BepInEx **5.4.x x64**（按 5.4.23.5 编译；不支持 BepInEx 6） |
-| 版本 | 1.4.1 —— 8 个分类，80 个模块 |
+| 版本 | 1.4.2 —— 8 个分类，80 个模块 |
 | 界面语言 | 简体中文 / English，游戏内随时切换 |
 | 许可 | MIT，免费 |
 
@@ -44,16 +44,16 @@
 
 ```
 [Live] 输入拦截补丁已挂载，覆盖 70 个方法
-[Live] Live 1.4.1 已加载，模块 80 个
+[Live] Live 1.4.2 已加载，模块 80 个
 ```
 
-第一行表示输入拦截补丁挂载完成（覆盖 N 个方法），第二行表示 Live 1.4.1 已加载、模块 80 个。两行都没有，就检查 BepInEx 是不是 5（不是 6）、游戏是不是 x64 版本、dll 是不是真的在 `plugins\Live\` 里。
+第一行表示输入拦截补丁挂载完成（覆盖 N 个方法），第二行表示 Live 1.4.2 已加载、模块 80 个。两行都没有，就检查 BepInEx 是不是 5（不是 6）、游戏是不是 x64 版本、dll 是不是真的在 `plugins\Live\` 里。
 
 </details>
 
 <p align="center"><img src="assets/readme/section-inside-zh.svg" width="100%" alt="02 —— 里面有什么"></p>
 
-全部是运行时开关：不重启、不改存档。下面是 1.4.1 里真实存在的模块；每个模块的实现依据与已知限制见 [docs/MODULES.md](docs/MODULES.md)。
+全部是运行时开关：不重启、不改存档。下面是 1.4.2 里真实存在的模块；每个模块的实现依据与已知限制见 [docs/MODULES.md](docs/MODULES.md)。
 
 ### 亮点
 

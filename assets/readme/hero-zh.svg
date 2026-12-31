@@ -11,7 +11,7 @@
     <text x="64" y="234" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei','PingFang SC',sans-serif" font-size="30" font-weight="600" fill="#EDE9F2">《未知伤亡》模组菜单</text>
     <text x="64" y="274" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei','PingFang SC',sans-serif" font-size="23" fill="#9B93AD">80 个功能开关装进一个游戏内菜单。</text>
     <text x="64" y="306" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei','PingFang SC',sans-serif" font-size="23" fill="#9B93AD">游戏中按 R-SHIFT 打开，点几下，关掉继续玩。</text>
-    <text x="64" y="338" font-family="ui-monospace,'Cascadia Mono',Consolas,'Courier New',monospace" font-size="16" fill="#9B93AD">v1.4.1  ·  8 个分类  ·  中文 / English  ·  MIT</text>
+    <text x="64" y="338" font-family="ui-monospace,'Cascadia Mono',Consolas,'Courier New',monospace" font-size="16" fill="#9B93AD">v1.4.2  ·  8 个分类  ·  中文 / English  ·  MIT</text>
   </g>
   <g id="clickgui-panel">
     <rect x="688" y="32" width="464" height="296" rx="14" fill="#1C1824" stroke="#2E2740" stroke-width="1.5"/>

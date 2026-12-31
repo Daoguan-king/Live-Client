@@ -120,6 +120,7 @@ namespace Live.Modules.Player
             BodyFieldRow.Single("clawHealth", 100f),
             BodyFieldRow.Boolean("disfigured", false),
             BodyFieldRow.Boolean("eyeGone", false),
+            BodyFieldRow.Boolean("bothEyesGone", false),
         };
 
         /// <summary>

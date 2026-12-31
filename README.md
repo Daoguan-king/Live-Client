@@ -22,7 +22,7 @@ Press **R-SHIFT** mid-run, flip the switches, press it again (or **Esc**) and ke
 | --- | --- |
 | Game | Casualties Unknown (Unity 2022.3.62, Mono, x64) |
 | Loader | BepInEx **5.4.x x64** (built against 5.4.23.5; BepInEx 6 is not supported) |
-| Version | 1.4.1 — 80 modules in 8 categories |
+| Version | 1.4.2 — 80 modules in 8 categories |
 | UI languages | 简体中文 / English, switchable in-game |
 | License | MIT, free |
 
@@ -44,16 +44,16 @@ Open `BepInEx\LogOutput.log` in the game folder. You should see:
 
 ```
 [Live] 输入拦截补丁已挂载，覆盖 70 个方法
-[Live] Live 1.4.1 已加载，模块 80 个
+[Live] Live 1.4.2 已加载，模块 80 个
 ```
 
-These two loader lines are hard-coded Chinese: the first says the input-blocking patches are mounted over N methods, the second says Live 1.4.1 loaded with 80 modules. If neither line appears, check that BepInEx is version 5 (not 6), that the game is the x64 build, and that the dll really sits in `plugins\Live\`.
+These two loader lines are hard-coded Chinese: the first says the input-blocking patches are mounted over N methods, the second says Live 1.4.2 loaded with 80 modules. If neither line appears, check that BepInEx is version 5 (not 6), that the game is the x64 build, and that the dll really sits in `plugins\Live\`.
 
 </details>
 
 <p align="center"><img src="assets/readme/section-inside-en.svg" width="100%" alt="02 — What is inside"></p>
 
-Everything is a live toggle: no restart, no save file to edit. Module names below are the ones that exist in 1.4.1; the full table with per-module reasoning and known limits is in [docs/MODULES.md](docs/MODULES.md).
+Everything is a live toggle: no restart, no save file to edit. Module names below are the ones that exist in 1.4.2; the full table with per-module reasoning and known limits is in [docs/MODULES.md](docs/MODULES.md).
 
 ### Highlights
 

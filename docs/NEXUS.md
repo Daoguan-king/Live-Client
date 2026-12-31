@@ -1,4 +1,4 @@
-# Live — Casualties Unknown mod menu (v1.4.1)
+# Live — Casualties Unknown mod menu (v1.4.2)
 
 > A BepInEx 5 plugin for **Casualties Unknown**: 80 modules in 8 categories, a Wurst-style ClickGUI
 > (open with `R-SHIFT`), full English / 简体中文 UI, and a live status HUD.
@@ -29,6 +29,11 @@ Config lives in `BepInEx/config/com.live.casualties.cfg`; language tables can be
 | World | 13 | Pathfinder (Baritone-style A* with a quick-nav panel and `#` commands), Big Cleanup, Item/Creature Spawner panel, Save Editor (main menu only), Skip Layer, Force Save, One-Key Detonate, Instant Lockpick, Auto Pickup, Master Bargainer, Super Miner, Ignore Placement Range |
 | Misc | 7 | Search, X-Ray, Ignore Intelligence, Language Switch, Item Spawner, Creature Spawner, Sound Player (local music with lyrics) |
 | Macro | 1 | No-code macros: trigger + action + parameters, saved to `custom.json` |
+
+## 1.4.2 highlights
+
+- **Force Save**: new **Save slot** dropdown. Keep the default "New save slot", or pick an existing slot — saving then overwrites that slot in place (the old contents are kept as a `.bak` backup, and no duplicate save appears in the main menu).
+- **Life Editor**: new **Both eyes gone** toggle — writing it also sets **One eye gone** (the game clears both-eyes-gone unless the first eye is gone too); the old "Eye gone" label is now "One eye gone".
 
 ## 1.4.1 highlights
 
@@ -84,6 +89,7 @@ Config lives in `BepInEx/config/com.live.casualties.cfg`; language tables can be
 《Casualties Unknown》的 BepInEx 5 模组：**80 个模块 / 8 个分类**，Wurst 风格界面（`R-SHIFT` 开关），中英双语。
 
 - 安装：先装 BepInEx 5，把 `Live.dll` 放进 `BepInEx/plugins/Live/`，进游戏按 `R-SHIFT`。
+- 1.4.2：强制保存新增「存档档位」下拉（默认新建槽，也可选已有槽覆盖，旧内容留 `.bak`）；人生修改器补上「双眼失明」（自动联动「单眼失明」）。
 - 1.4.1：人生修改器新增可点击人体图（15 个部位热点按伤情着色，悬停/选中显示部位名与皮肤/肌肉完整度，点击跳到对应肢体）、带左右的本地化肢体名、窗口快捷键（默认无）；创世神的方块名/分组名/液体名随界面语言即时切换，并新增窗口快捷键（默认无）；杀意感知红线在遮挡方块处截断（与游戏里方块挡炮一致），贴墙/贴顶安装的陷阱不再被自身安装面误截。
 - 1.4.0：时间控制器（时间流速 0.1–25× / 时间静止）、创世神（自由绘制方块与 7 种液体，可撤销）、音响随机播放/拖动进度条/独立 BGM 音量/音乐窗口快捷键/音量百分数；界面滑条与滚动条更好拖、中文输入可用、模块调试窗口、首启提示、搜索上限 300、删宏规则可撤销；忍者挡得住冷冻无人机；节日外观；以及一批稳定性与性能修复（沙盒禁止跳层、存档写入更安全、悬浮窗不再点穿等）。
 - 1.3.0 新增：医疗分类（7 个）、宏（参数化自定义规则）、杀意感知、刷生物、存档修改器、人生修改器、忍者、无中生有、抗干扰；所有列表统一成可搜索面板；寻路默认不走岩浆；音响支持 FLAC 与内嵌歌词。

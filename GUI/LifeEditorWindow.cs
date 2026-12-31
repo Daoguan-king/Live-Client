@@ -1282,6 +1282,29 @@ namespace Live.GUI
             return null;
         }
 
+        /// <summary>
+        /// 游戏 Body::HandleVariableUpdates（IL_010c-011d）每帧把「bothEyesGone &amp;&amp; !eyeGone」清回 false：
+        /// 打开「双眼失明」时自动把「单眼失明」(eyeGone) 一并置真，否则回读会立刻被打回。
+        /// 写回与保持（ApplyHolds）两条落点都走这里。
+        /// </summary>
+        private void EnsureEyesPair(Body body, Row row, bool wrote)
+        {
+            if (!wrote || body == null || row == null) return;
+            if (!string.Equals(row.Key, "body.bothEyesGone", StringComparison.Ordinal)) return;
+
+            FieldInfo eye = FieldOf(typeof(Body), "eyeGone");
+            if (eye == null || eye.FieldType != typeof(bool) || (bool)eye.GetValue(body)) return;
+
+            eye.SetValue(body, true);
+            Row eyeRow;
+            if (_rowsByKey.TryGetValue("body.eyeGone", out eyeRow) && eyeRow != null)
+            {
+                eyeRow.LiveBool = true;
+                eyeRow.PendingBool = true;
+                eyeRow.Dirty = false;
+            }
+        }
+
         private static FieldInfo FieldOf(Type type, string name)
         {
             string key = type.FullName + "::" + name;
@@ -1338,6 +1361,7 @@ namespace Live.GUI
                 case "clawHealth": return new Spec("le_claw_health", 0f, 100f, 1, 100f);
                 case "disfigured": return new Spec("le_disfigured", 0f, 1f, 0, 0f);
                 case "eyeGone": return new Spec("le_eye_gone", 0f, 1f, 0, 0f);
+                case "bothEyesGone": return new Spec("le_both_eyes_gone", 0f, 1f, 0, 0f);
                 default: return new Spec("le_" + name, 0f, 100f, 1, 0f);
             }
         }
@@ -1372,6 +1396,7 @@ namespace Live.GUI
                         if (row.ReadBool() == row.HoldBool) continue;
                         row.WriteBool(row.HoldBool);
                         row.LiveBool = row.HoldBool;
+                        EnsureEyesPair(body, row, row.HoldBool);
                     }
                     else
                     {
@@ -1511,6 +1536,7 @@ namespace Live.GUI
                 {
                     bool wrote = row.PendingBool;
                     row.WriteBool(wrote);
+                    EnsureEyesPair(body, row, wrote);
                     bool readback = ReadBackBool(row, wrote);
                     row.LiveBool = readback;
                     row.PendingBool = readback;
