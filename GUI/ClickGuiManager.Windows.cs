@@ -138,6 +138,7 @@ namespace Live.GUI
             return new[]
             {
                 new GuiAction(() => L.K("debug"), DebugPanel.Toggle),
+                new GuiAction(() => L.K("perf_panel"), PerfPanel.Toggle),
                 new GuiAction(() => L.K("moduledebug_title"), () => _moduleDebug.Toggle()),
                 new GuiAction(() => L.K("reset_window_positions"), ResetWindowPositions),
                 new GuiAction(() => L.K("collapse_all"), () => SetCollapsedAll(true)),

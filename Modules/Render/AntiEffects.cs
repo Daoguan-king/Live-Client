@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 using Live.Core;
@@ -10,22 +11,41 @@ namespace Live.Modules.Render
     /// <summary>
     /// 反屏幕特效。每一项都对应 PlayerCamera::HandleScreenShaders 里真实存在的材质参数
     /// （AsmScan 读出的 IL 中 ldstr + Material::SetFloat 序列，见各分组注释）：
-    ///   mainScreenPass（14 个 float：_Pain/_LowOxyAmt/_BloodAmount/_Stamina/_Consciousness/_FrostAmount/
+    ///   mainScreenPass（15 个 float：_Pain/_LowOxyAmt/_BloodAmount/_Stamina/_Consciousness/_FrostAmount/
     ///   _OverheatAmount/_BadFocusAmount/_InsanityFX/_BrightMult/_Dirtyness/_SaturationMult/_Brightness/
-    ///   _PosterizeSteps/_NightVisAmount）、blurPass（5）、damagePass（_EyeDamage/_BrainDamage/_Bloodloss/
+    ///   _PosterizeSteps/_NightVisAmount）、blurPass（5）、damagePass（5：_EyeDamage/_BrainDamage/_Bloodloss/
     ///   _DirectionMult/_RadAmount）、bonusPass（3）、
-    ///   consciousnessVignette / consciousnessFade / blindingImage（Image，csproj 未引用 UnityEngine.UI ⇒ 反射），
+    ///   consciousnessVignette / consciousnessFade / blindingImage（Image，csproj 未引用 UnityEngine.UI ⇒ 反射）、
+    ///   brainFlash（RawImage，第三轮并入 BrainFlash；另有 MindwipeVignette / Mindwipe 见下），
     ///   GlobalDark（public 类型，直接调用 SetDarkAmount(0)），
     ///   URP 后处理卷（PlayerCamera.volume : UnityEngine.Rendering.Volume；AsmScan: WorldGeneration::UpdateBiomePostProcess
     ///   只调用 Volume::get_profile/set_profile —— 具体特效在 profile 资源里，程序集看不到，所以只给一个总的"关掉后处理卷"开关；
     ///   csproj 未引用 URP ⇒ 反射取字段后按 UnityEngine.Behaviour.enabled 关掉）。
     /// 材质参数每帧被游戏重写，所以补丁是"每帧清零"式：关闭开关后游戏值立刻回来。
     ///
-    /// 关于"血迹"（已核实的 IL）：_BloodAmount 在 PlayerCamera::HandleScreenShaders 里的唯一来源是
-    ///   mainScreenPass.SetFloat("_BloodAmount", body.mindWipe.active ? 0f : body.bloodVolume * 0.01f)
-    /// 即它是「血量归一化值」，不是血迹贴图：健康≈1.0，失血 / mindWipe 过场才写 0（那正是游戏自己的去饱和灰屏）。
-    /// 旧实现把 _BloodAmount 清零，等价于每帧强制"失血灰视"⇒ 用户看到的"关血迹变黑白"。
-    /// 现在：绝不写 _BloodAmount（保留游戏自身的血量着色），血迹叠层改由 damagePass 的 _Bloodloss 承担。
+    /// 关于"血迹"（已核实的 IL，当前程序集 PlayerCamera::HandleScreenShaders IL_03ea-042b）：
+    ///   mainScreenPass.SetFloat("_BloodAmount", (body.mindWipe != null && body.mindWipe.active) ? 0f : body.bloodVolume * 0.01f)
+    /// 即它是「血量归一化值」，不是血迹贴图：健康≈1.0。旧实现把它清零，等价于每帧强制"失血灰视"⇒ 用户看到的"关血迹变黑白"。
+    /// 所以【未抹除时绝不写 _BloodAmount】；血迹叠层由 damagePass 的 _Bloodloss 承担。
+    ///
+    /// 第三轮（mindwipe 漏网修）：精神抹除（MindwipeScript.active）时游戏自己把 _BloodAmount 写成 0
+    ///   ⇒ 整屏去饱和（用户报的"黑白屏幕"）；同一段 IL_0436-048f 还把 _Stamina 再减 0.7（active 常驻 ⇒ 永久）。
+    ///   修法：只在 body.mindWipe != null && mindWipe.active 且 Mindwipe/Everything 开着时，把 _BloodAmount 还原成
+    ///   "非抹除分支"同式 Mathf.Clamp01(bloodVolume * 0.01f)；_Stamina 若 Stamina 项没写 1f 则补回公式值。
+    ///   另：MindwipeScript.Start / WipeRoutine 末尾在 mainCanvas 下 Instantiate 一张常驻黑色暗角
+    ///   Resources("Special/MindwipeVignette")（UnityEngine.UI.Image，sprite "hollowvignette"，锚点 0..1 全屏；
+    ///   UnityPy 解 resources.assets 核对：中心 alpha 0、四角 alpha 255）。它不走屏幕材质，材质表盖不到 →
+    ///   按名字找到 clone 后 SetActive(false)，关设置/关模块原样放回（不 Destroy）。
+    /// 第三轮全量对照（AsmScan il PlayerCamera::HandleScreenShaders：28 处 Material::SetFloat + 3 处 SetVector）：
+    ///   mainScreenPass 15 个 float（_Pain/_LowOxyAmt/_BloodAmount/_Stamina/_Consciousness/_FrostAmount/_OverheatAmount/
+    ///   _BadFocusAmount/_InsanityFX/_BrightMult/_Dirtyness/_SaturationMult/_Brightness/_PosterizeSteps/_NightVisAmount）
+    ///   + blurPass 5 + damagePass 5 + bonusPass 3 = 28，全部有归属（_BloodAmount 归 Mindwipe，且仅 active 时写）。
+    ///   3 个 SetVector 是世界坐标（main._PlayerPos / damage._Pos / WorldGeneration.fogMat._PlayerPos），不是特效，不碰。
+    ///   HandleScreenShaders 之外只有 PlayerCamera::SetDroplets 写 blurPass 的 _DropletColor/_DropletNoise：
+    ///   它们只喂 _DropletAmount（Blur 项已每帧写 0）⇒ 无可视化；shader 67 里没人写的 _WaterAmount 恒为材质默认 0。
+    /// 第三轮另补全屏覆盖物：PlayerCamera.brainFlash（RawImage，FlashBrain/FlashBrief 协程的整屏快照闪屏，
+    ///   Body::HandlePeriodicChecks / Crystal*::Touched 通过 StartCoroutine("FlashBrain"/"FlashBrief") 触发）
+    ///   → 归 BrainFlash 设置关 enabled（协程只改 color.a/enabled，不依赖 enabled 推进，关掉不会卡协程）。
     /// </summary>
     public sealed class AntiEffects : ModuleBase
     {
@@ -56,12 +76,19 @@ namespace Live.Modules.Render
         internal readonly BoolSetting Posterize;
         internal readonly BoolSetting NightVis;
         internal readonly BoolSetting Mirror;
+        // 第三轮：精神抹除（MindwipeScript.active 时的 _BloodAmount=0 黑白 + 常驻 MindwipeVignette 暗角 + _Stamina -0.7）
+        internal readonly BoolSetting Mindwipe;
+        // 第三轮：brainFlash（FlashBrain / FlashBrief 协程的整屏快照闪屏 RawImage）
+        internal readonly BoolSetting BrainFlash;
 
-        private static readonly string[] ImageNames = { "consciousnessVignette", "consciousnessFade", "blindingImage" };
+        private const int ImageCount = 4;
+        // brainFlash 在 ImageNames 里的下标：它的 enabled 由游戏协程自己开关（见 SetImage / RestoreImages 的例外说明）。
+        private const int BrainFlashImageIndex = 3;
+        private static readonly string[] ImageNames = { "consciousnessVignette", "consciousnessFade", "blindingImage", "brainFlash" };
         private FieldInfo[] _imageFields;
         private PropertyInfo[] _imageEnabled;
-        private readonly bool[] _imageOriginal = new bool[3];
-        private readonly bool[] _imageCaptured = new bool[3];
+        private readonly bool[] _imageOriginal = new bool[ImageCount];
+        private readonly bool[] _imageCaptured = new bool[ImageCount];
 
         public AntiEffects()
         {
@@ -88,6 +115,9 @@ namespace Live.Modules.Render
             Posterize = Add(new BoolSetting("posterize", L.K("antieffects_posterize_posterizesteps"), false));
             NightVis = Add(new BoolSetting("nightvis", L.K("antieffects_night_vision_layer_nightvisamount"), false));
             Mirror = Add(new BoolSetting("mirror", L.K("antieffects_screen_mirroring_directionmult"), false));
+            // 第三轮：精神抹除（黑白/暗角）与整屏快照闪屏，各自独立开关；everything 一并覆盖。
+            Mindwipe = Add(new BoolSetting("mindwipe", L.K("antieffects_mindwipe_grayscale_vignette"), false));
+            BrainFlash = Add(new BoolSetting("brainflash", L.K("antieffects_brain_flash"), false));
         }
 
         public override string Name => "AntiEffects";
@@ -109,6 +139,7 @@ namespace Live.Modules.Render
             Active = false;
             RestoreImages();
             RestoreVolume();
+            RestoreMindwipeVignette();
             Current = null;
         }
 
@@ -116,6 +147,10 @@ namespace Live.Modules.Render
         {
             if (camera == null) return;
             bool all = Everything.Value;
+            // 第三轮：精神抹除态。body.mindWipe 是 Unity 对象，!= null 走 Unity 的重载（已销毁也算 null）。
+            Body body = camera.body;
+            bool mindwipeActive = body != null && body.mindWipe != null && body.mindWipe.active;
+            bool mindwipeSuppress = all || Mindwipe.Value;
 
             Material main = camera.mainScreenPass;
             if (main != null)
@@ -142,6 +177,16 @@ namespace Live.Modules.Render
                 // 非夜视角色游戏写 124（色阶分层数），夜视角色写 800；取 800 = 不分层。
                 if (all || Posterize.Value) main.SetFloat("_PosterizeSteps", 800f);
                 if (!nightVisionActive && (all || NightVis.Value)) main.SetFloat("_NightVisAmount", 0f);
+                // 第三轮：只在游戏因 mindwipe 把 _BloodAmount 写成 0 时，把它还原成"非抹除分支"同式（IL_0424-042b）。
+                // 未抹除时这里一个字节都不写：_BloodAmount 平时是血量归一值，无条件清零就是旧版"失血灰视"bug。
+                if (mindwipeSuppress && mindwipeActive)
+                {
+                    main.SetFloat("_BloodAmount", Mathf.Clamp01(body.bloodVolume * 0.01f));
+                    // _Stamina：游戏的非抹除公式为 Clamp01(stamina*0.01 + 0.3) - thirstSmooth（IL_043b-048f）。
+                    // Stamina 项开着时上面已写 1f（更强），只有它没开时才由本项补回被抹除扣掉的 0.7。
+                    if (!(all || Stamina.Value))
+                        main.SetFloat("_Stamina", Mathf.Clamp01(body.stamina * 0.01f + 0.3f) - camera.thirstSmooth);
+                }
             }
 
             Material blur = camera.blurPass;
@@ -182,6 +227,7 @@ namespace Live.Modules.Render
 
             ApplyImages(camera, all);
             ApplyVolume(camera, all);
+            ApplyMindwipeVignette(camera, mindwipeSuppress, mindwipeActive);
         }
 
         private static FieldInfo _volumeField;
@@ -235,9 +281,9 @@ namespace Live.Modules.Render
         private void ResolveImages()
         {
             if (_imageFields != null) return;
-            _imageFields = new FieldInfo[3];
-            _imageEnabled = new PropertyInfo[3];
-            for (int i = 0; i < 3; i++)
+            _imageFields = new FieldInfo[ImageCount];
+            _imageEnabled = new PropertyInfo[ImageCount];
+            for (int i = 0; i < ImageCount; i++)
             {
                 _imageFields[i] = typeof(PlayerCamera).GetField(
                     ImageNames[i],
@@ -252,11 +298,23 @@ namespace Live.Modules.Render
             ResolveImages();
             bool vignette = all || Vignette.Value;
             bool blinding = all || Blinding.Value;
-            if (!vignette && !blinding) return;
+            bool brainFlash = all || BrainFlash.Value;
+            // 第三轮修还原漏洞：旧实现在两项都关时直接 return，"先开后关"根本走不到 SetImage(false) 的还原分支，
+            // 被按掉的 Image 会一直保持 disabled 直到整个模块 OnDisable。现在只要有任何捕获过的项就照常走一遍。
+            if (!vignette && !blinding && !brainFlash && !AnyImageCaptured()) return;
 
             SetImage(camera, 0, vignette);
             SetImage(camera, 1, vignette);
             SetImage(camera, 2, blinding);
+            // 第三轮：brainFlash（UnityEngine.UI.RawImage）。单独一项，不跟致盲白屏 blindingImage 绑死。
+            SetImage(camera, BrainFlashImageIndex, brainFlash);
+        }
+
+        private bool AnyImageCaptured()
+        {
+            for (int i = 0; i < _imageCaptured.Length; i++)
+                if (_imageCaptured[i]) return true;
+            return false;
         }
 
         private void SetImage(PlayerCamera camera, int index, bool suppress)
@@ -282,6 +340,11 @@ namespace Live.Modules.Render
             // 未压制时只还原一次就停手，避免每帧把游戏自己关掉的 Image 又打开。
             if (!_imageCaptured[index]) return;
             _imageCaptured[index] = false;
+            // brainFlash 例外：不替它打开 enabled。FlashBrain/FlashBrief 协程每次开头自己 enabled=true、结尾自己
+            // enabled=false；若在闪屏中途/结束后被我们还原成 true，会留下一张 alpha=0 的全屏 RawImage，
+            // 而 GraphicRaycaster 只按 raycastTarget / canvasRenderer.cull 过滤（alpha=0 不保证被剔除）⇒
+            // 可能把整屏 UI 点击挡住。所以释放时只停手，交回游戏协程自己管理。
+            if (index == BrainFlashImageIndex) return;
             if ((bool)enabled.GetValue(image) != _imageOriginal[index])
                 enabled.SetValue(image, _imageOriginal[index]);
         }
@@ -366,9 +429,11 @@ namespace Live.Modules.Render
         {
             PlayerCamera camera = PlayerCamera.main;
             if (camera == null || _imageFields == null) return;
-            for (int i = 0; i < 3; i++)
+            for (int i = 0; i < _imageFields.Length; i++)
             {
                 if (!_imageCaptured[i]) continue;
+                // brainFlash（见 SetImage 注释）交回协程自己收尾，模块关闭时也不替它把 enabled 打开。
+                if (i == BrainFlashImageIndex) continue;
                 try
                 {
                     object image = _imageFields[i].GetValue(camera);
@@ -381,6 +446,122 @@ namespace Live.Modules.Render
                 }
             }
             Array.Clear(_imageCaptured, 0, _imageCaptured.Length);
+        }
+
+        // ── 第三轮：精神抹除（MindwipeScript）的常驻黑色暗角 ───────────────────────────────
+        // 取证（当前程序集 AsmScan il MindwipeScript::Start 与 MindwipeScript/<WipeRoutine>d__5::MoveNext）：
+        //   Resources.Load("Special/MindwipeVignette") → Instantiate(..., PlayerCamera.main.mainCanvas.transform)
+        //   → SetAsFirstSibling()。Start 在 active 时立刻生成；刚喝下时 WipeRoutine 等 2s、再跑 3s 后生成并置 active=true。
+        //   资源核对（UnityPy 读 resources.assets，GameObject path 5342 / 组件 path 12719）：
+        //   RectTransform（anchorMin(0,0) anchorMax(1,1) sizeDelta 0 ⇒ 全屏拉伸）+ CanvasRenderer +
+        //   UnityEngine.UI.Image（m_Color=(1,1,1,1)，sprite "hollowvignette"：512×512，中心 alpha=0、四角 alpha=255 的黑色暗角）。
+        //   它是 mainCanvas 下的普通子物体，不经过任何屏幕材质 ⇒ 材质参数表再怎么覆盖都盖不到它，故单独处理。
+        // 策略：只在 Mindwipe/Everything 开着时按名字找 clone → SetActive(false)，记下原本 activeSelf；
+        //   开关关掉 / 模块 OnDisable 时原样放回（绝不 Destroy；不碰游戏的 MindwipeScript.active 等存档字段）。
+        private static readonly List<GameObject> _vignetteHidden = new List<GameObject>();
+        private static readonly List<bool> _vignetteOriginal = new List<bool>();
+        private static Transform _vignetteCanvas;
+        private static int _vignetteChildCount = -1;
+        private static bool _vignetteScanned;
+        private static float _vignetteNextScan;
+        // csproj 未引用 UnityEngine.UIModule（Canvas 的类型程序集）⇒ 用反射拿 mainCanvas，再以 Component 取 transform。
+        private static FieldInfo _mainCanvasField;
+        private static bool _mainCanvasFieldLooked;
+
+        private static Transform MainCanvasTransform(PlayerCamera camera)
+        {
+            if (!_mainCanvasFieldLooked)
+            {
+                _mainCanvasFieldLooked = true;
+                _mainCanvasField = typeof(PlayerCamera).GetField("mainCanvas",
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            }
+            if (_mainCanvasField == null) return null;
+            Component canvas = _mainCanvasField.GetValue(camera) as Component;
+            return canvas != null ? canvas.transform : null;
+        }
+
+        private void ApplyMindwipeVignette(PlayerCamera camera, bool suppress, bool mindwipeActive)
+        {
+            if (!suppress)
+            {
+                RestoreMindwipeVignette();
+                return;
+            }
+
+            // 已抓住的 clone：每帧确认仍被按掉（列表通常 1 个）；被游戏销毁（换场景/新身体）的摘掉。
+            for (int i = _vignetteHidden.Count - 1; i >= 0; i--)
+            {
+                GameObject go = _vignetteHidden[i];
+                if (go == null)
+                {
+                    _vignetteHidden.RemoveAt(i);
+                    _vignetteOriginal.RemoveAt(i);
+                    continue;
+                }
+                if (go.activeSelf) go.SetActive(false);
+            }
+
+            Transform root = MainCanvasTransform(camera);
+            if (root == null) return;
+
+            // 暗角只在 mindWipe 存在且 active 时存在（生成与 active=true 同帧）；不在抹除态就不扫 mainCanvas，省 GC。
+            if (!mindwipeActive) return;
+
+            // 只在 canvas 变了 / 子物体个数变了（Instantiate 会 +1）/ 还没扫过时重扫；
+            // 避免每帧对 mainCanvas 所有子物体取 name。另：尚未找到暗角时最多每秒兜底重扫一次
+            // （防「新增 clone 与别的子物体移除同帧发生、childCount 净变化为 0」这种极端漏检）。
+            bool canvasChanged = !object.ReferenceEquals(_vignetteCanvas, root);
+            bool countChanged = _vignetteChildCount != root.childCount;
+            bool retryDue = _vignetteHidden.Count == 0 && Time.unscaledTime >= _vignetteNextScan;
+            if (!canvasChanged && !countChanged && _vignetteScanned && !retryDue) return;
+
+            _vignetteCanvas = root;
+            _vignetteChildCount = root.childCount;
+            _vignetteScanned = true;
+            for (int i = 0; i < root.childCount; i++)
+            {
+                Transform child = root.GetChild(i);
+                if (child == null) continue;
+                string childName = child.name;
+                // clone 名可能是 "MindwipeVignette(Clone)" 或带空格写法，统一按包含匹配。
+                if (childName == null || childName.IndexOf("MindwipeVignette", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                GameObject go = child.gameObject;
+                bool known = false;
+                for (int j = 0; j < _vignetteHidden.Count; j++)
+                {
+                    if (object.ReferenceEquals(_vignetteHidden[j], go)) { known = true; break; }
+                }
+                if (known) continue;
+                _vignetteHidden.Add(go);
+                _vignetteOriginal.Add(go.activeSelf);
+                go.SetActive(false);
+            }
+            if (_vignetteHidden.Count == 0) _vignetteNextScan = Time.unscaledTime + 1f;
+        }
+
+        /// <summary>把被按掉的 MindwipeVignette 还原成捕获时的 activeSelf（设置关闭 / 模块 OnDisable 时调用）。</summary>
+        private static void RestoreMindwipeVignette()
+        {
+            for (int i = 0; i < _vignetteHidden.Count; i++)
+            {
+                GameObject go = _vignetteHidden[i];
+                if (go == null) continue;
+                try
+                {
+                    if (go.activeSelf != _vignetteOriginal[i]) go.SetActive(_vignetteOriginal[i]);
+                }
+                catch (Exception e)
+                {
+                    RenderLog.Once("AntiEffects.RestoreMindwipeVignette", e);
+                }
+            }
+            _vignetteHidden.Clear();
+            _vignetteOriginal.Clear();
+            _vignetteCanvas = null;
+            _vignetteChildCount = -1;
+            _vignetteScanned = false;
+            _vignetteNextScan = 0f;
         }
     }
 

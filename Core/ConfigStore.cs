@@ -237,7 +237,11 @@ namespace Live.Core
                 ConfigEntry<string> enabledEntry = _config.Bind(section, EnabledKey, enabledRaw, EnabledDescription);
                 // 直接改模块，绕开 ModuleManager.SetEnabled 的 StateChanged。
                 // L2：与 BoolSetting 共用同一解析规则（"1" 或 "true"）。
-                module.SetEnabled(BoolSetting.IsTrue(enabledEntry.Value));
+                // 恢复期间置标记：OnEnable 不做打开窗口等 UI 副作用（启动 / 语言重建都不弹窗）。
+                bool prevRestoring = ModuleBase.RestoringFromConfig;
+                ModuleBase.RestoringFromConfig = true;
+                try { module.SetEnabled(BoolSetting.IsTrue(enabledEntry.Value)); }
+                finally { ModuleBase.RestoringFromConfig = prevRestoring; }
             }
             catch (Exception e)
             {

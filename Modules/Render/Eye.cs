@@ -27,13 +27,15 @@ namespace Live.Modules.Render
     ///   （半径 300 世界单位，远大于 FOV 模块放大后的半屏尺寸；UpdateMask 还会再沿法线外推 farDistance）。
     ///   ⇒ 扇形变成整圆，遮罩覆盖整屏，不再有「墙后不可见」的区域。关闭模块后 prefix 直接放行，
     ///   游戏下一帧自己重画回受限视野，不需要额外还原。
-    /// 不做的事：不改 unchippedMode / lineOfSight（那是存档与芯片逻辑用的状态），不碰 UI，
-    ///   也不每帧做射线（我们只写 64 个顶点）。
+    /// 附带设置「显示医疗面板」（show_health_panel，默认开）：未植芯片时游戏会把伤口视图/状态面板/图标藏起来，
+    ///   这里交给 EyeHealth 的补丁按「Eye 已启用 && 设置打开 && world.unchippedMode」放行（见 EyeHealth.cs 的取证）。
+    /// 不做的事：不改 unchippedMode / lineOfSight（那是存档与芯片逻辑用的状态），也不每帧做射线（我们只写 64 个顶点）。
     /// </summary>
     public sealed class Eye : ModuleBase
     {
         internal static bool Active;
         internal static bool ThroughWalls = true;
+        internal static bool ShowHealthPanel = true;
 
         private const int RingSteps = 64;
         private const float Radius = 300f;
@@ -49,10 +51,13 @@ namespace Live.Modules.Render
         private static bool _missingMethodLogged;
 
         private readonly BoolSetting _walls;
+        private readonly BoolSetting _health;
 
         public Eye()
         {
             _walls = Add(new BoolSetting("walls", L.K("eye_drop_the_vision_mask_see_through_walls"), true));
+            _health = Add(new BoolSetting("show_health_panel", L.K("eye_show_health_panel"), true));
+            _health.Changed += OnHealthChanged;
         }
 
         public override string Name => "Eye";
@@ -66,16 +71,32 @@ namespace Live.Modules.Render
         public override void OnEnable()
         {
             ThroughWalls = _walls.Value;
+            ShowHealthPanel = _health.Value;
             Active = true;
+            EyeHealth.Refresh();
         }
 
         public override void OnDisable()
         {
             Active = false;
             ThroughWalls = false;
+            // 关闭模块后要立刻把被放行的 disableWhenUnchipped 对象藏回去（游戏只在 SetUnchipped 时刷新它们）。
+            EyeHealth.Refresh();
         }
 
-        public override void OnUpdate() => ThroughWalls = _walls.Value;
+        public override void OnUpdate()
+        {
+            ThroughWalls = _walls.Value;
+            ShowHealthPanel = _health.Value;
+        }
+
+        /// <summary>医疗面板设置变化：先同步静态判据再刷新游戏 UI（模块未启用时不必刷新，下次 OnEnable 会做）。</summary>
+        private void OnHealthChanged()
+        {
+            ShowHealthPanel = _health.Value;
+            if (!Active) return;
+            EyeHealth.Refresh();
+        }
 
         /// <summary>返回 true 表示已经接管这一帧的遮罩（要跳过游戏的 HandleLineOfSight）。</summary>
         internal static bool Replace()

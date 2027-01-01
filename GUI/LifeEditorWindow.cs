@@ -45,9 +45,10 @@ namespace Live.GUI
         /// <summary>自动刷新间隔（秒）：只在「自动刷新」开着时按这个节奏重读游戏数值。</summary>
         private const float RefreshInterval = 0.5f;
 
-        private const float LabelFraction = 0.36f;
-        private const float ValueFraction = 0.16f;
-        private const float ButtonFraction = 0.16f;
+        // 行宽比例：标签 34% / 数值 14% / 按钮区 22%（「写回」与「锁/已锁」两个按钮平分）/ 剩余给滑条。
+        private const float LabelFraction = 0.34f;
+        private const float ValueFraction = 0.14f;
+        private const float ButtonFraction = 0.22f;
 
         // 人体图 15 个热点的百分比坐标（x 向右、y 向下，相对图块矩形；与 SaveEditor/src/panels/Limbs.tsx:16-22 一致）。
         // 已用 AsmScan 复核游戏 Body::limbs 顺序：Head, UpTorso, DownTorso, UpArmF/DownArmF/HandF, UpArmB/DownArmB/HandB,
@@ -107,6 +108,14 @@ namespace Live.GUI
             internal float HoldFloat;
             internal bool HoldBool;
 
+            /// <summary>
+            /// 锁定（跨窗口）：关闭窗口后仍由模块 OnUpdate 调 EnforceLocks 每帧保持，直到解除锁定或模块关闭。
+            /// 锁定值 = 按下「锁定」那一刻该行的待写值。与窗口内的 Hold 分开：锁优先，Hold 不叠加。
+            /// </summary>
+            internal bool Locked;
+            internal float LockFloat;
+            internal bool LockBool;
+
             internal float MaxValue
             {
                 get
@@ -126,12 +135,15 @@ namespace Live.GUI
                 if (IsBool)
                 {
                     LiveBool = ReadBool != null && ReadBool();
-                    if (!Dirty) PendingBool = LiveBool;
+                    // 锁定行：游戏值每帧可能被重算，但界面上的待写值必须始终显示锁定值。
+                    if (Locked) PendingBool = LockBool;
+                    else if (!Dirty) PendingBool = LiveBool;
                     return;
                 }
 
                 Live = ReadFloat == null ? 0f : ReadFloat();
-                if (!Dirty) Pending = Live;
+                if (Locked) Pending = LockFloat;
+                else if (!Dirty) Pending = Live;
             }
         }
 
@@ -218,9 +230,25 @@ namespace Live.GUI
         private readonly Dictionary<string, Row> _rowsByKey = new Dictionary<string, Row>(StringComparer.Ordinal);
         private readonly HashSet<string> _collapsed = new HashSet<string>(StringComparer.Ordinal);
         private readonly HashSet<string> _knownSections = new HashSet<string>(StringComparer.Ordinal);
+        // 窗口打开后第一次重建分组时把所有分组（含子分组）置为收起；打开时只置这个标志，真正收在下一次 EnsureRows 里。
+        private bool _collapseAllOnOpen;
         private readonly HashSet<string> _clampLogged = new HashSet<string>(StringComparer.Ordinal);
         private readonly HashSet<string> _probeLogged = new HashSet<string>(StringComparer.Ordinal);
         private readonly HashSet<string> _warned = new HashSet<string>(StringComparer.Ordinal);
+
+        /// <summary>
+        /// 跨窗口的锁定表：key = row.Key，值单独存一份。Row 实例在换局/读档/重开窗口时会重建，
+        /// Row 上的 Locked/LockFloat/LockBool 只是当前行实例的镜像，EnsureRows 重建后由 RestoreLocks 按 key 恢复。
+        /// </summary>
+        private struct LockState
+        {
+            internal bool IsBool;
+            internal float Float;
+            internal bool Bool;
+        }
+
+        private readonly Dictionary<string, LockState> _locks = new Dictionary<string, LockState>(StringComparer.Ordinal);
+        private readonly List<string> _staleLocks = new List<string>();
 
         private static bool _errorLogged;
 
@@ -249,6 +277,7 @@ namespace Live.GUI
                 _rowsLimbFirst = null;
                 _rowsLimbs = null;
                 _selectedLimb = -1;
+                _collapseAllOnOpen = true;   // 每次打开：所有分组默认收起（之前展开过的也收起来）
 
                 HudLayer.Register(this);
                 HudLayer.RequestInput(this);
@@ -313,6 +342,8 @@ namespace Live.GUI
         {
             EnsureRows();
             ApplyHolds();
+            // 窗口打开时 OnGUI 在所有 Update 之后执行：锁定值在这里再兜一次（关闭窗口后由模块 OnUpdate 保持）。
+            EnforceLocks();
             RefreshValues(false);
 
             float width = WidthBase * Theme.Scale;
@@ -504,7 +535,18 @@ namespace Live.GUI
 
                 if (Clicked(header, local))
                 {
-                    if (collapsed) _collapsed.Remove(section.Key);
+                    if (collapsed)
+                    {
+                        // 肢体子分组是手风琴：展开一个部位时，其余 limb.* 自动收起（和点人体图热点同一套行为）。
+                        if (section.Key.StartsWith("limb.", StringComparison.Ordinal))
+                        {
+                            foreach (string known in _knownSections)
+                            {
+                                if (known.StartsWith("limb.", StringComparison.Ordinal)) _collapsed.Add(known);
+                            }
+                        }
+                        _collapsed.Remove(section.Key);
+                    }
                     else _collapsed.Add(section.Key);
                     collapsed = !collapsed;
                 }
@@ -646,18 +688,33 @@ namespace Live.GUI
             float mapH = BodyMapHeight();
             Rect map = new Rect(Mathf.Max(Theme.Padding * 2f, (width - mapW) * 0.5f), y + Theme.Padding, mapW, mapH);
 
-            GD.Fill(map, Theme.WithAlpha(Color.black, 0.18f));
+            // 人体图底图：内嵌的剪影贴图 —— 与存档修改器（SaveEditor）同一张图：游戏 sharedassets1 里解包的
+            // Texture2D experimentBody（228×228，黑身体 + 白描边 + 透明底）。作为嵌入资源随 Live.dll 分发
+            // （Live/Assets/experimentBody.png → 清单资源 Live.Assets.experimentBody.png），BodyArt 负责解码成 Texture2D。
+            // 读不到时退回原来的手画方块剪影。
+            Rect art = map;
+            bool textured = BodyArt.TryDraw(map, out art);
+            if (!textured)
+            {
+                art = map;
+                GD.Fill(map, Theme.WithAlpha(Color.black, 0.18f));
+                DrawSilhouette(map);
+            }
             GD.Border(map, Theme.WithAlpha(Theme.TextDim, 0.35f), Theme.OutlineWidth);
-            DrawSilhouette(map);
 
-            float radius = Mathf.Max(6f * Theme.Scale, map.width * 0.036f);
             Limb[] limbs = _rowsLimbs;
+            // 热点位置：按百分比表落在剪影实际摆放的 art 矩形上（不是整个图块矩形）——
+            // 图块是 360×210 的横条，剪影是 228×228 的正方形；百分比若按图块算，x 方向会被拉宽、和贴图对不上。
+            float radius = Mathf.Clamp(art.width * 0.034f, 4.5f * Theme.Scale, 10f * Theme.Scale);
+            Rect[] hots = new Rect[15];
+            for (int i = 0; i < 15; i++) hots[i] = HotRect(art, i, radius);
+
             int hovered = -1;
             float best = float.MaxValue;
             for (int i = 0; i < 15 && i < limbs.Length; i++)
             {
                 if (limbs[i] == null) continue;
-                Rect hot = HotRect(map, i, radius);
+                Rect hot = hots[i];
                 if (!hot.Contains(local)) continue;
                 float dx = local.x - (hot.x + radius);
                 float dy = local.y - (hot.y + radius);
@@ -669,23 +726,25 @@ namespace Live.GUI
                 }
             }
 
+            // 热点样式照存档修改器：小方块按钮（常态深色底），中间一个状态小圆点（正常灰 / 轻伤黄 / 重伤红），
+            // 选中的按钮底色换成强调色。不再是整块亮黄方块盖在肢体上。
             for (int i = 0; i < 15 && i < limbs.Length; i++)
             {
                 Limb limb = limbs[i];
                 if (limb == null) continue;
-                Rect hot = HotRect(map, i, radius);
+                Rect hot = hots[i];
                 bool selected = i == _selectedLimb;
-                Color color = LimbStateColor(LimbState(limb));
-                if (i == hovered) color = Theme.Lighten(color, 0.25f);
-                GD.Fill(hot, color);
-                GD.Border(hot, selected ? Color.white : Theme.WithAlpha(Color.black, 0.65f),
-                    selected ? Mathf.Max(2f, Theme.OutlineWidth * 2f) : Theme.OutlineWidth);
-                if (selected)
-                    GD.Fill(new Rect(hot.x + hot.width * 0.35f, hot.y + hot.height * 0.35f,
-                        hot.width * 0.3f, hot.height * 0.3f), Color.white);
+                Color bg = selected ? Theme.WithAlpha(Theme.Accent, 0.92f) : Theme.WithAlpha(Theme.Text, 0.12f);
+                if (i == hovered) bg = Theme.Lighten(bg, selected ? 0.12f : 0.22f);
+                GD.Fill(hot, bg);
+                GD.Border(hot, selected ? Color.white : Theme.WithAlpha(Theme.TextDim, 0.55f),
+                    selected ? Mathf.Max(1.5f, Theme.OutlineWidth * 1.5f) : Theme.OutlineWidth);
+                float d = hot.width * 0.32f;
+                Color dot = LimbStateColor(LimbState(limb));
+                GD.Fill(new Rect(hot.x + (hot.width - d) * 0.5f, hot.y + (hot.height - d) * 0.5f, d, d), dot);
             }
 
-            if (hovered >= 0 && Clicked(HotRect(map, hovered, radius), local)) SelectLimb(hovered);
+            if (hovered >= 0 && Clicked(hots[hovered], local)) SelectLimb(hovered);
 
             int infoIndex = hovered >= 0 ? hovered : _selectedLimb;
             if (infoIndex >= 0 && infoIndex < limbs.Length && limbs[infoIndex] != null)
@@ -707,7 +766,12 @@ namespace Live.GUI
             _selectedLimb = index;
             string key = "limb." + index;
             _collapsed.Remove("organs");   // 人体图在 organs 分组里：父分组折叠时子分组不可见
-            _collapsed.Remove(key);        // 已展开时 Remove 无副作用，照样滚动定位
+            // 人体图里一次只展开一个部位：先把所有 limb.* 子分组收起，再展开点中的那一个。
+            foreach (string known in _knownSections)
+            {
+                if (known.StartsWith("limb.", StringComparison.Ordinal)) _collapsed.Add(known);
+            }
+            _collapsed.Remove(key);
             float cursor = 0f;
             float top;
             if (TrySectionTop(_sections, key, ref cursor, out top)) _scroll = Mathf.Max(0f, top);
@@ -739,7 +803,7 @@ namespace Live.GUI
             float rh = area.height;
             if (area.Contains(local)) GD.Fill(area, Theme.WithAlpha(Color.white, 0.06f));
 
-            float buttonWidth = Mathf.Max(Theme.RowHeight * 2.6f, area.width * ButtonFraction);
+            float buttonWidth = Mathf.Max(Theme.RowHeight * 3.4f, area.width * ButtonFraction);
             float valueWidth = Mathf.Max(Theme.RowHeight * 3.2f, area.width * ValueFraction);
             float labelWidth = Mathf.Max(Theme.RowHeight * 4f, area.width * LabelFraction);
             float sliderWidth = Mathf.Max(Theme.RowHeight, area.width - labelWidth - valueWidth - buttonWidth);
@@ -761,12 +825,12 @@ namespace Live.GUI
             else
             {
                 DrawSlider(row, sliderRect, rh, local);
-                bool flash = row.Hold || Time.unscaledTime < row.FlashUntil;
+                bool flash = row.Hold || row.Locked || Time.unscaledTime < row.FlashUntil;
                 GD.Text(valueRect, FormatValue(row), GuiStyles.Right,
                     row.ReadOnly ? Theme.TextDim : (flash ? Theme.HoverOn : (row.Dirty ? Theme.Enabled : Theme.Text)));
 
                 // 保持中的行在数值列左缘画一根细绿条：不新增控件，也不用新文案。
-                if (row.Hold)
+                if (row.Hold || row.Locked)
                     GD.Fill(new Rect(valueRect.x, area.y + rh * 0.3f, Mathf.Max(1f, Theme.OutlineWidth * 2f), rh * 0.4f), Theme.HoverOn);
             }
 
@@ -778,8 +842,37 @@ namespace Live.GUI
 
             // 命中判定：buttonRect 与 local 都在「内容组」坐标系内（曾经把 local 再减一次 buttonRect 原点，
             // 结果 area.Contains(local) 永远为假 —— 点「写回」什么都不会发生，这就是用户报的那个 bug）。
-            if (Button(buttonRect, L.K("le_write"), local))
+            // 两个按钮平分原按钮区：左「写回」，右「锁 / 已锁」；只读行在上面已经返回，不显示锁定按钮。
+            float gap = Theme.Padding;
+            float half = Mathf.Max(1f, (buttonRect.width - gap) * 0.5f);
+            Rect writeRect = new Rect(buttonRect.x, buttonRect.y, half, buttonRect.height);
+            Rect lockRect = new Rect(writeRect.xMax + gap, buttonRect.y, Mathf.Max(1f, buttonRect.width - half - gap), buttonRect.height);
+
+            if (Button(writeRect, L.K("le_write"), local))
                 WriteRowWithLog(row, category);
+
+            DrawLockButton(row, lockRect, local, category);
+        }
+
+        /// <summary>
+        /// 「锁 / 已锁」切换按钮。未锁定 → 锁定（立即写回一次并登记）；已锁定 → 解除。
+        /// 已锁定的按钮用绿色边框/文字高亮，悬停时文字换成「解锁」提示再点一下即可解除。
+        /// </summary>
+        private void DrawLockButton(Row row, Rect area, Vector2 local, string category)
+        {
+            bool locked = row.Locked;
+            bool hot = area.Contains(local);
+            Color background = locked
+                ? Theme.WithAlpha(Theme.HoverOn, hot ? 0.3f : 0.16f)
+                : Theme.WithAlpha(hot ? Theme.Accent : Color.black, hot ? 0.55f : 0.45f);
+            Color border = locked ? Theme.HoverOn : (hot ? Theme.Accent : Theme.WithAlpha(Theme.TextDim, 0.6f));
+            GD.Fill(area, background);
+            GD.Border(area, border, Theme.OutlineWidth);
+
+            string label = locked ? (hot ? L.K("le_unlock") : L.K("le_locked")) : L.K("le_lock");
+            GD.Text(area, label, GuiStyles.Center, locked ? Theme.HoverOn : Theme.Text);
+
+            if (Clicked(area, local)) ToggleLock(row, category);
         }
 
         private void DrawBool(Row row, Rect area, float rh, Vector2 local)
@@ -794,7 +887,7 @@ namespace Live.GUI
 
             if (row.ReadOnly) return;
             Rect hit = new Rect(area.x, area.y, area.width, rh);
-            if (!Clicked(hit, local)) return;
+            if (row.Locked || !Clicked(hit, local)) return;   // 已锁定：不允许改待写值，先解锁
             row.PendingBool = !row.PendingBool;
             row.Dirty = true;
             row.Hold = false;
@@ -826,6 +919,7 @@ namespace Live.GUI
         /// <summary>滑条：按下即改待写值，拖动继续；拖动状态记在 _dragRow（跨帧、移出窗口也能拖）。</summary>
         private void HandleSlider(Row row, Rect track, float rh, Vector2 local)
         {
+            if (row.Locked) return;   // 已锁定：滑条只显示锁定值，先解锁才能改
             if (GuiVisible()) return;
             Event e = Event.current;
             if (e == null) return;
@@ -886,25 +980,45 @@ namespace Live.GUI
         /// <summary>工具条在内容组之外绘制：矩形与 mouse 都是屏幕（GUI）坐标，btn 的命中判定才成立。</summary>
         private void DrawToolbar(Rect bar, Vector2 mouse, bool writable)
         {
+            // 6 个按钮：全部治疗 / 满血 / 清空负面 / 重置为默认 / 全部解锁 / 关闭。
+            // 等分按钮区（间距 Theme.Padding），文字由 GD.Text 按按钮宽自适应裁切，不溢出窗口。
+            const int buttonCount = 6;
             float gap = Theme.Padding;
-            float width = Mathf.Max(1f, (bar.width - gap * 4f) / 5f);
+            float width = Mathf.Max(1f, (bar.width - gap * (buttonCount - 1)) / buttonCount);
+            float x = bar.x;
 
             if (writable)
             {
-                if (Button(new Rect(bar.x, bar.y, width, bar.height), L.K("le_heal_all"), mouse)) HealAll();
-                if (Button(new Rect(bar.x + (width + gap), bar.y, width, bar.height), L.K("le_full_health"), mouse)) FullHealth();
-                if (Button(new Rect(bar.x + (width + gap) * 2f, bar.y, width, bar.height), L.K("le_clear_negative"), mouse)) ClearNegative();
-                if (Button(new Rect(bar.x + (width + gap) * 3f, bar.y, width, bar.height), L.K("le_reset_defaults"), mouse)) ResetDefaults();
+                if (Button(new Rect(x, bar.y, width, bar.height), L.K("le_heal_all"), mouse)) HealAll();
+                x += width + gap;
+                if (Button(new Rect(x, bar.y, width, bar.height), L.K("le_full_health"), mouse)) FullHealth();
+                x += width + gap;
+                if (Button(new Rect(x, bar.y, width, bar.height), L.K("le_clear_negative"), mouse)) ClearNegative();
+                x += width + gap;
+                if (Button(new Rect(x, bar.y, width, bar.height), L.K("le_reset_defaults"), mouse)) ResetDefaults();
+                x += width + gap;
             }
             else
             {
-                Dim(new Rect(bar.x, bar.y, width, bar.height), L.K("le_heal_all"));
-                Dim(new Rect(bar.x + (width + gap), bar.y, width, bar.height), L.K("le_full_health"));
-                Dim(new Rect(bar.x + (width + gap) * 2f, bar.y, width, bar.height), L.K("le_clear_negative"));
-                Dim(new Rect(bar.x + (width + gap) * 3f, bar.y, width, bar.height), L.K("le_reset_defaults"));
+                Dim(new Rect(x, bar.y, width, bar.height), L.K("le_heal_all"));
+                x += width + gap;
+                Dim(new Rect(x, bar.y, width, bar.height), L.K("le_full_health"));
+                x += width + gap;
+                Dim(new Rect(x, bar.y, width, bar.height), L.K("le_clear_negative"));
+                x += width + gap;
+                Dim(new Rect(x, bar.y, width, bar.height), L.K("le_reset_defaults"));
+                x += width + gap;
             }
 
-            if (Button(new Rect(bar.x + (width + gap) * 4f, bar.y, width, bar.height), L.K("le_close"), mouse))
+            // 「全部解锁」不随 writable 变灰：未进入游戏 / 死亡时也必须能解掉残留的锁。
+            if (Button(new Rect(x, bar.y, width, bar.height), L.K("le_unlock_all"), mouse))
+            {
+                int unlocked = ReleaseAllLocks();
+                PlayerLog.Info("LifeEditor: [全部解锁] 已解除 " + unlocked + " 个锁定，停止保持");
+            }
+            x += width + gap;
+
+            if (Button(new Rect(x, bar.y, width, bar.height), L.K("le_close"), mouse))
                 Close();
         }
 
@@ -962,7 +1076,27 @@ namespace Live.GUI
             BuildNegative(body);
             BuildSkills(body);
 
+            if (_collapseAllOnOpen)
+            {
+                _collapseAllOnOpen = false;
+                CollapseAll(_sections);
+            }
+
+            RestoreLocks();   // 行实例重建后按 row.Key 恢复锁定（新表里没有的 key 自动解除）
             RefreshValues(true);
+        }
+
+        /// <summary>递归把一组分组（含所有子分组）全部置为收起。</summary>
+        private void CollapseAll(List<Section> sections)
+        {
+            if (sections == null) return;
+            for (int i = 0; i < sections.Count; i++)
+            {
+                Section section = sections[i];
+                if (section == null) continue;
+                _collapsed.Add(section.Key);
+                CollapseAll(section.Children);
+            }
         }
 
         private void BuildTorso(Body body)
@@ -974,46 +1108,106 @@ namespace Live.GUI
             if (table == null)
             {
                 WarnOnce("torso.table", L.K("le_torso_unavailable") + "：" + error);
-                return;
             }
-
-            for (int i = 0; i < table.Length; i++)
+            else
             {
-                BodyFieldRow declared = table[i];
-                if (declared == null) continue;
-
-                FieldInfo field = declared.Resolve();
-                if (field == null)
+                for (int i = 0; i < table.Length; i++)
                 {
-                    WarnOnce("torso." + declared.Name, "Body::" + declared.Name + " 不存在，已跳过（游戏改名？）");
-                    continue;
-                }
+                    BodyFieldRow declared = table[i];
+                    if (declared == null) continue;
 
-                if (field.FieldType != declared.ExpectedType)
-                {
-                    WarnOnce("torso.type." + declared.Name, "Body::" + declared.Name + " 类型不符：表里是 " +
-                        declared.ExpectedType.Name + "，实际是 " + field.FieldType.Name + "，已跳过");
-                    continue;
-                }
+                    FieldInfo field = declared.Resolve();
+                    if (field == null)
+                    {
+                        WarnOnce("torso." + declared.Name, "Body::" + declared.Name + " 不存在，已跳过（游戏改名？）");
+                        continue;
+                    }
 
-                Spec spec = SpecFor(declared.Name);
-                Row row = Field(body, typeof(Body), declared.Name, "body.", spec.LabelKey,
-                    spec.Min, spec.Max, spec.Decimals, spec.Suffix, false, spec.Default);
-                if (row == null) continue;
+                    if (field.FieldType != declared.ExpectedType)
+                    {
+                        WarnOnce("torso.type." + declared.Name, "Body::" + declared.Name + " 类型不符：表里是 " +
+                            declared.ExpectedType.Name + "，实际是 " + field.FieldType.Name + "，已跳过");
+                        continue;
+                    }
 
-                row.OnlyWhenAlive = declared.OnlyWhenAlive;
-                if (declared.Kind == BodyFieldKind.Boolean)
-                {
-                    row.IsBool = true;
-                    row.DefaultBool = (bool)declared.TargetValue;
-                }
-                else
-                {
-                    row.DefaultFloat = Convert.ToSingle(declared.TargetValue, CultureInfo.InvariantCulture);
-                }
+                    Spec spec = SpecFor(declared.Name);
+                    Row row = Field(body, typeof(Body), declared.Name, "body.", spec.LabelKey,
+                        spec.Min, spec.Max, spec.Decimals, spec.Suffix, false, spec.Default);
+                    if (row == null) continue;
 
-                AddRow(section, row);
+                    row.OnlyWhenAlive = declared.OnlyWhenAlive;
+                    if (declared.Kind == BodyFieldKind.Boolean)
+                    {
+                        row.IsBool = true;
+                        row.DefaultBool = (bool)declared.TargetValue;
+                    }
+                    else
+                    {
+                        row.DefaultFloat = Convert.ToSingle(declared.TargetValue, CultureInfo.InvariantCulture);
+                    }
+
+                    AddRow(section, row);
+                }
             }
+
+            // 未植入芯片不是 Body 字段（与躯干 21 项同组显示）：读 WorldGeneration.world.unchippedMode，
+            // 写 WorldGeneration.world.SetUnchipped(bool)，同样支持「写回」与锁定（见 UnchippedRow）。
+            AddRow(section, UnchippedRow());
+        }
+
+        /// <summary>
+        /// 「未植入芯片」行。AsmScan 复核当前 Assembly-CSharp.dll：
+        ///   · WorldGeneration.world 是 public static 字段；unchippedMode 是 public bool；
+        ///   · SetUnchipped(bool) 的 IL 先 stfld unchippedMode（IL_0002），随后无条件访问 PlayerCamera.main（IL_0007）；
+        ///     非芯片模式还会调 PlayerCamera.main.LOSHole.GetComponent&lt;VisionMask&gt;().ClearMask()（IL_001a-0029）；
+        ///     WoundView.view 为空时它自己跳过 ToggleMode（IL_002f brfalse）。
+        /// 因此：world 为空读返回 false、写抛异常交给 WriteRow 统一记日志；PlayerCamera.main 为空（主菜单/过场）时
+        /// 不调 SetUnchipped（必 NRE），改为直接写 unchippedMode（等价于 SetUnchipped 的第一步）；
+        /// 其余情况调 SetUnchipped，UI 同步失败只记一次日志并确保字段值仍为新值。
+        /// </summary>
+        private static Row UnchippedRow()
+        {
+            Row row = new Row
+            {
+                Key = "world.unchipped",
+                FieldName = "unchippedMode",
+                LabelKey = "le_unchipped",
+                IsBool = true,
+                DefaultBool = false
+            };
+
+            row.ReadBool = () =>
+            {
+                WorldGeneration world = WorldGeneration.world;
+                return world != null && world.unchippedMode;
+            };
+
+            row.WriteBool = value =>
+            {
+                WorldGeneration world = WorldGeneration.world;
+                if (world == null) throw new InvalidOperationException("WorldGeneration.world 为空，无法写入 unchippedMode");
+
+                if (PlayerCamera.main == null)
+                {
+                    // SetUnchipped 的 IL_0007 无条件解引用 PlayerCamera.main；为空时直接写字段，避免 NRE 且效果一致。
+                    world.unchippedMode = value;
+                    return;
+                }
+
+                try
+                {
+                    // SetUnchipped 内部已判空 WoundView.view（IL_002f）；WoundView.view 为空时它会跳过 ToggleMode。
+                    world.SetUnchipped(value);
+                }
+                catch (Exception exception)
+                {
+                    // 字段赋值是 SetUnchipped 的第一条指令，后面的 UI 同步失败不回滚字段值。
+                    PlayerLog.Once("LifeEditor.unchipped", exception);
+                    world.unchippedMode = value;
+                }
+            };
+
+            return row;
         }
 
         private void BuildOrgans(Body body, Limb[] limbs)
@@ -1183,9 +1377,9 @@ namespace Live.GUI
             try { row.Read(); }
             catch (Exception exception) { PlayerLog.Once("LifeEditor.read." + row.Key, exception); }
 
-            // 每个分组第一次出现时决定默认展开/折叠：只有肢体子分组默认收起。
+            // 每个分组第一次出现时决定默认展开/折叠：一律默认收起（打开窗口时所有分组都收着，点标题再展开）。
             if (!_knownSections.Add(section.Key)) return;
-            if (section.Key.StartsWith("limb.", StringComparison.Ordinal)) _collapsed.Add(section.Key);
+            _collapsed.Add(section.Key);
         }
 
         private static string LimbTitle(Limb limb, int index)
@@ -1386,7 +1580,7 @@ namespace Live.GUI
             for (int i = 0; i < _allRows.Count; i++)
             {
                 Row row = _allRows[i];
-                if (row == null || row.ReadOnly || !row.Hold) continue;
+                if (row == null || row.ReadOnly || !row.Hold || row.Locked) continue;   // 锁定行由 EnforceLocks 保持
 
                 try
                 {
@@ -1421,6 +1615,175 @@ namespace Live.GUI
                 Row row = _allRows[i];
                 if (row != null) row.Hold = false;
             }
+        }
+
+        // ───────────────────────────── 锁定（跨窗口）─────────────────────────────
+
+        /// <summary>
+        /// 每帧保持锁定行（由 LifeEditor 模块的 OnUpdate 调用 —— 窗口关闭时不画 OnGUI，不能靠 Draw）。
+        /// 只在游戏内且玩家存活时写（沿用 InGameNow / PlayerAlive 的 SafeBody 判据）；先读后写、一致就不写。
+        /// 换局/读档导致 body 换了实例时先 EnsureRows 重建行，锁按 row.Key 恢复；
+        /// 单行读/写抛异常（对象销毁、字段消失）→ 自动解除该锁；异常一律不冒泡到 ModuleManager
+        /// （OnUpdate 抛一次异常会把整个模块判故障关掉）。
+        /// </summary>
+        internal void EnforceLocks()
+        {
+            if (_locks.Count == 0) return;
+
+            try
+            {
+                Body body = SafeBody();
+                if (body == null || !body.alive) return;   // 与 InGameNow()/PlayerAlive() 同一判据
+
+                EnsureRows();
+
+                for (int i = 0; i < _allRows.Count; i++)
+                {
+                    Row row = _allRows[i];
+                    if (row == null || row.ReadOnly || !row.Locked) continue;
+
+                    try
+                    {
+                        if (row.IsBool)
+                        {
+                            if (row.ReadBool == null || row.WriteBool == null) continue;
+                            if (row.ReadBool() == row.LockBool) continue;
+                            row.WriteBool(row.LockBool);
+                            row.LiveBool = row.LockBool;
+                            // 与 ApplyHolds 同一处写后处理（bothEyesGone → eyeGone）
+                            EnsureEyesPair(body, row, row.LockBool);
+                        }
+                        else
+                        {
+                            if (row.ReadFloat == null || row.WriteFloat == null) continue;
+                            if (Math.Abs(row.ReadFloat() - row.LockFloat) < 1e-3f) continue;
+                            row.WriteFloat(row.LockFloat);
+                            row.Live = row.LockFloat;
+                        }
+                    }
+                    catch (Exception exception)
+                    {
+                        UnlockRow(row);   // 字段消失/对象销毁：自动解除，别再每帧抛异常
+                        PlayerLog.Once("LifeEditor.lock." + row.Key, exception);
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                PlayerLog.Once("LifeEditor.lock.enforce", exception);
+            }
+        }
+
+        /// <summary>锁定/解锁一行。锁定 = 把当前 Pending 立即写回一次并记住；写入失败（死亡/无写入器）不创建锁。</summary>
+        private void ToggleLock(Row row, string category)
+        {
+            if (row == null || row.ReadOnly) return;
+
+            if (row.Locked)
+            {
+                string old = row.IsBool ? (row.LockBool ? "true" : "false") : Format(row, row.LockFloat);
+                UnlockRow(row);
+                PlayerLog.Info("LifeEditor: [" + category + "] 解除锁定 " + row.Key + "（原锁定值 " + old + "）；立即停止保持");
+                return;
+            }
+
+            Op op = new Op();
+            // 锁住的值 = 锁定那一刻该行的待写值（与 WriteRow 使用同一套钳制/取整，bool 就是 PendingBool）。
+            float lockedFloat = row.IsBool ? 0f : ClampValue(row, row.Pending, op);
+            bool lockedBool = row.IsBool && row.PendingBool;
+            if (row.IsBool) row.PendingBool = lockedBool;
+            else row.Pending = lockedFloat;   // 已钳制/取整：WriteRow 再钳制时是一次 no-op，计数不重复
+
+            bool ok = WriteRow(row, op);
+            if (!ok)
+            {
+                PlayerLog.Info("LifeEditor: [" + category + "] 锁定 " + row.Key + " 失败：写回未落地，未创建锁定");
+                return;
+            }
+
+            row.LockFloat = lockedFloat;
+            row.LockBool = lockedBool;
+            row.Locked = true;
+            // WriteRow 回读后会把 Pending 改成游戏回读值；锁定行的界面待写值以锁定值为准（Row.Read 同样如此）。
+            if (row.IsBool) row.PendingBool = row.LockBool;
+            else row.Pending = row.LockFloat;
+            row.Hold = false;   // 锁优先于窗口内的「写回保持」：避免两套保持每帧互写
+            if (string.Equals(_dragRow, row.Key, StringComparison.Ordinal))
+            {
+                _dragRow = null;
+                _dragStartFrame = -1;
+            }
+            _locks[row.Key] = new LockState { IsBool = row.IsBool, Float = row.LockFloat, Bool = row.LockBool };
+
+            string locked = row.IsBool ? (row.LockBool ? "true" : "false") : Format(row, row.LockFloat);
+            PlayerLog.Info("LifeEditor: [" + category + "] 锁定 " + row.Key + " = " + locked +
+                "（关闭窗口后仍由模块 OnUpdate 每帧保持，直到解除锁定或关闭模块）");
+        }
+
+        private void UnlockRow(Row row)
+        {
+            if (row == null) return;
+            row.Locked = false;
+            _locks.Remove(row.Key);
+        }
+
+        /// <summary>解除全部锁定（工具条「全部解锁」/ 模块 OnDisable）。返回解除的锁定数量；只清锁定，不动 Hold。</summary>
+        internal int ReleaseAllLocks()
+        {
+            int count = _locks.Count;
+            _locks.Clear();
+            for (int i = 0; i < _allRows.Count; i++)
+            {
+                Row row = _allRows[i];
+                if (row != null) row.Locked = false;
+            }
+            return count;
+        }
+
+        /// <summary>
+        /// EnsureRows 重建行之后按 row.Key 恢复锁定（关闭/重开窗口、换局、读档都会重建 Row 实例）。
+        /// 新表里没有的 key（行消失/字段被移除）自动解除；行类型变了也解除。
+        /// </summary>
+        private void RestoreLocks()
+        {
+            if (_locks.Count == 0) return;
+
+            for (int i = 0; i < _allRows.Count; i++)
+            {
+                Row row = _allRows[i];
+                if (row == null || row.ReadOnly) continue;
+
+                LockState state;
+                if (!_locks.TryGetValue(row.Key, out state)) continue;
+                if (state.IsBool != row.IsBool)
+                {
+                    _locks.Remove(row.Key);
+                    continue;
+                }
+
+                row.Locked = true;
+                row.LockFloat = state.Float;
+                row.LockBool = state.Bool;
+                row.Dirty = false;
+                if (row.IsBool) row.PendingBool = state.Bool;
+                else row.Pending = state.Float;
+            }
+
+            _staleLocks.Clear();
+            foreach (KeyValuePair<string, LockState> pair in _locks)
+            {
+                Row row;
+                if (!_rowsByKey.TryGetValue(pair.Key, out row) || row == null || row.ReadOnly) _staleLocks.Add(pair.Key);
+            }
+            for (int i = 0; i < _staleLocks.Count; i++)
+            {
+                Row row;
+                _rowsByKey.TryGetValue(_staleLocks[i], out row);
+                if (row != null) row.Locked = false;
+                _locks.Remove(_staleLocks[i]);
+                PlayerLog.Info("LifeEditor: 行 " + _staleLocks[i] + " 已消失，自动解除锁定");
+            }
+            _staleLocks.Clear();
         }
 
         private void RefreshValues(bool force)
@@ -1478,14 +1841,16 @@ namespace Live.GUI
 
             if (ok)
             {
-                row.Hold = true;
+                // 锁定行由 EnforceLocks 跨窗口保持；窗口内的 Hold 不叠加，避免两套保持互写。
+                row.Hold = !row.Locked;
                 row.HoldFloat = row.Pending;
                 row.HoldBool = row.PendingBool;
             }
 
             PlayerLog.Info("LifeEditor: [" + category + "] 写回 " + row.Key + " = " + value +
                 "（写入 " + op.Written + " 项，钳制 " + op.Clamped + " 项，跳过 " + op.Skipped + " 项）" +
-                (ok ? "；窗口打开期间保持该值（关闭窗口 / 重置为默认 / 工具条动作解除）" : "；写入未落地，详见上面的诊断行"));
+                (ok ? (row.Locked ? "；该行已锁定，由锁定持续保持" : "；窗口打开期间保持该值（关闭窗口 / 重置为默认 / 工具条动作解除）")
+                    : "；写入未落地，详见上面的诊断行"));
         }
 
         /// <summary>真正落地一行；返回是否写入成功。所有失败都只记一次、从不抛给调用方。</summary>
@@ -1777,7 +2142,7 @@ namespace Live.GUI
             for (int i = 0; i < _allRows.Count; i++)
             {
                 Row row = _allRows[i];
-                if (row == null || row.ReadOnly) continue;
+                if (row == null || row.ReadOnly || row.Locked) continue;   // 锁定行保持锁定值，不重置待写值
 
                 if (row.IsBool)
                 {

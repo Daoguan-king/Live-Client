@@ -44,6 +44,16 @@ namespace Live.GUI
             UGUI.color = prev;
         }
 
+        /// <summary>画一张贴图（等比缩放由调用方算好矩形后 StretchToFill 进去）；颜色走 GUI.color 染色。</summary>
+        internal static void Texture(Rect r, Texture tex, Color c)
+        {
+            if (tex == null || r.width <= 0f || r.height <= 0f || c.a <= 0f) return;
+            Color prev = UGUI.color;
+            UGUI.color = c;
+            try { UGUI.DrawTexture(r, tex, ScaleMode.StretchToFill, true); }
+            finally { UGUI.color = prev; }
+        }
+
         /// <summary>四边描边（Wurst 的窗口 1px 强调色边框）。</summary>
         internal static void Border(Rect r, Color c, float w)
         {

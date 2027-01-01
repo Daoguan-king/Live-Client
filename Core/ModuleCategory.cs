@@ -24,11 +24,12 @@ namespace Live.Core
         public static readonly ModuleCategory Render   = new ModuleCategory("Render",   "视觉", 4);
         public static readonly ModuleCategory World    = new ModuleCategory("World",    "世界", 5);
         public static readonly ModuleCategory Misc     = new ModuleCategory("Misc",     "杂项", 6);
-        public static readonly ModuleCategory Custom   = new ModuleCategory("Custom",   "宏", 7);
+        public static readonly ModuleCategory Fun      = new ModuleCategory("Fun",      "好玩", 7);
+        public static readonly ModuleCategory Custom   = new ModuleCategory("Custom",   "宏", 8);
 
         public static readonly IReadOnlyList<ModuleCategory> All = new[]
         {
-            Combat, Player, Medical, Movement, Render, World, Misc, Custom
+            Combat, Player, Medical, Movement, Render, World, Misc, Fun, Custom
         };
 
         public override string ToString() => Id;

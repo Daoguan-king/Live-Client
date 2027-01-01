@@ -55,6 +55,10 @@
       <HintPath>$(GameFolder)\CasualtiesUnknown_Data\Managed\UnityEngine.TextRenderingModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="UnityEngine.ImageConversionModule">
+      <HintPath>$(GameFolder)\CasualtiesUnknown_Data\Managed\UnityEngine.ImageConversionModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="Assembly-CSharp">
       <HintPath>$(GameFolder)\CasualtiesUnknown_Data\Managed\Assembly-CSharp.dll</HintPath>
       <Private>false</Private>
@@ -66,6 +70,9 @@
   <ItemGroup>
     <EmbeddedResource Include="Lang\zh-CN.json" LogicalName="Live.Lang.zh-CN.json" />
     <EmbeddedResource Include="Lang\en.json" LogicalName="Live.Lang.en.json" />
+    <!-- 人生修改器人体图剪影：与存档修改器（SaveEditor）同一张图——游戏 sharedassets1 里解包的 Texture2D experimentBody（228×228）。
+         只内嵌这一张 2.8KB 的 PNG，运行时由 BodyArt 读清单资源流 → Texture2D.LoadImage。 -->
+    <EmbeddedResource Include="Assets\experimentBody.png" LogicalName="Live.Assets.experimentBody.png" />
   </ItemGroup>
 
   <Target Name="DeployPlugin" AfterTargets="Build" Condition="'$(Deploy)' == 'true'">

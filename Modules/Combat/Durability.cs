@@ -1,44 +1,42 @@
 using System;
 using System.Collections.Generic;
-using HarmonyLib;
 using Live.Core;
+using Live.Modules.Player;
+using Live.Modules.World;
+using Live.Utils;
 using UnityEngine;
 
 namespace Live.Modules.Combat
 {
     /// <summary>
-    /// 不掉耐久。AsmScan 复核出的、玩家自己使用 / 受击导致的耐久写入点只有两个是直接改字段的：
-    /// GunScript::Fire IL_00c0–0xd9（it.condition -= conditionLossPerShot * 0.01）与
-    /// Limb::DamageWearables（item.condition -= conditionLoss * wearableHitDurabilityLossMultiplier）。
-    /// 这两条在 prepatch 里存下旧值、在 finalizer 里写回，等于把损失归零；
-    /// 时间老化（Item::HandleDecay 的 condition -= rotSpeed * rate * deltaTime * 0.01）单独由
-    /// 「也保护背包内物品」控制，默认开。
-    /// 明确不动：Damageable::Damage（建筑/结构物）、BatteryItem::DrainCharge 与 WaterContainerItem::UpdateCondition
-    /// （后两者的 condition 语义是电量/水量，压住会破坏玩法）。
+    /// 耐久修补（一次性）。内部标识仍是 "Durability"（ConfigStore 的段名是 "Module." + Name，见 Live/Core/ConfigStore.cs），
+    /// 改名会丢旧配置里的开关状态；只有显示名/描述走 L.K("durability") / L.K("tooltip_durability")。
+    /// 归类是「世界」（ModuleCategory.World），旧的 Harmony 拦耐久补丁（开火 / 受击 / 老化）已全部移除。
     ///
-    /// 自恢复例外（本模块曾经锁死冰敷袋的原因）：HandleDecay 只写一次 condition，
-    /// 公式在 IL_0130-0151（condition -= Stats.rotSpeed * rate * deltaTime * 0.01，末尾 IL_0156-0162 Clamp01）。
-    /// rotSpeed 是 ItemInfo 的公开字段，负数就代表「条件随时间上涨」：冰敷袋 icepack 在
-    /// Item::SetupItems IL_2540 定义、IL_2579 写 rotSpeed = -0.9；同类还有 chestdrain IL_24e7（-0.4）、
-    /// spacedrain IL_260c（-0.52）。冰敷袋每用一次掉 0.5（Item/<>c::<SetupItems>b__43_73 IL_000f-001a），
-    /// 而它没有别的 condition 写入点、destroyAtZeroCondition = false（IL_2568-2569）——用空之后唯一的回血
-    /// 途径就是这条负 rotSpeed，被压住就永久停在 0。
-    /// 所以「保护背包」只压 rotSpeed &gt; 0 的腐坏，不压 rotSpeed &lt; 0 的自恢复——
-    /// 拦的是耐久下降，不是游戏侧的回补。
+    /// 触发条件（同 Immortal 的一次性模式）：OnEnable 置 pending → 之后第一帧拿到「活着的玩家身体」时执行一次 →
+    ///   立刻通过 ModuleManager.SetEnabled(this, false) 自关并弹提示；玩家未生成或已死亡时一个物品都不写，
+    ///   模块保持待命（状态不变、不自关），换成活着的玩家身体后的第一帧照常修补。
+    ///
+    /// 物品范围取证（AsmScan il Body::GetAllItemsThorough，当前程序集）：
+    ///   · IL_0000-0085：按 slots.Length 逐个 Body::GetItem(i)，有 Container 的再把其 transform 直接子物体上的 Item 加入；
+    ///   · IL_0085-0116：遍历 Body::GetAllWearables()（GetAllWearables IL_0000-0074：扫 limbs 的 transform 直接子物体，
+    ///     ItemInfo.wearable 为真即穿戴物），每个穿戴物也加入并展开其 Container 的直接子物体。
+    ///   所以它已覆盖「背包槽 + 槽内容器子物 + 穿戴物 + 穿戴物内容器子物」，但每个容器只展开直接子物体一层；
+    ///   这里再用队列沿 Container 递归补齐嵌套容器里的物品，并用 HashSet 去重。
+    ///
+    /// 只写耐久：对 condition < 1 的物品调用游戏自己的 item.SetCondition(1f)，不碰弹匣 / 电量 / 水量，
+    /// 也不扫描或修改任何建筑 / 世界地面物品（只从玩家 body 的物品集合出发）。
     /// </summary>
     public sealed class Durability : ModuleBase
     {
-        internal static bool Active;
+        private bool _pending;
+        private bool _noted;
+        private int _failures;
+        private float _nextAttempt;
 
-        /// <summary>「也保护背包内物品」：背包 / 穿戴 / 容器里的玩家物品不再随时间老化腐坏。</summary>
-        internal static bool ProtectContainer = true;
-
-        private readonly BoolSetting _container;
-
-        public Durability()
-        {
-            _container = Add(new BoolSetting("container", L.K("durability_also_protect_inventory_items_aging_rot"), true));
-        }
+        /// <summary>失败后的退避步长（秒），退避序列 1s / 2s / 3s，同 Immortal。</summary>
+        private const float RetryStepSeconds = 1f;
+        private const int MaxConsecutiveFailures = 3;
 
         public override string Name => "Durability";
 
@@ -46,170 +44,167 @@ namespace Live.Modules.Combat
 
         public override string Description => L.K("tooltip_durability");
 
-        public override ModuleCategory Category => ModuleCategory.Combat;
+        public override ModuleCategory Category => ModuleCategory.World;
 
         public override void OnEnable()
         {
-            Active = true;
-            ProtectContainer = _container.Value;
-            DurabilityItems.Reset();
-        }
-
-        public override void OnDisable()
-        {
-            Active = false;
-            DurabilityItems.Reset();
+            _pending = true;
+            _noted = false;
+            _failures = 0;
+            _nextAttempt = 0f;
+            Apply();
         }
 
         public override void OnUpdate()
         {
-            ProtectContainer = _container.Value;
-            if (Active && ProtectContainer) DurabilityItems.Refresh();
-        }
-    }
-
-    /// <summary>
-    /// 玩家身上物品集合（背包槽、槽内容器子物、穿戴物及其容器），0.5 秒重建一次。
-    /// Item::HandleDecay 每帧对世界上所有物品各调一次，所以这里只做 HashSet 查表。
-    /// </summary>
-    internal static class DurabilityItems
-    {
-        private const float RefreshInterval = 0.5f;
-
-        private static readonly HashSet<Item> Owned = new HashSet<Item>();
-        private static float _next;
-
-        internal static void Reset()
-        {
-            Owned.Clear();
-            _next = 0f;
+            if (!_pending) return;
+            if (Time.unscaledTime < _nextAttempt) return;
+            Apply();
         }
 
-        internal static void Refresh()
+        public override void OnDisable()
         {
-            if (Time.time < _next) return;
-            _next = Time.time + RefreshInterval;
-            Owned.Clear();
+            _pending = false;
+        }
 
-            PlayerCamera cam = PlayerCamera.main;
-            Body body = cam != null ? cam.body : null;
-            if (body == null) return;
+        private void Apply()
+        {
+            Body body = PlayerUtil.PlayerBody;
+            if (body == null || !PlayerUtil.IsPlayer(body))
+            {
+                // 还没进游戏：保持待命，等玩家身体出现后的第一帧修补。
+                Note("Durability: 玩家身体尚未出现，进入游戏后立即修补耐久");
+                return;
+            }
+
+            if (!body.alive)
+            {
+                // 死亡：一个物品都不写，也不累计失败、不自关；换到活着的玩家身体（新开一局/读档）后的第一帧照常修补。
+                Note("Durability: 玩家已死亡，跳过本次耐久修补");
+                return;
+            }
+
+            int total;
+            int repaired;
+            int failed;
+            try
+            {
+                RepairAll(body, out total, out repaired, out failed);
+            }
+            catch (Exception e)
+            {
+                // 同 Immortal：1s/2s/3s 线性退避；连续 3 次失败放弃本次并记录，然后自关。
+                _failures++;
+                if (_failures >= MaxConsecutiveFailures)
+                {
+                    _pending = false;
+                    WorldLog.Once("Durability.Repair", e);
+                    DisableSelf();
+                }
+                else
+                {
+                    float delay = RetryStepSeconds * _failures;
+                    _nextAttempt = Time.unscaledTime + delay;
+                    WorldLog.Info("Durability: 修补第 " + _failures + " 次失败，" + delay + " 秒后重试: " + e.Message);
+                }
+                return;
+            }
+
+            _failures = 0;
+            _pending = false;
+            string note = L.K("durability_repaired") + " (" + repaired + "/" + total + ")";
+            if (failed > 0)
+                note += L.T("（" + failed + " 件写入失败，详见日志）", " (" + failed + " failed, see log)");
+            Notifications.Show(note, failed == 0);
+            WorldLog.Info("Durability: 身上物品共 " + total + " 件，本次修补 " + repaired + " 件"
+                + (failed == 0 ? "" : "，失败 " + failed + " 件"));
+            DisableSelf();
+        }
+
+        /// <summary>
+        /// 收集并修补玩家身上全部物品。起点是 body.GetAllItemsThorough()（当前程序集 IL 已含 slots、
+        /// slots 内容器直接子物、GetAllWearables() 的穿戴物与穿戴物内容器直接子物，见类注释）；
+        /// 再沿 Container 递归展开嵌套容器。逐物品 try/catch：单件异常只跳过该件并计入 failed，
+        /// 已满（condition >= 1）的不重复调用 SetCondition。只写 condition，不动其他任何属性。
+        /// </summary>
+        private static void RepairAll(Body body, out int total, out int repaired, out int failed)
+        {
+            total = 0;
+            repaired = 0;
+            failed = 0;
+
+            HashSet<Item> seen = new HashSet<Item>();
+            Queue<Item> queue = new Queue<Item>();
 
             List<Item> items = body.GetAllItemsThorough();
-            if (items == null) return;
-            for (int i = 0; i < items.Count; i++)
+            if (items != null)
             {
-                Item item = items[i];
-                if (item != null) Owned.Add(item);
+                for (int i = 0; i < items.Count; i++)
+                {
+                    if (items[i] != null) queue.Enqueue(items[i]);
+                }
+            }
+
+            while (queue.Count > 0)
+            {
+                Item item = queue.Dequeue();
+                if (item == null || !seen.Add(item)) continue;
+                total++;
+
+                try
+                {
+                    if (item.condition < 1f)
+                    {
+                        item.SetCondition(1f);
+                        repaired++;
+                    }
+                }
+                catch (Exception e)
+                {
+                    failed++;
+                    WorldLog.Once("Durability.SetCondition." + item.GetInstanceID(), e);
+                }
+
+                // GetAllItemsThorough 只展开一层容器；嵌套容器里的物品在这里补齐。
+                try
+                {
+                    Container container = item.GetComponent<Container>();
+                    if (container == null) continue;
+                    Transform t = container.transform;
+                    for (int i = 0; i < t.childCount; i++)
+                    {
+                        Item child = t.GetChild(i).GetComponent<Item>();
+                        if (child != null) queue.Enqueue(child);
+                    }
+                }
+                catch (Exception e)
+                {
+                    WorldLog.Once("Durability.Container." + item.GetInstanceID(), e);
+                }
             }
         }
 
-        internal static bool Owns(Item item) => item != null && Owned.Contains(item);
-    }
-
-    /// <summary>开枪磨损：GunScript::Fire 里唯一的 condition 写入点是 conditionLossPerShot，打前存、打后写回。</summary>
-    [HarmonyPatch(typeof(GunScript), "Fire")]
-    internal static class DurabilityGunPatch
-    {
-        private struct Saved
+        /// <summary>自关走 Manager（StateChanged 才能通知 GUI/配置）；拿不到 Manager 时才退回直接 SetEnabled。</summary>
+        private void DisableSelf()
         {
-            public Item Gun;
-            public float Condition;
-        }
-
-        [HarmonyPrefix]
-        private static void Prefix(GunScript __instance, out Saved __state)
-        {
-            __state = new Saved();
-            if (!Durability.Active || __instance == null) return;
             try
             {
-                Item gun = __instance.GetComponent<Item>();
-                if (gun == null) return;
-
-                PlayerCamera cam = PlayerCamera.main;
-                Body body = cam != null ? cam.body : null;
-                if (body == null) return;
-                if (body.GetItem(body.handSlot) != gun) return;
-
-                __state.Gun = gun;
-                __state.Condition = gun.condition;
+                ModuleManager manager = LivePlugin.Instance != null ? LivePlugin.Instance.Modules : null;
+                if (manager != null) manager.SetEnabled(this, false);
+                else SetEnabled(false);
             }
             catch (Exception e)
             {
-                __state = new Saved();
-                CombatLog.Once("Durability.FirePrefix", e);
+                WorldLog.Once("Durability.Disable", e);
             }
         }
 
-        [HarmonyFinalizer]
-        private static void Finalizer(Saved __state)
+        /// <summary>待命原因只记一次（OnUpdate 每帧都会走到这里）。</summary>
+        private void Note(string message)
         {
-            if (__state.Gun == null) return;
-            try
-            {
-                // 只回填被扣掉的部分：万一 Fire 期间游戏侧把耐久加回去了（自恢复/修复），
-                // 无条件覆盖会把这份回补也一起抹掉。
-                if (__state.Gun.condition < __state.Condition) __state.Gun.condition = __state.Condition;
-            }
-            catch (Exception e)
-            {
-                CombatLog.Once("Durability.FireFinalizer", e);
-            }
-        }
-    }
-
-    /// <summary>受击磨损：Limb::DamageWearables 只服务本肢体的装备，玩家自己的肢体直接跳过。</summary>
-    [HarmonyPatch(typeof(Limb), "DamageWearables")]
-    internal static class DurabilityWearablesPatch
-    {
-        [HarmonyPrefix]
-        private static bool Prefix(Limb __instance)
-        {
-            if (!Durability.Active || __instance == null) return true;
-            try
-            {
-                PlayerCamera cam = PlayerCamera.main;
-                Body player = cam != null ? cam.body : null;
-                Body limbBody = __instance.body;
-                if (player == null || limbBody == null) return true;
-                return limbBody != player;
-            }
-            catch (Exception e)
-            {
-                CombatLog.Once("Durability.WearablesPrefix", e);
-                return true;
-            }
-        }
-    }
-
-    /// <summary>
-    /// 时间老化：Item::HandleDecay 的 condition -= rotSpeed * rate * deltaTime * 0.01。
-    /// Stats.decayInfo 位 16 的那一支走 BatteryItem::DrainCharge（电量语义），保留不动。
-    /// </summary>
-    [HarmonyPatch(typeof(Item), "HandleDecay")]
-    internal static class DurabilityDecayPatch
-    {
-        [HarmonyPrefix]
-        private static bool Prefix(Item __instance)
-        {
-            if (!Durability.Active || !Durability.ProtectContainer || __instance == null) return true;
-            try
-            {
-                ItemInfo stats = __instance.Stats;
-                if (stats == null) return !DurabilityItems.Owns(__instance);
-                // 电量语义走 BatteryItem::DrainCharge，与耐久无关，原样放行。
-                if ((stats.decayInfo & 16) != 0) return true;
-                // 负 rotSpeed = 游戏侧自恢复（冰敷袋 -0.9 / 胸引流 -0.4 / 太空引流 -0.52），
-                // 压住它这些物品就永远回不到满耐久。
-                if (stats.rotSpeed < 0f) return true;
-                return !DurabilityItems.Owns(__instance);
-            }
-            catch (Exception e)
-            {
-                CombatLog.Once("Durability.DecayPrefix", e);
-                return true;
-            }
+            if (_noted) return;
+            _noted = true;
+            WorldLog.Info(message);
         }
     }
 }

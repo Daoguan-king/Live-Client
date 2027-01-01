@@ -1,6 +1,6 @@
-# Live — Casualties Unknown mod menu (v1.4.2)
+# Live — Casualties Unknown mod menu (v1.5.0)
 
-> A BepInEx 5 plugin for **Casualties Unknown**: 80 modules in 8 categories, a Wurst-style ClickGUI
+> A BepInEx 5 plugin for **Casualties Unknown**: 87 modules in 9 categories, a Wurst-style ClickGUI
 > (open with `R-SHIFT`), full English / 简体中文 UI, and a live status HUD.
 
 ## Requirements
@@ -21,14 +21,31 @@ Config lives in `BepInEx/config/com.live.casualties.cfg`; language tables can be
 
 | Category | Count | Highlights |
 |---|---:|---|
-| Combat | 12 | Aim Assist (real muzzle, wall/limb filtering, aim offset), Auto Fire-ish helpers, No Recoil, No Jam, Infinite Ammo, Melee Range/Speed, Kill Aura, Auto Break, No Durability Loss |
-| Player | 15 | Panacea (heals 21 body fields, optional limb reattach), Bandage/Bone/Amputate/Shard Master, Keep Temperature/Mood, Auto Eat & Drink, No Ragdoll, Reach, Shake Off Water, Ninja, Conjure, Life Editor |
-| Medical | 7 | Panacea, Bandage Master, Amputate Master, Bone Master, Shard Master, Radiation Shield, Anti-Disturb |
+| Combat | 12 | Aim Assist (real muzzle, wall/limb filtering, aim offset), Auto Fire-ish helpers, No Recoil, No Jam, Infinite Ammo, Melee Range/Speed, Kill Aura, Auto Break, Finger Blast (hotkey, blast radius 1–40, explodes at the cursor) |
+| Player | 17 | Panacea (heals 21 body fields, optional limb reattach), Bandage/Bone/Amputate/Shard Master, Keep Temperature/Mood, Auto Eat & Drink, No Ragdoll, Reach, Shake Off Water, Ninja, Conjure, Life Editor (per-row value locks, Unchipped row, body silhouette), Character Swap (Experiment / Milky / Dune, applies on the next layer), Water Breathing |
+| Medical | 8 | Panacea, Bandage Master, Amputate Master, Bone Master, Shard Master, Radiation Shield, Anti-Disturb, Drug Effects (timed-effect window + always-on-top HUD, custom timers, drugs and liquids) |
 | Movement | 12 | Flight, No Clip, Speed, Jump Height, Air Jump, Anti Gravity, Blink, Jesus, No Fall Damage, No Slippery, Cargo Walk, Climb Speed |
-| Render | 13 | ESP (items/creatures/traps/containers/crystals + trap cooldown), Radar, Trajectories, Kill Sense (trap reach visualisation), All-Seeing Eye, Night Vision, Freecam, Status HUD (24 rows), Injection Dose HUD, Lock Highlight, Field of View, Explosive Timer, Anti Effects |
-| World | 13 | Pathfinder (Baritone-style A* with a quick-nav panel and `#` commands), Big Cleanup, Item/Creature Spawner panel, Save Editor (main menu only), Skip Layer, Force Save, One-Key Detonate, Instant Lockpick, Auto Pickup, Master Bargainer, Super Miner, Ignore Placement Range |
+| Render | 13 | ESP (items/creatures/traps/containers/crystals + trap cooldown), Radar, Trajectories, Kill Sense (trap reach visualisation), All-Seeing Eye (Show health panel), Night Vision, Freecam, Status HUD (24 rows), Injection Dose HUD, Lock Highlight, Field of View, Explosive Timer, Anti Effects (mindwipe grayscale/vignette, brain flash) |
+| World | 15 | Pathfinder (Baritone-style A* with a quick-nav panel and `#` commands), Big Cleanup, Item/Creature Spawner panel, Save Editor (main menu only), Skip Layer, Force Save, One-Key Detonate, Instant Lockpick, Auto Pickup, Master Bargainer, Super Miner, Ignore Placement Range, Repair Durability (one-shot, replaces the old No Durability Loss), World Seed (seed prompt before each layer) |
 | Misc | 7 | Search, X-Ray, Ignore Intelligence, Language Switch, Item Spawner, Creature Spawner, Sound Player (local music with lyrics) |
+| Fun | 2 | Plushie Rub (squeezes a plushie in your inventory every 0.5–30 s, default 2 s), Mushroom (psychedelic screen effect: radial warp + chromatic aberration) |
 | Macro | 1 | No-code macros: trigger + action + parameters, saved to `custom.json` |
+
+## 1.5.0 highlights
+
+- **New Fun category**: **Plushie Rub** squeezes a plushie in your inventory every N seconds (0.5–30 s, default 2 s); **Mushroom** lays a psychedelic screen effect — radial warp and chromatic aberration, intensity and speed sliders; switching it off restores the screen instantly.
+- **Finger Blast** (Combat): default hotkey G, range 1–40 (default 12); explodes at the cursor's world position.
+- **Character Swap** (Player): pick Experiment / Milky / Dune; takes effect when the next layer generates and keeps items, injuries and skills (bottom-right notice `将在下一层启用：<角色>` / `Will apply on the next layer: <name>`).
+- **Water Breathing** (Player): underwater you no longer use up oxygen — no scuba gear needed.
+- **Drug Effects** (Medical): a window plus an always-on-top HUD lists active timed effects (id, remaining time, bar) with -10/+10/+60 s, set value, freeze/release, stop one/all; custom timed effects; add opioids +40 / sleeping pills +300 / antidepressants +100; use any drug or liquid by drink/inject/topical at a chosen limb; the HUD is draggable while the menu is open.
+- **World Seed** (World): before each layer generates, a prompt shows the random seed fully selected; confirm (a 5 s countdown auto-confirms while unmodified), typing stops the countdown, and **Random seed** rolls a new one; the chosen seed is applied before generation.
+- **Repair Durability** (World): the old combat No Durability Loss is now a one-shot tool — repairs every carried item (containers included) to 100% and switches itself off; there is no permanent no-wear mode.
+- **Life Editor** (Player): per-row value lock (a lock button on each row keeps pinning the value after the window is closed; toolbar **Unlock all**; disabling the module unlocks), a new **Unchipped** torso row, and the body map is now drawn with a body silhouette texture.
+- **All-Seeing Eye** (Render): new **Show health panel** setting (default on) — shows the game's health info/UI in unchipped mode.
+- **Anti Screen Effects** (Render): two new options — mindwipe grayscale/vignette and brain flash, both default off; fixed a restore leak so switching effects off fully restores the screen.
+- **Interface**: new **Performance Monitor** button opens a standalone HUD-style panel (FPS 1 s average, average frame time, 1 % low, worst frame, time scale, GC/min + Gen0–2, managed memory; 0.25 s refresh) that never blocks game input; draggable and closable while the menu is open, position saved.
+- **Drug Effects UI**: the window layout gives more room to the liquid list (effect list max 3 rows); the HUD is draggable while the menu is open.
+- **Fixes**: the Life Editor and Drug Effects windows no longer pop up on game startup or when switching UI language (they still auto-open when the module is manually enabled in-game).
 
 ## 1.4.2 highlights
 
@@ -86,9 +103,10 @@ Config lives in `BepInEx/config/com.live.casualties.cfg`; language tables can be
 
 ## 中文简介
 
-《Casualties Unknown》的 BepInEx 5 模组：**80 个模块 / 8 个分类**，Wurst 风格界面（`R-SHIFT` 开关），中英双语。
+《Casualties Unknown》的 BepInEx 5 模组：**87 个模块 / 9 个分类**（战斗 12 / 玩家 17 / 医疗 8 / 移动 12 / 视觉 13 / 世界 15 / 杂项 7 / 好玩 2 / 宏 1），Wurst 风格界面（`R-SHIFT` 开关），中英双语。
 
 - 安装：先装 BepInEx 5，把 `Live.dll` 放进 `BepInEx/plugins/Live/`，进游戏按 `R-SHIFT`。
+- 1.5.0：新增「好玩」分类（揉搓玩偶、蘑菇），以及指爆、切换角色、水下呼吸、药物效果、世界种子与性能监视；「不掉耐久」改为世界分类的一次性「耐久修补」；人生修改器每一行可锁定、新增「未植入芯片」行并改用人体剪影贴图；全知之眼新增「显示医疗面板」；反屏幕特效新增精神抹除 黑白/暗角与脑闪屏并修复还原残留；修复启动或切换界面语言时人生修改器与药物效果窗口自动弹出。
 - 1.4.2：强制保存新增「存档档位」下拉（默认新建槽，也可选已有槽覆盖，旧内容留 `.bak`）；人生修改器补上「双眼失明」（自动联动「单眼失明」）。
 - 1.4.1：人生修改器新增可点击人体图（15 个部位热点按伤情着色，悬停/选中显示部位名与皮肤/肌肉完整度，点击跳到对应肢体）、带左右的本地化肢体名、窗口快捷键（默认无）；创世神的方块名/分组名/液体名随界面语言即时切换，并新增窗口快捷键（默认无）；杀意感知红线在遮挡方块处截断（与游戏里方块挡炮一致），贴墙/贴顶安装的陷阱不再被自身安装面误截。
 - 1.4.0：时间控制器（时间流速 0.1–25× / 时间静止）、创世神（自由绘制方块与 7 种液体，可撤销）、音响随机播放/拖动进度条/独立 BGM 音量/音乐窗口快捷键/音量百分数；界面滑条与滚动条更好拖、中文输入可用、模块调试窗口、首启提示、搜索上限 300、删宏规则可撤销；忍者挡得住冷冻无人机；节日外观；以及一批稳定性与性能修复（沙盒禁止跳层、存档写入更安全、悬浮窗不再点穿等）。

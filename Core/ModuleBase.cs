@@ -21,6 +21,12 @@ namespace Live.Core
 
         public abstract ModuleCategory Category { get; }
 
+        /// <summary>
+        /// ConfigStore 正在按配置恢复模块开关（启动加载 / 语言切换重建）。此时 OnEnable 不得打开窗口等 UI 副作用，
+        /// 否则每次启动 / 切语言都会把窗口重新弹出来；用户手动拨开关走 ModuleManager.SetEnabled，此标记为 false。
+        /// </summary>
+        internal static bool RestoringFromConfig;
+
         public bool Enabled { get; private set; }
 
         /// <summary>

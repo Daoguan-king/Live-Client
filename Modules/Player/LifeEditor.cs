@@ -41,17 +41,34 @@ namespace Live.Modules.Player
 
             // 只在游戏内自动弹出：主菜单弹窗会把输入闩打开、挡住菜单按钮。
             // 主菜单里仍可用设置弹层的「打开 / 收起编辑器」（窗口只显示未进入游戏的提示）。
-            if (PlayerUtil.PlayerBody != null) LifeEditorWindow.Instance.Open();
+            // 配置恢复（启动 / 语言切换重建）不弹窗：只有用户手动启用（且玩家已生成）时才自动打开。
+            if (!ModuleBase.RestoringFromConfig && PlayerUtil.PlayerBody != null) LifeEditorWindow.Instance.Open();
         }
 
         public override void OnDisable()
         {
+            // 模块关闭 = 不再允许改身体：先释放全部跨窗口锁定，再关窗（关窗本身只释放窗口内的 Hold）。
+            int unlocked = LifeEditorWindow.Instance.ReleaseAllLocks();
+            if (unlocked > 0) PlayerLog.Info("LifeEditor: 模块关闭，已解除 " + unlocked + " 个锁定");
             LifeEditorWindow.Instance.Close();
         }
 
         public override void OnUpdate()
         {
             TickWindowHotkey();
+            // 锁定保持的主入口：窗口关闭后 Draw 不会被调用，必须由模块（OnUpdate / 见下方 OnGui 补充）每帧驱动。
+            // 内部有锁表为空时的早退，无锁时每帧只是一次空判断。
+            LifeEditorWindow.Instance.EnforceLocks();
+        }
+
+        /// <summary>
+        /// 补充保持入口：Unity 的 OnGUI 在所有 Update/LateUpdate 之后执行（Plugin.OnGUI → Modules.GuiAll 与窗口是否打开无关）。
+        /// 若游戏的 Body.Update 排在插件 Update 之后，OnUpdate 写的锁定值可能被同帧模拟覆盖；
+        /// 这里在渲染前再先读后写核对一遍（值一致就不写），保证关闭窗口时锁定值也真正停在原值。
+        /// </summary>
+        public override void OnGui()
+        {
+            LifeEditorWindow.Instance.EnforceLocks();
         }
 
         /// <summary>
